@@ -63,8 +63,12 @@ no dropped requests.
 ## Prerequisites
 
 - **Podman 4+** (rootless is fine) with **`podman-compose`** *or* the
-  `podman compose` provider — `./deploy.sh` auto-detects which, and drives the
+  `podman compose` provider. `./deploy.sh` auto-detects which, and drives the
   serving colors with plain `podman` so it does not depend on compose features.
+  When both are installed it uses `podman-compose`. `podman compose` hands off
+  to the docker-compose plugin if one is present, and that plugin refuses the
+  project network podman-compose created ("has incorrect label
+  com.docker.compose.network").
   Docker Engine 24+ with `docker compose` also works (`ENGINE`/`COMPOSE` are
   overridable).
 - **SELinux hosts** (Oracle Linux — the Oracle Cloud default image — RHEL,

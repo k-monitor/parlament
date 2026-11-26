@@ -1,0 +1,301 @@
+"""Command line.
+
+    # one pass over every page in the CSV (what the daemon does on a schedule)
+    python -m fbarchive run --pages pages.csv --cookies cookies.txt
+
+    # forever: a pass every 6 hours (± 30 min)
+    python -m fbarchive daemon --interval 6h --pages pages.csv --cookies cookies.txt
+
+    # first-time deep crawl of one page, back to the start of the year
+    python -m fbarchive run --only https://www.facebook.com/somepage --backfill --since 2026-01-01 --max-posts 2000 --max-scrolls 400
+
+    # re-open the last two weeks' posts to catch deletions and edits
+    python -m fbarchive verify --days 14
+
+    python -m fbarchive check-login --cookies cookies.txt
+    python -m fbarchive status
+    python -m fbarchive export --format jsonl --out posts.jsonl
+    python -m fbarchive reparse            # re-derive posts from the stored raw JSON
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import sys
+from pathlib import Path
+
+from .config import (BrowserConfig, CrawlConfig, Paths, env, parse_date, parse_duration,
+                     parse_range)
+from .cookies import CookieError
+
+logger = logging.getLogger("fbarchive")
+
+
+def _common(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--data", default=env("FBARCHIVE_DATA_DIR", "./fbdata"),
+                   help="data directory (DB, media, browser profile) [FBARCHIVE_DATA_DIR]")
+    p.add_argument("-v", "--verbose", action="store_true")
+
+
+def _browser(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--cookies", default=env("FBARCHIVE_COOKIES"),
+                   help="cookie export of the Facebook account: cookies.txt, Cookie-Editor JSON, "
+                        "Playwright storage state, or a one-line Cookie header [FBARCHIVE_COOKIES]")
+    p.add_argument("--headful", action="store_true", help="show the browser window")
+    p.add_argument("--chromium", default=env("FBARCHIVE_CHROMIUM"),
+                   help="path of a Chromium binary to use [FBARCHIVE_CHROMIUM]")
+    p.add_argument("--proxy", default=env("FBARCHIVE_PROXY"), help="[FBARCHIVE_PROXY]")
+
+
+def _crawl(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--pages", default=env("FBARCHIVE_PAGES", "./pages.csv"),
+                   help="representatives ↔ Facebook pages CSV [FBARCHIVE_PAGES]")
+    p.add_argument("--only", action="append",
+                   help="crawl only these pages (URL, part of a URL, rep id or rep name); repeatable")
+    p.add_argument("--max-pages", type=int, help="stop after this many pages")
+    g = p.add_argument_group("timeline depth")
+    g.add_argument("--max-posts", type=int, default=60, help="posts per page per run (default 60)")
+    g.add_argument("--max-scrolls", type=int, default=40)
+    g.add_argument("--stop-after-known", type=int, default=4,
+                   help="stop after this many already-archived posts in a row (default 4)")
+    g.add_argument("--refresh-window", default="3d",
+                   help="re-snapshot engagement of posts younger than this (default 3d)")
+    g.add_argument("--since", help="never archive posts older than this date (YYYY-MM-DD)")
+    g.add_argument("--backfill", action="store_true",
+                   help="keep scrolling past already-archived posts (deep crawl; combine with "
+                        "--since / --max-posts / --max-scrolls)")
+    g = p.add_argument_group("comments")
+    g.add_argument("--comments", choices=["off", "feed", "permalink"], default="permalink",
+                   help="off; feed = only what the timeline shows; permalink (default) = open "
+                        "each new post once, and again a day later, to read its comments")
+    g.add_argument("--top-comments", type=int, default=3,
+                   help="non-page comments kept per post (the page's own are always kept)")
+    g.add_argument("--no-commenter-names", action="store_true",
+                   help="do not store names/ids of commenters other than the page itself")
+    g.add_argument("--max-permalinks", type=int, default=25, help="post pages opened per page per run")
+    g = p.add_argument_group("media")
+    g.add_argument("--media", choices=["off", "images", "all"], default="images",
+                   help="images (default): photos, thumbnails, link previews; all: + videos (yt-dlp)")
+    g.add_argument("--video-max-mb", type=int, default=500)
+    g.add_argument("--screenshots", action="store_true",
+                   help="screenshot each post's page when it is opened")
+    g = p.add_argument_group("politeness")
+    g.add_argument("--page-delay", default="20-60", help="pause between pages, seconds (default 20-60)")
+    g.add_argument("--scroll-delay", default="2.5-5", help="pause between scrolls (default 2.5-5)")
+    g.add_argument("--debug", action="store_true",
+                   help="dump every payload and screenshots under <data>/debug/ (for fixing the "
+                        "parser when Facebook changes)")
+
+
+def _crawl_config(a) -> CrawlConfig:
+    return CrawlConfig(
+        max_posts=a.max_posts, max_scrolls=a.max_scrolls, stop_after_known=a.stop_after_known,
+        refresh_window_s=parse_duration(a.refresh_window), since=parse_date(a.since),
+        backfill=a.backfill, comments=a.comments, top_comments=a.top_comments,
+        commenter_names=not a.no_commenter_names, max_permalinks=a.max_permalinks,
+        media=a.media, video_max_mb=a.video_max_mb,
+        screenshots=a.screenshots, page_delay=parse_range(a.page_delay),
+        scroll_delay=parse_range(a.scroll_delay), max_pages=a.max_pages, debug=a.debug)
+
+
+def _browser_config(a) -> BrowserConfig:
+    cfg = BrowserConfig.from_env()
+    if getattr(a, "headful", False):
+        cfg.headless = False
+    cfg.chromium = a.chromium or cfg.chromium
+    cfg.proxy = a.proxy or cfg.proxy
+    return cfg
+
+
+def _run_options(a, mode: str = "run"):
+    from .runner import RunOptions
+    pages = Path(a.pages) if getattr(a, "pages", None) else None
+    if pages and not pages.exists():
+        raise SystemExit(f"pages CSV not found: {pages} (use --pages or FBARCHIVE_PAGES)")
+    return RunOptions(pages_csv=pages, cookies=Path(a.cookies) if a.cookies else None,
+                      only=a.only, mode=mode,
+                      verify_days=getattr(a, "days", 14), verify_limit=getattr(a, "limit", 30))
+
+
+def cmd_run(a) -> int:
+    from .runner import run_once
+    res = run_once(Paths(Path(a.data)), _run_options(a), _browser_config(a), _crawl_config(a))
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res.get("status") in ("ok", "empty") else 2
+
+
+def cmd_verify(a) -> int:
+    from .runner import run_once
+    res = run_once(Paths(Path(a.data)), _run_options(a, "verify"), _browser_config(a),
+                   _crawl_config(a))
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res.get("status") in ("ok", "empty") else 2
+
+
+def cmd_daemon(a) -> int:
+    from .runner import daemon
+    daemon(Paths(Path(a.data)), _run_options(a), _browser_config(a), _crawl_config(a),
+           interval_s=parse_duration(a.interval), jitter_s=parse_duration(a.jitter),
+           login_backoff_s=parse_duration(a.login_backoff))
+    return 0
+
+
+def cmd_check_login(a) -> int:
+    from .runner import check_login
+    res = check_login(Paths(Path(a.data)), Path(a.cookies) if a.cookies else None,
+                      _browser_config(a))
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res.get("logged_in") else 1
+
+
+def cmd_import_pages(a) -> int:
+    from .pages import read_pages_csv
+    from .store import Store
+    entries = read_pages_csv(a.pages)
+    store = Store(Paths(Path(a.data)).ensure().db)
+    res = store.sync_pages(entries)
+    reps = len({e.rep_id for e in entries})
+    print(f"{res['pages']} pages for {reps} representatives; {res['deactivated']} deactivated")
+    store.close()
+    return 0
+
+
+def cmd_status(a) -> int:
+    from .store import Store
+    paths = Paths(Path(a.data))
+    if not paths.db.exists():
+        print("no archive yet")
+        return 1
+    store = Store(paths.db)
+    rows = store.db.execute("""
+        SELECT p.page_url, p.name, p.fb_id, p.status, p.active, p.last_crawled_at, p.last_error,
+               (SELECT group_concat(r.name, ', ') FROM page_representatives pr
+                  JOIN representatives r ON r.rep_id = pr.rep_id WHERE pr.page_url = p.page_url) AS reps,
+               (SELECT count(*) FROM posts WHERE page_url = p.page_url) AS posts,
+               (SELECT max(created_at) FROM posts WHERE page_url = p.page_url) AS newest,
+               (SELECT followers FROM page_snapshots s WHERE s.page_url = p.page_url
+                  ORDER BY id DESC LIMIT 1) AS followers
+        FROM pages p ORDER BY p.active DESC, reps""").fetchall()
+    if a.json:
+        print(json.dumps([dict(r) for r in rows], ensure_ascii=False, indent=2))
+    else:
+        for r in rows:
+            flag = "" if r["active"] else " [inactive]"
+            print(f"{(r['reps'] or '?')[:30]:30}  {r['page_url'][:55]:55}  "
+                  f"{r['status'] or 'new':11} posts={r['posts']:<5} newest={(r['newest'] or '-')[:10]}  "
+                  f"followers={r['followers'] if r['followers'] is not None else '-'}  "
+                  f"last={(r['last_crawled_at'] or '-')[:16]}{flag}")
+            if r["last_error"] and r["status"] != "ok":
+                print(f"{'':32}! {r['last_error'][:150]}")
+        totals = store.db.execute("""SELECT (SELECT count(*) FROM posts) posts,
+            (SELECT count(*) FROM post_versions) versions, (SELECT count(*) FROM comments) comments,
+            (SELECT count(*) FROM media WHERE downloaded_at IS NOT NULL) files,
+            (SELECT count(*) FROM posts WHERE unavailable_at IS NOT NULL) gone""").fetchone()
+        print(f"\n{totals['posts']} posts, {totals['versions']} versions, {totals['comments']} "
+              f"comments, {totals['files']} media files, {totals['gone']} posts no longer available")
+        last = store.db.execute("SELECT * FROM runs ORDER BY id DESC LIMIT 1").fetchone()
+        if last:
+            print(f"last run #{last['id']}: {last['status']} {last['started_at']} → "
+                  f"{last['finished_at'] or '…'}; new posts {last['posts_new']}, "
+                  f"failed pages {last['pages_failed']}"
+                  + (f"; {last['error']}" if last["error"] else ""))
+    store.close()
+    return 0
+
+
+def cmd_export(a) -> int:
+    from .export import export
+    from .store import Store
+    store = Store(Paths(Path(a.data)).db)
+    since = parse_date(a.since)
+    n = export(store, a.format, a.out, int(since.timestamp()) if since else None, a.page)
+    store.close()
+    print(f"{n} posts exported", file=sys.stderr)
+    return 0
+
+
+def cmd_reparse(a) -> int:
+    from .reparse import reparse_all
+    from .store import Store
+    store = Store(Paths(Path(a.data)).db)
+    n = reparse_all(store, only=a.post)
+    store.close()
+    print(f"{n} posts re-derived from raw JSON")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="fbarchive", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("run", help="one pass over every page")
+    _common(p), _browser(p), _crawl(p)
+    p.set_defaults(func=cmd_run)
+
+    p = sub.add_parser("daemon", help="run forever on a schedule")
+    _common(p), _browser(p), _crawl(p)
+    p.add_argument("--interval", default=env("FBARCHIVE_INTERVAL", "6h"),
+                   help="time between runs (default 6h) [FBARCHIVE_INTERVAL]")
+    p.add_argument("--jitter", default="30m", help="± random spread of the interval (default 30m)")
+    p.add_argument("--login-backoff", default="6h",
+                   help="wait after Facebook asks for a login/checkpoint (default 6h)")
+    p.set_defaults(func=cmd_daemon)
+
+    p = sub.add_parser("verify", help="re-open recent posts to detect deletions and edits")
+    _common(p), _browser(p), _crawl(p)
+    p.add_argument("--days", type=float, default=14, help="how far back (default 14 days)")
+    p.add_argument("--limit", type=int, default=30, help="posts per page per run (default 30)")
+    p.set_defaults(func=cmd_verify)
+
+    p = sub.add_parser("check-login", help="test the cookies")
+    _common(p), _browser(p)
+    p.set_defaults(func=cmd_check_login)
+
+    p = sub.add_parser("import-pages", help="load the CSV into the archive without crawling")
+    _common(p)
+    p.add_argument("--pages", default=env("FBARCHIVE_PAGES", "./pages.csv"))
+    p.set_defaults(func=cmd_import_pages)
+
+    p = sub.add_parser("status", help="per-page overview")
+    _common(p)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_status)
+
+    p = sub.add_parser("export", help="export posts as JSON Lines or CSV")
+    _common(p)
+    p.add_argument("--format", choices=["jsonl", "csv"], default="jsonl")
+    p.add_argument("--out", default="-", help="output file (default stdout)")
+    p.add_argument("--since", help="only posts created on/after YYYY-MM-DD")
+    p.add_argument("--page", help="only this page URL (normalised form, see `status`)")
+    p.set_defaults(func=cmd_export)
+
+    p = sub.add_parser("reparse", help="re-derive posts from the stored raw JSON")
+    _common(p)
+    p.add_argument("--post", action="append", help="only these post keys")
+    p.set_defaults(func=cmd_reparse)
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    a = build_parser().parse_args(argv)
+    logging.basicConfig(
+        level=logging.DEBUG if a.verbose else logging.INFO,
+        format="%(asctime)s %(levelname)-7s %(name)s: %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
+    if not a.verbose:
+        logging.getLogger("asyncio").setLevel(logging.WARNING)
+    try:
+        return a.func(a)
+    except CookieError as e:
+        logger.error("cookies: %s", e)
+        return 2
+    except KeyboardInterrupt:
+        return 130
+    except Exception as e:  # noqa: BLE001
+        from .runner import LockBusy
+        if isinstance(e, LockBusy):
+            logger.error("%s", e)
+            return 3
+        raise

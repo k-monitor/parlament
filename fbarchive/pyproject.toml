@@ -1,0 +1,19 @@
+[project]
+name = "fbarchive"
+version = "0.1.0"
+description = "Archive the Facebook pages of members of parliament"
+requires-python = ">=3.10"
+dependencies = ["playwright>=1.45,<2"]
+
+[project.optional-dependencies]
+video = ["yt-dlp>=2024.10.22"]
+test = ["pytest>=7"]
+
+[project.scripts]
+fbarchive = "fbarchive.cli:main"
+
+[tool.setuptools]
+packages = ["fbarchive"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,217 @@
+"""A run over every page, and the daemon that repeats it.
+
+The daemon is the "automatic" part: it runs, sleeps ``interval`` (± jitter), and
+runs again. When Facebook asks for a login or a checkpoint it does **not** keep
+retrying — that is exactly how an account gets locked — it waits
+``login_backoff`` and logs, loudly, that the cookies need refreshing. A
+"temporarily blocked" answer doubles the wait, up to a day.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import random
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+from .browser import BrowserSession, LoginRequired, TemporarilyBlocked, check_landing, tab
+from .config import BrowserConfig, CrawlConfig, Paths
+from .cookies import CookieError, account_id, expired, load_cookies, missing_required
+from .crawler import Crawler
+from .media import download_pending
+from .pages import read_pages_csv
+from .store import Store
+
+try:
+    import fcntl
+except ImportError:                     # pragma: no cover
+    fcntl = None
+
+logger = logging.getLogger(__name__)
+
+
+class LockBusy(RuntimeError):
+    pass
+
+
+@contextmanager
+def run_lock(path: Path):
+    """flock on the data dir, so the daemon and a manual run never overlap
+    (both would drive the same browser profile)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(path, "a+")
+    try:
+        if fcntl is not None:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                raise LockBusy(f"another fbarchive run holds {path}") from None
+        fh.seek(0)
+        fh.truncate()
+        fh.write(json.dumps({"pid": os.getpid(), "started": time.time()}))
+        fh.flush()
+        yield
+    finally:
+        try:
+            fh.seek(0)
+            fh.truncate()
+        except OSError:
+            pass
+        fh.close()
+
+
+@dataclass
+class RunOptions:
+    pages_csv: Path | None
+    cookies: Path | None
+    only: list[str] | None = None
+    mode: str = "run"               # run | verify
+    verify_days: float = 14
+    verify_limit: int = 30
+
+
+def _load_cookies(path: Path | None) -> list[dict] | None:
+    if not path:
+        logger.warning("no cookies given (--cookies / FBARCHIVE_COOKIES): crawling logged out. "
+                       "Facebook shows logged-out visitors only a handful of posts before a "
+                       "login wall, so expect very little.")
+        return None
+    cookies = load_cookies(path)
+    missing = missing_required(cookies)
+    if missing:
+        logger.warning("cookie file has no %s cookie — it will probably not be logged in",
+                       " / ".join(missing))
+    gone = expired(cookies)
+    if gone:
+        logger.warning("cookie(s) %s in %s have expired", ", ".join(gone), path)
+    return cookies
+
+
+def _select(pages, only: list[str] | None, max_pages: int | None):
+    if only:
+        wanted = {o.strip().lower() for o in only}
+        pages = [p for p in pages
+                 if p["page_url"].lower() in wanted
+                 or any(w in (p["page_url"] or "").lower() for w in wanted if len(w) > 3)
+                 or any(r.strip().lower() in wanted for r in (p["rep_ids"] or "").split(","))
+                 or any(r.strip().lower() in wanted for r in (p["rep_names"] or "").split(","))]
+    if max_pages:
+        pages = pages[:max_pages]
+    return pages
+
+
+def run_once(paths: Paths, opts: RunOptions, bcfg: BrowserConfig, ccfg: CrawlConfig) -> dict:
+    """One pass over the pages. Returns the run's totals."""
+    paths.ensure()
+    with run_lock(paths.lock):
+        store = Store(paths.db)
+        try:
+            if opts.pages_csv:
+                entries = read_pages_csv(opts.pages_csv)
+                synced = store.sync_pages(entries)
+                logger.info("pages CSV: %d pages (%d no longer listed)", synced["pages"],
+                            synced["deactivated"])
+            pages = _select(store.active_pages(), opts.only, ccfg.max_pages)
+            if not pages:
+                logger.warning("no pages to crawl")
+                return {"status": "empty"}
+            cookies = _load_cookies(opts.cookies)
+            run_id = store.start_run(opts.mode, len(pages), account_id(cookies or []))
+            totals = dict(pages_ok=0, pages_failed=0, posts_new=0, posts_changed=0,
+                          comments_new=0, media_downloaded=0)
+            status, error = "ok", None
+            try:
+                with BrowserSession(bcfg, paths.profile, cookies,
+                                    str(opts.cookies) if opts.cookies else None) as sess:
+                    if cookies and not sess.current_cookie("c_user"):
+                        logger.warning("the browser has no c_user cookie after import — "
+                                       "not logged in")
+                    crawler = Crawler(sess, store, paths, ccfg)
+                    for i, p in enumerate(pages):
+                        if i:
+                            sess.pause(ccfg.page_delay)
+                        logger.info("[%d/%d] %s (%s)", i + 1, len(pages), p["page_url"],
+                                    p["rep_names"] or "?")
+                        if opts.mode == "verify":
+                            res = crawler.verify_page(p, days=opts.verify_days,
+                                                      limit=opts.verify_limit, run_id=run_id)
+                        else:
+                            res = crawler.crawl_page(p, run_id)
+                        totals["pages_ok" if res.status == "ok" else "pages_failed"] += 1
+                        for k in ("posts_new", "posts_changed", "comments_new", "media_downloaded"):
+                            totals[k] += getattr(res, k)
+                    # images of earlier runs that failed transiently
+                    if ccfg.media != "off":
+                        totals["media_downloaded"] += download_pending(
+                            store, sess.fetch, paths.media, limit=200)
+            except LoginRequired as e:
+                status, error = "login_required", str(e)
+                logger.error("Facebook wants a login/checkpoint (%s). Log in with the account "
+                             "in a normal browser, clear any checkpoint, then export fresh "
+                             "cookies. Stopping this run.", e)
+            except TemporarilyBlocked as e:
+                status, error = "blocked", str(e)
+                logger.error("Facebook rate-limited the account (%s). Stopping this run.", e)
+            except KeyboardInterrupt:
+                status, error = "interrupted", "KeyboardInterrupt"
+                raise
+            finally:
+                store.finish_run(run_id, status, error, **totals)
+            totals.update(status=status, error=error, run_id=run_id)
+            logger.info("run %d finished: %s", run_id, totals)
+            return totals
+        finally:
+            store.close()
+
+
+def daemon(paths: Paths, opts: RunOptions, bcfg: BrowserConfig, ccfg: CrawlConfig, *,
+           interval_s: float, jitter_s: float, login_backoff_s: float = 6 * 3600) -> None:
+    blocked_backoff = interval_s
+    while True:
+        try:
+            result = run_once(paths, opts, bcfg, ccfg)
+        except LockBusy as e:
+            logger.warning("%s — skipping this round", e)
+            result = {"status": "busy"}
+        except CookieError as e:
+            logger.error("cookies: %s", e)
+            result = {"status": "login_required"}
+        except Exception:                           # noqa: BLE001 — keep the daemon alive
+            logger.exception("run failed")
+            result = {"status": "error"}
+        status = result.get("status")
+        if status == "login_required":
+            wait = login_backoff_s
+        elif status == "blocked":
+            blocked_backoff = min(blocked_backoff * 2, 86400)
+            wait = blocked_backoff
+        else:
+            blocked_backoff = interval_s
+            wait = interval_s
+        wait = max(60.0, wait + random.uniform(-jitter_s, jitter_s))
+        logger.info("next run in %.0f min", wait / 60)
+        time.sleep(wait)
+
+
+def check_login(paths: Paths, cookies_path: Path | None, bcfg: BrowserConfig) -> dict:
+    """Open facebook.com with the cookies and report whether it is logged in."""
+    paths.ensure()
+    cookies = _load_cookies(cookies_path)
+    with run_lock(paths.lock):
+        with BrowserSession(bcfg, paths.profile, cookies,
+                            str(cookies_path) if cookies_path else None) as sess:
+            with tab(sess) as page:
+                page.goto("https://www.facebook.com/", wait_until="domcontentloaded")
+                out = {"url": page.url, "c_user": sess.current_cookie("c_user")}
+                try:
+                    check_landing(page, "https://www.facebook.com/")
+                    has_login_form = page.locator('input[name="email"]').count() > 0
+                    out["logged_in"] = bool(out["c_user"]) and not has_login_form
+                except (LoginRequired, TemporarilyBlocked) as e:
+                    out["logged_in"] = False
+                    out["error"] = f"{type(e).__name__}: {e}"
+                return out

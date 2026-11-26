@@ -1,0 +1,6 @@
+# The archive itself, and the browser profile that holds a live Facebook session
+fbdata/
+# Cookie exports are account credentials — never commit them
+cookies*.txt
+cookies*.json
+*.cookies

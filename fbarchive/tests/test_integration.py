@@ -1,0 +1,156 @@
+"""End to end: a real headless Chromium against the mock facebook.com.
+
+Covers what the unit tests cannot: capturing the HTML and the scroll-triggered
+GraphQL responses through Playwright, the scroll/stop loop, permalink visits,
+media downloads through the browser, incremental re-runs, edit and deletion
+detection, and stopping a run on a login redirect."""
+
+from __future__ import annotations
+
+import glob
+import json
+import os
+
+import pytest
+
+pytest.importorskip("playwright")
+
+from fbarchive.config import BrowserConfig, CrawlConfig, Paths  # noqa: E402
+from fbarchive.export import export  # noqa: E402
+from fbarchive.runner import RunOptions, run_once  # noqa: E402
+from fbarchive.store import Store  # noqa: E402
+
+from . import fbfake as F  # noqa: E402
+from .mockfb import MockFacebook  # noqa: E402
+
+
+def _chromium() -> str | None:
+    if os.environ.get("FBARCHIVE_CHROMIUM"):
+        return os.environ["FBARCHIVE_CHROMIUM"]
+    found = sorted(glob.glob("/opt/pw-browsers/chromium-*/chrome-linux64/chrome"))
+    return found[-1] if found else None
+
+
+def _fast(**kw) -> CrawlConfig:
+    base = dict(page_delay=(0, 0), scroll_delay=(0.3, 0.5), permalink_delay=(0, 0),
+                settle_delay=(0.3, 0.5), max_idle_scrolls=2, max_scrolls=15, max_posts=50,
+                max_permalinks=50)
+    base.update(kw)
+    return CrawlConfig(**base)
+
+
+@pytest.fixture
+def env(tmp_path):
+    with MockFacebook() as fb:
+        pages = tmp_path / "pages.csv"
+        pages.write_text(f"név;id;facebook\nTeszt Képviselő;v123;{fb.base}/{F.VANITY}\n")
+        cookies = tmp_path / "cookies.txt"
+        cookies.write_text(".facebook.com\tTRUE\t/\tTRUE\t1999999999\tc_user\t100001\n"
+                           ".facebook.com\tTRUE\t/\tTRUE\t1999999999\txs\tabc\n")
+        bcfg = BrowserConfig(headless=True, chromium=_chromium())
+        yield fb, Paths(tmp_path / "data"), RunOptions(pages_csv=pages, cookies=cookies), bcfg
+
+
+def test_full_pipeline(env, tmp_path):
+    fb, paths, opts, bcfg = env
+
+    # --- first run: whole timeline ------------------------------------------
+    res = run_once(paths, opts, bcfg, _fast())
+    assert res["status"] == "ok", res
+    store = Store(paths.db)
+    db = store.db
+    page = db.execute("SELECT * FROM pages").fetchone()
+    assert page["fb_id"] == F.PAGE_ID and page["name"] == F.PAGE_NAME and page["status"] == "ok"
+    assert page["delegate_page_id"] == F.DELEGATE_ID
+    snap = db.execute("SELECT * FROM page_snapshots").fetchone()
+    assert snap["followers"] == 12000 and snap["likes"] == 8100 and snap["verified"] == 1
+
+    posts = {r["post_key"]: r for r in db.execute("SELECT * FROM posts")}
+    assert sorted(posts) == [str(1001 + i) for i in range(10)]
+    crawl = db.execute("SELECT * FROM crawls ORDER BY id DESC").fetchone()
+    assert crawl["stop_reason"] == "end_of_timeline" and crawl["posts_new"] == 10
+    p1 = posts["1001"]
+    assert p1["text"].startswith("Ma benyújtottuk") and json.loads(p1["hashtags_json"]) == ["költségvetés"]
+    assert p1["is_page_author"] == 1 and p1["reactions"] == 120
+    assert posts["1003"]["shared_json"] and json.loads(posts["1003"]["shared_json"])["post_id"] == "9003"
+    assert json.loads(posts["1004"]["links_json"]) == ["https://example.hu/cikk/1004"]
+    # the deferred feedback patch landed on the right post (the timeline's sighting is
+    # the first snapshot; the permalink visit — which the mock serves with other
+    # numbers — is the latest)
+    hist = db.execute("SELECT reactions, shares FROM post_stats WHERE post_key='1004' ORDER BY id").fetchall()
+    assert tuple(hist[0]) == (42, 2) and tuple(hist[-1]) == (120, 7)
+    assert posts["1004"]["reactions"] == 120
+    assert posts["1002"]["media_count"] == 6     # album of 3 shown, 6 in total
+
+    # comments: the page's own (incl. its reply and what it answered) + top 3 others
+    comments = {r["comment_key"]: r for r in db.execute("SELECT * FROM comments WHERE post_key='1001'")}
+    reasons = {k: r["keep_reason"] for k, r in comments.items()}
+    assert reasons["7003"] == "page_author" and reasons["7002"] == "page_author"
+    assert reasons["7001"] == "parent_of_page_reply"
+    assert sum(1 for r in reasons.values() if r == "top") == 3
+    assert json.loads(comments["7003"]["links_json"]) == ["https://example.hu/modosito.pdf"]
+    assert db.execute("SELECT comments_fetch_count FROM posts WHERE post_key='1001'").fetchone()[0] == 1
+
+    # media: downloaded through the browser, content-addressed
+    files = db.execute("SELECT kind, local_path, sha256 FROM media WHERE downloaded_at IS NOT NULL").fetchall()
+    kinds = {r["kind"] for r in files}
+    assert {"photo", "link_image", "profile_pic", "cover_photo"} <= kinds
+    for r in files:
+        assert (paths.root / r["local_path"]).exists()
+    # raw JSON: timeline + first permalink visit
+    assert db.execute("SELECT count(DISTINCT source) FROM post_raw WHERE post_key='1001'").fetchone()[0] == 2
+    store.close()
+
+    # --- second run: incremental, notices a new post and an edit --------------
+    fb.add_post_on_top("1000")
+    fb.edits["1004"] = "Poszt 1004 szövege, utólag javítva"
+    graphql_before = sum(1 for r in fb.requests if r.startswith("POST"))
+    res = run_once(paths, opts, bcfg, _fast(refresh_window_s=60, stop_after_known=4))
+    assert res["status"] == "ok" and res["posts_new"] == 1 and res["posts_changed"] == 1
+    store = Store(paths.db)
+    db = store.db
+    crawl = db.execute("SELECT * FROM crawls ORDER BY id DESC").fetchone()
+    assert crawl["stop_reason"] == "caught_up"
+    graphql_after = sum(1 for r in fb.requests if r.startswith("POST"))
+    assert graphql_after - graphql_before < 4      # did not scroll the whole timeline again
+    row = store.post("1004")
+    assert row["version_count"] == 2
+    versions = [r[0] for r in db.execute("SELECT text FROM post_versions WHERE post_key='1004' ORDER BY version")]
+    assert versions == ["Poszt 1004 szövege #parlament", "Poszt 1004 szövege, utólag javítva"]
+    assert store.post("1000")["text"] == "Friss poszt"
+    store.close()
+
+    # --- verify: a deleted post is flagged -----------------------------------
+    fb.deleted.add("1002")
+    opts.mode, opts.verify_days, opts.verify_limit = "verify", 30, 20
+    res = run_once(paths, opts, bcfg, _fast())
+    assert res["status"] == "ok"
+    store = Store(paths.db)
+    assert store.post("1002")["unavailable_at"] is not None
+    assert store.post("1001")["unavailable_at"] is None and store.post("1001")["verified_at"]
+
+    # --- export --------------------------------------------------------------
+    out = tmp_path / "posts.jsonl"
+    assert export(store, "jsonl", out) == 11
+    first = json.loads(out.read_text().splitlines()[0])
+    assert first["rep_ids"] == ["v123"] and first["rep_names"] == ["Teszt Képviselő"]
+    by_key = {json.loads(l)["post_key"]: json.loads(l) for l in out.read_text().splitlines()}
+    assert any(c["is_page_author"] for c in by_key["1001"]["comments"])
+    assert export(store, "csv", tmp_path / "posts.csv") == 11
+    store.close()
+
+
+def test_login_redirect_stops_the_run(env, tmp_path):
+    fb, paths, opts, bcfg = env
+    pages = tmp_path / "blocked.csv"
+    pages.write_text(f"name,id,url\nA,1,{fb.base}/blocked\nB,2,{fb.base}/{F.VANITY}\n")
+    opts.pages_csv = pages
+    res = run_once(paths, opts, bcfg, _fast())
+    assert res["status"] == "login_required"
+    store = Store(paths.db)
+    run = store.db.execute("SELECT * FROM runs").fetchone()
+    assert run["status"] == "login_required"
+    # the second page was never opened
+    assert store.db.execute("SELECT count(*) FROM crawls").fetchone()[0] == 1
+    assert not any(f"/{F.VANITY}" in r for r in fb.requests)
+    store.close()

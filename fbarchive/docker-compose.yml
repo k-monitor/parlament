@@ -1,0 +1,25 @@
+# fbarchive — the Facebook archiver as a long-running service.
+#
+#   cp pages.example.csv pages.csv     # fill in the representatives' pages
+#   # export the account's cookies to ./cookies.txt (see README)
+#   docker compose up -d --build
+#   docker compose logs -f
+#   docker compose run --rm fbarchive status
+#   docker compose run --rm fbarchive export --format jsonl --out /data/posts.jsonl
+#
+# `z` = shared SELinux relabel (no-op where SELinux is off), as in the main compose file.
+services:
+  fbarchive:
+    build: .
+    restart: unless-stopped
+    environment:
+      FBARCHIVE_INTERVAL: ${FBARCHIVE_INTERVAL:-6h}
+      FBARCHIVE_PROXY: ${FBARCHIVE_PROXY:-}
+      TZ: Europe/Budapest
+    volumes:
+      - ./fbdata:/data:z
+      - ./pages.csv:/config/pages.csv:ro,z
+      - ./cookies.txt:/config/cookies.txt:ro,z
+    # Chromium needs more shared memory than Docker's 64 MB default
+    shm_size: 1gb
+    command: ["daemon"]

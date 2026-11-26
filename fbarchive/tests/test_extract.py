@@ -189,3 +189,21 @@ def test_content_hash_ignores_counts_and_cdn_signatures():
 def test_utf16_slice():
     text = "🎉 Anna"
     assert X.utf16_slice(text, 3, 4) == "Anna"
+
+
+def test_collaborative_post_lists_every_author():
+    """A co-authored post ("A and 2 others"): Facebook lists every author in
+    ``actors`` (checked against a real one). The post id is the same on each
+    co-author's timeline; the story id is not."""
+    a1, a2 = F.actor(BASE), F.actor(BASE, F.PAGE_ID2, F.PAGE_NAME2, F.VANITY2)
+    party = F.actor(BASE, "100044000000099", "Párt", "part")
+    on_1 = F.story(BASE, "601", "Közös poszt", TS, actors=[a2, a1, party])
+    on_2 = F.story(BASE, "601", "Közös poszt", TS, actors=[a2, a1, party], owner=F.PAGE_ID2,
+                   vanity=F.VANITY2)
+    s1 = X.extract_story(_collect(on_1), F.story_id("601"))
+    s2 = X.extract_story(_collect(on_2), F.story_id("601", F.PAGE_ID2))
+    assert [a["name"] for a in s1["actors"]] == [F.PAGE_NAME2, F.PAGE_NAME, "Párt"]
+    assert s1["title"] == f"{F.PAGE_NAME2} and 2 others"
+    assert s1["post_key"] == s2["post_key"] == "601"
+    assert s1["story_id"] != s2["story_id"]
+    assert X.content_hash(s1) == X.content_hash(s2)

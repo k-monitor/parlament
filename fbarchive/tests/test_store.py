@@ -146,3 +146,52 @@ def test_sync_pages_deactivates(tmp_path):
     rows = {r["page_url"]: r["active"] for r in st.db.execute("SELECT page_url, active FROM pages")}
     assert rows == {URL: 0, f"{BASE}/masik": 1}
     assert [r["page_url"] for r in st.active_pages()] == [f"{BASE}/masik"]
+
+
+URL2 = f"{BASE}/{F.VANITY2}"
+
+
+def test_collaborative_post_belongs_to_every_coauthor_page(tmp_path):
+    st = Store(tmp_path / "a.db")
+    st.sync_pages([PageEntry(url=URL, rep_id="v123", rep_name=F.PAGE_NAME),
+                   PageEntry(url=URL2, rep_id="v456", rep_name=F.PAGE_NAME2)])
+    a1, a2 = F.actor(BASE), F.actor(BASE, F.PAGE_ID2, F.PAGE_NAME2, F.VANITY2)
+    s1, raw1 = _story(F.story(BASE, "71", "Közös poszt", TS, actors=[a2, a1]))
+    assert st.upsert_post(URL, s1, raw1, page_ids={F.PAGE_ID}) == "new"
+    # the same post on the co-author's timeline: one post, two pages
+    s2, raw2 = _story(F.story(BASE, "71", "Közös poszt", TS, actors=[a2, a1], owner=F.PAGE_ID2,
+                              vanity=F.VANITY2, reactions=200))
+    assert st.upsert_post(URL2, s2, raw2, page_ids={F.PAGE_ID2}) == "unchanged"
+    st.commit()
+    assert st.db.execute("SELECT count(*) FROM posts").fetchone()[0] == 1
+    row = st.post("71")
+    assert row["author_count"] == 2 and row["is_page_author"] == 1 and row["version_count"] == 1
+    assert row["reactions"] == 200
+    pages = {r["page_url"]: r["is_author"] for r in st.db.execute("SELECT * FROM post_pages")}
+    assert pages == {URL: 1, URL2: 1}
+    # each page knows it (the "caught up" check), and either may fetch its comments
+    assert "71" in st.known_posts(URL) and "71" in st.known_posts(URL2)
+    assert [r["post_key"] for r in st.posts_needing_comments(URL2, TS + 3600, 86400, 10)] == ["71"]
+    st.mark_comments_fetched("71")
+    assert st.posts_needing_comments(URL, TS + 3600, 86400, 10) == []     # read once, not per page
+    # a comment by the *other* co-author is an author comment too
+    col = X.Collector()
+    col.add_all([F.comment(BASE, "71", "k1", "Részletek: https://example.hu/kozos", a2, TS + 9),
+                 F.comment(BASE, "71", "k2", "Hajrá!", F.actor(BASE, "100000000000555", "Kovács Béla", "kb"), TS)])
+    comments = [X.extract_comment(col, cid) for cid in col.comment_frags]
+    st.save_comments("71", comments, {}, page_ids={F.PAGE_ID}, top_n=0)
+    kept = {r["comment_key"]: r["keep_reason"] for r in st.db.execute("SELECT * FROM comments")}
+    assert kept == {"k1": "page_author"}
+
+
+def test_someone_elses_post_on_a_timeline(tmp_path):
+    """A post by another profile shown on a representative's timeline (e.g. one
+    they are tagged in) is archived, but not counted as theirs."""
+    st = _store(tmp_path)
+    other = F.actor(BASE, "100000000000777", "Más Valaki", "masvalaki")
+    s, raw = _story(F.story(BASE, "72", "Megjelöltelek", TS, actors=[other]))
+    st.upsert_post(URL, s, raw, page_ids={F.PAGE_ID})
+    st.commit()
+    assert st.post("72")["is_page_author"] == 0
+    assert st.db.execute("SELECT is_author FROM post_pages WHERE post_key='72'").fetchone()[0] == 0
+    assert st.posts_needing_comments(URL, TS + 60, 86400, 10) == []       # not its post: no comment visits

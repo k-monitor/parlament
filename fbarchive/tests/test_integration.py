@@ -154,3 +154,52 @@ def test_login_redirect_stops_the_run(env, tmp_path):
     assert store.db.execute("SELECT count(*) FROM crawls").fetchone()[0] == 1
     assert not any(f"/{F.VANITY}" in r for r in fb.requests)
     store.close()
+
+
+def test_collaborative_post_on_two_representatives_pages(env, tmp_path):
+    """Two representatives co-author a post: it is on both timelines. It must be
+    archived once, belong to both pages (and so both representatives), count as
+    already known on both, have its comments read once, and treat the co-author's
+    comment as an author comment."""
+    fb, paths, opts, bcfg = env
+    pages = tmp_path / "two.csv"
+    pages.write_text(f"név;id;facebook\n{F.PAGE_NAME};v123;{fb.base}/{F.VANITY}\n"
+                     f"{F.PAGE_NAME2};v456;{fb.base}/{F.VANITY2}\n")
+    opts.pages_csv = pages
+    res = run_once(paths, opts, bcfg, _fast())
+    assert res["status"] == "ok" and res["pages_ok"] == 2
+    assert res["posts_new"] == 12              # 10 + 2; the shared one only once
+    store = Store(paths.db)
+    db = store.db
+    assert db.execute("SELECT count(*) FROM posts WHERE post_key='1005'").fetchone()[0] == 1
+    row = store.post("1005")
+    assert row["author_count"] == 2 and row["is_page_author"] == 1
+    assert row["title"] == f"{F.PAGE_NAME2} and 1 other"
+    links = {r["page_url"].rsplit("/", 1)[1]: r["is_author"]
+             for r in db.execute("SELECT * FROM post_pages WHERE post_key='1005'")}
+    assert links == {F.VANITY: 1, F.VANITY2: 1}
+    url1, url2 = f"{fb.base}/{F.VANITY}", f"{fb.base}/{F.VANITY2}"
+    assert set(store.known_posts(url2)) == {"2001", "1005", "2002"}
+    assert "1005" in store.known_posts(url1)
+    # comments read once for the post, whichever page got there first
+    assert row["comments_fetch_count"] == 1
+    assert sum(1 for r in fb.requests if "/posts/pfbid01005" in r) == 1
+    kept = {r["comment_key"]: r["keep_reason"] for r in
+            db.execute("SELECT * FROM comments WHERE post_key='1005'")}
+    assert kept["7501"] == "page_author"       # the co-author's comment with the link
+    # the export names both representatives
+    out = tmp_path / "posts.jsonl"
+    export(store, "jsonl", out)
+    post = next(json.loads(l) for l in out.read_text().splitlines() if json.loads(l)["post_key"] == "1005")
+    assert sorted(post["rep_ids"]) == ["v123", "v456"]
+    assert post["collaborative"] is True
+    assert [a["name"] for a in post["authors"]] == [F.PAGE_NAME2, F.PAGE_NAME]
+    assert {p["page_url"].rsplit("/", 1)[1] for p in post["pages"]} == {F.VANITY, F.VANITY2}
+    # export filtered to the second page includes the shared post
+    n = export(store, "jsonl", tmp_path / "p2.jsonl", page_url=url2)
+    assert n == 3
+    store.close()
+
+    # an incremental re-run: both pages are caught up / at their end, nothing new
+    res = run_once(paths, opts, bcfg, _fast(refresh_window_s=60, stop_after_known=2))
+    assert res["status"] == "ok" and res["posts_new"] == 0 and res["posts_changed"] == 0

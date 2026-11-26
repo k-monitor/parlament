@@ -32,7 +32,9 @@ lost: the raw fragments are stored with every content version, and
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
+import itertools
 import json
 import logging
 import re
@@ -240,7 +242,13 @@ class Collector:
     node_frags: dict = field(default_factory=lambda: defaultdict(list))
     owner_hints: Counter = field(default_factory=Counter)
     texts: list = field(default_factory=list)
+    story_updated: dict = field(default_factory=dict)   # sid -> seq of its latest fragment
+    seq: Any = None                                    # itertools.count, shareable
     _n: int = 0
+
+    def __post_init__(self):
+        if self.seq is None:
+            self.seq = itertools.count(1)
 
     def add(self, obj: Any) -> None:
         stack: list[tuple[Any, str | None, str | None]] = [(obj, None, None)]
@@ -251,6 +259,7 @@ class Collector:
                     sid = o["id"]
                     if story != sid:          # outermost fragment of this story here
                         self.story_frags[sid].append(o)
+                        self.story_updated[sid] = next(self.seq)
                         if sid not in self.story_order:
                             self._n += 1
                             self.story_order[sid] = self._n
@@ -617,11 +626,18 @@ def _feedback(scope: _Scope) -> dict:
 
 def _attachments(scope: _Scope, story_id: str) -> tuple[list, list, list]:
     """(attachment summaries, media items, link cards)."""
+    # The same attachments list appears in several fragments, each with a different
+    # subset of fields (one has the style renderer, a lazily loaded one the link
+    # target…): merge them position by position.
     lists = scope.all("attachments", lambda v: isinstance(v, list) and v)
-    atts = []
+    atts: list = []
     for lst in lists:
-        if len(lst) > len(atts):
-            atts = lst
+        for i, a in enumerate(lst):
+            if not isinstance(a, dict):
+                continue
+            if i >= len(atts):
+                atts.append({})
+            deep_merge(atts[i], copy.deepcopy(a))
     summaries, media, cards = [], [], []
     seen_media: dict[str, dict] = {}
 
@@ -648,6 +664,13 @@ def _attachments(scope: _Scope, story_id: str) -> tuple[list, list, list]:
             style = att["style_list"][0]
         total = sub.first("all_subattachments", lambda v: isinstance(v, dict) and _is_int(v.get("count")))
         summary = {"style": style, "media_total": total["count"] if total else None}
+        target = sub.first("target", lambda v: isinstance(v, dict) and v.get("__typename"))
+        if target:
+            t = {k: target.get(k) for k in ("__typename", "id", "name", "url", "external_url",
+                                            "day_time_sentence", "is_canceled", "start_timestamp")
+                 if target.get(k) not in (None, "")}
+            if len(t) > 1:
+                summary["target"] = t
         for d in sub.dicts:
             if is_media(d):
                 add_media(d, len(media))
@@ -667,6 +690,9 @@ def _attachments(scope: _Scope, story_id: str) -> tuple[list, list, list]:
                 url = target["url"]
         if url:
             url = decode_fb_link(url)
+        if url and not is_external(url):
+            url = None                  # a photo/video page, not a link preview
+        if url:
             card = {
                 "url": url,
                 "title": _text(sub.first("title_with_entities", lambda v: _text(v) is not None))
@@ -748,7 +774,7 @@ def extract_story(col: Collector, sid: str, *, depth: int = 0) -> dict:
     shared = None
     if depth == 0:
         for key, nid in scope.nested:
-            if nid == sid:
+            if nid == sid or key not in ("attached_story", "shared_story", "original_story"):
                 continue
             inner = extract_story(col, nid, depth=depth + 1)
             shared = {k: inner.get(k) for k in ("story_id", "post_id", "url", "created_ts",

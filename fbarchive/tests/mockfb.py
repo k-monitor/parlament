@@ -29,7 +29,8 @@ async function more() {
   try {
     const r = await fetch('/api/graphql/', {method: 'POST',
       headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-      body: 'fb_api_req_friendly_name=ProfileCometTimelineFeedRefetchQuery&cursor=' + cursor});
+      body: 'fb_api_req_friendly_name=ProfileCometTimelineFeedRefetchQuery&cursor=' + cursor +
+            '&page=' + location.pathname.split('/').join('')});
     const t = await r.text();
     cursor++;
     if (t.indexOf('"has_next_page": false') >= 0) done = true;
@@ -54,6 +55,18 @@ class MockFacebook:
         self.base = f"http://127.0.0.1:{self._server.server_address[1]}"
         self.now = int(time.time())
         self.post_ids = [str(1001 + i) for i in range(n_posts)]
+        # the second representative's timeline: two own posts around the
+        # collaborative post 1005, which is also on the first one's timeline
+        self.post_ids2 = ["2001", "1005", "2002"]
+
+    COLLAB = "1005"
+
+    def page(self, vanity: str) -> dict:
+        if vanity == F.VANITY2:
+            return {"id": F.PAGE_ID2, "name": F.PAGE_NAME2, "vanity": F.VANITY2,
+                    "delegate": "998877", "posts": self.post_ids2}
+        return {"id": F.PAGE_ID, "name": F.PAGE_NAME, "vanity": F.VANITY,
+                "delegate": F.DELEGATE_ID, "posts": self.post_ids}
 
     # --- content ------------------------------------------------------------
 
@@ -62,12 +75,18 @@ class MockFacebook:
 
     def ts(self, post_id: str) -> int:
         """Newest first, ten hours apart."""
-        return self.now - (int(post_id) - 1000) * 36000
+        return self.now - (int(post_id) % 1000) * 36000
 
-    def story(self, post_id: str) -> dict:
+    def story(self, post_id: str, vanity: str = F.VANITY) -> dict:
         b = self.base
+        pg = self.page(vanity)
         text = self.edits.get(post_id, f"Poszt {post_id} szövege #parlament")
-        kw: dict = {}
+        kw: dict = {"owner": pg["id"], "vanity": pg["vanity"]}
+        if post_id.startswith("2"):
+            kw["actors"] = [F.actor(b, F.PAGE_ID2, F.PAGE_NAME2, F.VANITY2)]
+        if post_id == self.COLLAB:
+            text = "Közös poszt a két képviselőtől"
+            kw["actors"] = [F.actor(b, F.PAGE_ID2, F.PAGE_NAME2, F.VANITY2), F.actor(b)]
         if post_id == "1001":
             text = "Ma benyújtottuk a módosítót. Részletek a kommentben 👇 #költségvetés"
             kw["photos"] = [F.photo(b, "5001")]
@@ -97,6 +116,10 @@ class MockFacebook:
             out.append(q)
             out.append(F.comment(b, post_id, "7003", "A teljes szöveg: https://example.hu/modosito.pdf",
                                  F.actor(b), ts + 30, op=True))
+        if post_id == self.COLLAB:
+            # the co-author (not the page being crawled first) adds the link
+            out.append(F.comment(b, post_id, "7501", "Az előterjesztés: https://example.hu/kozos.pdf",
+                                 F.actor(b, F.PAGE_ID2, F.PAGE_NAME2, F.VANITY2), ts + 40))
         out += [F.comment(b, post_id, f"{post_id}8{i}", f"Hozzászólás {i}", other(i), ts + 200 + i)
                 for i in range(5)]
         return out
@@ -125,18 +148,22 @@ class MockFacebook:
             def do_GET(self):
                 mock.requests.append("GET " + self.path)
                 path = self.path.split("?")[0].rstrip("/")
-                if path == f"/{F.VANITY}":
-                    first = [mock.story(p) for p in mock.post_ids[:mock.initial]
+                if path in (f"/{F.VANITY}", f"/{F.VANITY2}"):
+                    pg = mock.page(path[1:])
+                    first = [mock.story(p, pg["vanity"]) for p in pg["posts"][:mock.initial]
                              if p not in mock.deleted]
-                    html = F.html_page([F.header_payload(mock.base), F.timeline_html_payload(first)],
+                    header = F.header_payload(mock.base, page_id=pg["id"], name=pg["name"],
+                                              vanity=pg["vanity"], delegate=pg["delegate"])
+                    html = F.html_page([header, F.timeline_html_payload(first, pg["id"])],
                                        script=SCROLL_JS)
                     return self._send(200, html)
-                if path.startswith(f"/{F.VANITY}/posts/pfbid0"):
-                    pid = path.rsplit("pfbid0", 1)[1]
-                    if pid in mock.deleted or pid not in mock.post_ids:
+                if "/posts/pfbid0" in path:
+                    vanity, pid = path[1:].split("/posts/pfbid0", 1)
+                    pg = mock.page(vanity)
+                    if pid in mock.deleted or pid not in pg["posts"]:
                         return self._send(200, "<html><body><h2>This content isn't available "
                                                "right now</h2></body></html>")
-                    html = F.html_page(F.permalink_html_payloads(mock.story(pid),
+                    html = F.html_page(F.permalink_html_payloads(mock.story(pid, vanity),
                                                                  mock.permalink_comments(pid)))
                     return self._send(200, html)
                 if path.startswith("/img/"):
@@ -153,23 +180,24 @@ class MockFacebook:
                 form = parse_qs(self.rfile.read(length).decode())
                 if self.path.startswith("/api/graphql"):
                     cursor = int((form.get("cursor") or ["0"])[0])
-                    ids = [p for p in mock.post_ids if p not in mock.deleted][mock.initial:]
+                    pg = mock.page((form.get("page") or [F.VANITY])[0])
+                    ids = [p for p in pg["posts"] if p not in mock.deleted][mock.initial:]
                     chunk = ids[cursor * mock.page_size:(cursor + 1) * mock.page_size]
                     has_next = (cursor + 1) * mock.page_size < len(ids)
                     if not chunk:
-                        body = json.dumps({"data": {"node": {"__typename": "User", "id": F.PAGE_ID,
+                        body = json.dumps({"data": {"node": {"__typename": "User", "id": pg["id"],
                                                              "timeline_list_feed_units": {
                                                                  "edges": [],
                                                                  "page_info": {"has_next_page": False}}}}})
                         return self._send(200, body)
-                    stories = [mock.story(p) for p in chunk]
+                    stories = [mock.story(p, pg["vanity"]) for p in chunk]
                     deferred = []
                     if len(stories) > 1:
                         # second edge's feedback arrives as a separate @defer patch
                         stories[1]["comet_sections"].pop("feedback", None)
                         deferred.append((1, F.deferred_feedback(mock.base, chunk[1], 42, 2, 5)))
                     return self._send(200, F.timeline_graphql_body(stories, deferred=deferred,
-                                                                   has_next=has_next))
+                                                                   has_next=has_next, page_id=pg["id"]))
                 return self._send(404, "")
 
         return H

@@ -98,7 +98,8 @@ CREATE TABLE IF NOT EXISTS posts (
     created_at        TEXT,
     author_id         TEXT,
     author_name       TEXT,
-    is_page_author    INTEGER,
+    is_page_author    INTEGER,            -- any archived page is among the authors
+    author_count      INTEGER,            -- > 1: a collaborative post
     text              TEXT,
     title             TEXT,
     privacy           TEXT,
@@ -130,6 +131,19 @@ CREATE TABLE IF NOT EXISTS posts (
     normalized_json   TEXT
 );
 CREATE INDEX IF NOT EXISTS posts_page_created ON posts(page_url, created_ts);
+
+-- Which pages a post was seen on. Usually one; a collaborative (co-authored)
+-- post appears on every co-author's timeline, and a page's timeline can show
+-- posts by others (e.g. ones it is tagged in).
+CREATE TABLE IF NOT EXISTS post_pages (
+    post_key       TEXT NOT NULL REFERENCES posts(post_key),
+    page_url       TEXT NOT NULL REFERENCES pages(page_url),
+    is_author      INTEGER,               -- the page is one of the post's authors
+    first_seen_at  TEXT NOT NULL,
+    last_seen_at   TEXT NOT NULL,
+    PRIMARY KEY (post_key, page_url)
+);
+CREATE INDEX IF NOT EXISTS post_pages_page ON post_pages(page_url);
 
 CREATE TABLE IF NOT EXISTS post_versions (
     id            INTEGER PRIMARY KEY,
@@ -342,10 +356,29 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA foreign_keys=ON")
+        self._migrate_columns()
         self.db.executescript(SCHEMA)
         self.db.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)",
                         (str(SCHEMA_VERSION),))
+        # archives from before post_pages existed: every post was on its own page
+        self.db.execute("""INSERT OR IGNORE INTO post_pages(post_key, page_url, is_author,
+                             first_seen_at, last_seen_at)
+                           SELECT post_key, page_url, is_page_author, first_seen_at, last_seen_at
+                           FROM posts""")
         self.db.commit()
+
+    # columns added after the first release; CREATE TABLE IF NOT EXISTS does not add them
+    _ADDED_COLUMNS = {"posts": {"author_count": "INTEGER", "unavailable_at": "TEXT",
+                                "verified_at": "TEXT"}}
+
+    def _migrate_columns(self) -> None:
+        for table, cols in self._ADDED_COLUMNS.items():
+            have = {r[1] for r in self.db.execute(f"PRAGMA table_info({table})")}
+            if not have:
+                continue                    # fresh DB: the schema creates it whole
+            for name, typ in cols.items():
+                if name not in have:
+                    self.db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {typ}")
 
     def close(self) -> None:
         self.db.close()
@@ -425,7 +458,8 @@ class Store:
 
     def known_posts(self, page_url: str) -> dict[str, int | None]:
         return {r["post_key"]: r["created_ts"] for r in self.db.execute(
-            "SELECT post_key, created_ts FROM posts WHERE page_url=?", (page_url,))}
+            "SELECT p.post_key, p.created_ts FROM posts p JOIN post_pages pp "
+            "ON pp.post_key = p.post_key WHERE pp.page_url=?", (page_url,))}
 
     def post(self, post_key: str) -> sqlite3.Row | None:
         return self.db.execute("SELECT * FROM posts WHERE post_key=?", (post_key,)).fetchone()
@@ -467,6 +501,7 @@ class Store:
             attachments_json=_j(norm.get("attachments")), shared_json=_j(norm.get("shared")),
             place_json=_j(norm.get("place")), tagged_json=_j(norm.get("tagged")),
             edit_count=norm.get("edit_count"),
+            author_count=len(actors) or None,
             media_count=max([len(norm.get("media") or [])] +
                             [a.get("media_total") or 0 for a in norm.get("attachments") or []]),
             content_hash=h, version_count=version, last_seen_at=now,
@@ -483,6 +518,8 @@ class Store:
                 values.pop("page_url")       # keep the page it was first archived under
             if values.get("is_page_author") is None:
                 values.pop("is_page_author")
+            elif row["is_page_author"]:
+                values["is_page_author"] = 1  # an author for any of its pages stays one
             cols = ", ".join(f"{k}=?" for k in values)
             self.db.execute(f"UPDATE posts SET {cols} WHERE post_key=?", (*values.values(), key))
         if status in ("new", "changed"):
@@ -500,6 +537,12 @@ class Store:
             self.db.execute(
                 "INSERT INTO post_raw(post_key, fetched_at, source, version, raw_gz) VALUES (?,?,?,?,?)",
                 (key, now, source, version, gz(raw)))
+        self.db.execute(
+            """INSERT INTO post_pages(post_key, page_url, is_author, first_seen_at, last_seen_at)
+               VALUES (?,?,?,?,?)
+               ON CONFLICT(post_key, page_url) DO UPDATE SET last_seen_at=excluded.last_seen_at,
+                 is_author=coalesce(excluded.is_author, post_pages.is_author)""",
+            (key, page_url, is_author, now, now))
         self._record_stats(key, stats, now, row)
         self._record_media(key, page_url, norm.get("media") or [], norm.get("link_cards") or [], now)
         return status
@@ -575,10 +618,11 @@ class Store:
         was young (authors often add the link/context a while after posting) —
         at most two visits per post, newest posts first."""
         rows = self.db.execute(
-            """SELECT * FROM posts WHERE page_url=? AND url IS NOT NULL
-                 AND coalesce(is_page_author, 1) = 1
-                 AND comments_fetch_count < 2
-               ORDER BY coalesce(created_ts, 0) DESC""", (page_url,)).fetchall()
+            """SELECT p.* FROM posts p JOIN post_pages pp ON pp.post_key = p.post_key
+               WHERE pp.page_url=? AND p.url IS NOT NULL
+                 AND coalesce(pp.is_author, 1) = 1
+                 AND p.comments_fetch_count < 2
+               ORDER BY coalesce(p.created_ts, 0) DESC""", (page_url,)).fetchall()
         out = []
         for r in rows:
             if r["comments_fetched_at"] is None:
@@ -604,8 +648,9 @@ class Store:
     def posts_to_verify(self, page_url: str, *, since_ts: float, limit: int) -> list[sqlite3.Row]:
         """Recent posts, least recently verified first."""
         return self.db.execute(
-            """SELECT * FROM posts WHERE page_url=? AND url IS NOT NULL AND coalesce(created_ts, 0) >= ?
-               ORDER BY coalesce(verified_at, '') ASC, created_ts DESC LIMIT ?""",
+            """SELECT p.* FROM posts p JOIN post_pages pp ON pp.post_key = p.post_key
+               WHERE pp.page_url=? AND p.url IS NOT NULL AND coalesce(p.created_ts, 0) >= ?
+               ORDER BY coalesce(p.verified_at, '') ASC, p.created_ts DESC LIMIT ?""",
             (page_url, int(since_ts), limit)).fetchall()
 
     def mark_comments_fetched(self, post_key: str) -> None:
@@ -624,6 +669,10 @@ class Store:
         "most relevant" order) — counted per post across runs, so re-reading a post
         never grows its sample."""
         now = now_iso()
+        # every author of a collaborative post counts as "the page" here
+        post = self.post(post_key)
+        page_ids = set(page_ids) | {a.get("id") for a in json.loads(
+            (post["actors_json"] if post else None) or "[]") if a.get("id")}
         by_id = {c["comment_id"]: c for c in comments}
         keep: dict[str, str] = {}
         for c in comments:

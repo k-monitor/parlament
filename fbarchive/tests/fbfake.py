@@ -14,6 +14,10 @@ PAGE_ID = "100064000000001"
 DELEGATE_ID = "112233445566"
 PAGE_NAME = "Teszt Képviselő"
 VANITY = "tesztkepviselo"
+# a second representative, co-author of a collaborative post with the first
+PAGE_ID2 = "100064000000002"
+PAGE_NAME2 = "Második Képviselő"
+VANITY2 = "masodikkepviselo"
 
 
 def b64(s: str) -> str:
@@ -62,10 +66,15 @@ def story(base: str, post_id: str, text: str | None, ts: int, *, photos: list | 
           link: dict | None = None, shared: dict | None = None, comments: list | None = None,
           reactions: int = 120, shares: int = 7, comment_count: int = 15,
           mention: dict | None = None, defer_feedback: bool = False,
-          video: dict | None = None) -> dict:
-    sid = story_id(post_id)
-    url = f"{base}/{VANITY}/posts/pfbid0{post_id}"
-    a = actor(base)
+          video: dict | None = None, actors: list | None = None,
+          owner: str = PAGE_ID, vanity: str = VANITY) -> dict:
+    """``actors``: several for a collaborative post (Facebook lists every
+    co-author, and titles it "A and 2 others"). ``owner``: whose timeline it is
+    seen on — the story id differs per timeline, the post id does not."""
+    sid = story_id(post_id, owner)
+    url = f"{base}/{vanity}/posts/pfbid0{post_id}"
+    acts = actors or [actor(base)]
+    a = acts[0]
     attachments = []
     if photos and len(photos) == 1:
         attachments.append({"styles": {"__typename": "StoryAttachmentPhotoStyleRenderer",
@@ -101,7 +110,7 @@ def story(base: str, post_id: str, text: str | None, ts: int, *, photos: list | 
                        "entity": {"__typename": "User", "id": mention["id"],
                                   "url": f"{base}/{mention['vanity']}"}})
     content_story = {
-        "id": sid, "wwwURL": url, "actors": [a],
+        "id": sid, "wwwURL": url, "actors": acts,
         "comet_sections": {"message": {
             "__typename": "CometFeedStoryDefaultMessageRenderingStrategy",
             "story": {"id": sid, "message": {"text": text, "ranges": ranges} if text is not None else None}}},
@@ -139,7 +148,10 @@ def story(base: str, post_id: str, text: str | None, ts: int, *, photos: list | 
                      "story": {"id": sid, "creation_time": ts, "url": url}},
                     {"__typename": "CometFeedStoryAudienceStrategy",
                      "story": {"id": sid, "privacy_scope": {"description": "Nyilvános"}}}],
-                "title": {"story": {"id": sid, "actors": [a]}}}}},
+                "title": {"story": {"id": sid, "actors": acts, **({"title": {
+                    "text": f"{a['name']} and {len(acts) - 1} other{'s' if len(acts) > 2 else ''}",
+                    "aggregated_ranges": [{"offset": len(a["name"]) + 5, "length": 7,
+                                           "count": len(acts) - 1}]}} if len(acts) > 1 else {})}}}}},
         },
     }
     if not defer_feedback:
@@ -165,31 +177,33 @@ def deferred_feedback(base: str, post_id: str, reactions: int, shares: int, comm
     return fb
 
 
-def header_payload(base: str, followers_text: str = "12 E követő") -> dict:
+def header_payload(base: str, followers_text: str = "12 E követő", *, page_id: str = PAGE_ID,
+                   name: str = PAGE_NAME, vanity: str = VANITY,
+                   delegate: str = DELEGATE_ID) -> dict:
     user = {
-        "__typename": "User", "id": PAGE_ID, "name": PAGE_NAME, "is_verified": True,
-        "url": f"{base}/{VANITY}",
+        "__typename": "User", "id": page_id, "name": name, "is_verified": True,
+        "url": f"{base}/{vanity}",
         "profilePicLarge": {"uri": f"{base}/img/profile-large.jpg"},
         "cover_photo": {"photo": {"id": "999", "image": {"uri": f"{base}/img/cover.jpg",
                                                          "width": 1640, "height": 624}}},
         "profile_social_context": {"content": [{"text": {"text": followers_text}},
                                                {"text": {"text": "8,1 E kedvelés"}}]},
-        "delegate_page": {"id": DELEGATE_ID, "category_name": "Politikus"},
+        "delegate_page": {"id": delegate, "category_name": "Politikus"},
         "category_name": "Politikus",
     }
     return {"require": [["ScheduledServerJS", "handle", None, [{"__bbox": {"require": [[
         "RelayPrefetchedStreamCache", "next", [], ["adp_ProfileCometHeaderQueryRelayPreloader_1", {
             "__bbox": {"complete": True, "result": {"data": {
-                "user": {"__typename": "User", "id": PAGE_ID,
+                "user": {"__typename": "User", "id": page_id,
                          "profile_header_renderer": {"user": user}},
-                "profile_owner": {"id": PAGE_ID}}}}}]]]}}]]]}
+                "profile_owner": {"id": page_id}}}}}]]]}}]]]}
 
 
-def timeline_html_payload(stories: list[dict]) -> dict:
+def timeline_html_payload(stories: list[dict], page_id: str = PAGE_ID) -> dict:
     return {"require": [["ScheduledServerJS", "handle", None, [{"__bbox": {"require": [[
         "RelayPrefetchedStreamCache", "next", [], ["adp_ProfileCometTimelineFeedQueryRelayPreloader_2", {
             "__bbox": {"complete": False, "result": {"data": {"node": {
-                "__typename": "User", "id": PAGE_ID,
+                "__typename": "User", "id": page_id,
                 "timeline_list_feed_units": {
                     "edges": [{"node": s, "cursor": f"c{i}"} for i, s in enumerate(stories)],
                     "page_info": {"has_next_page": True, "end_cursor": "cur0"}}}},
@@ -197,12 +211,12 @@ def timeline_html_payload(stories: list[dict]) -> dict:
 
 
 def timeline_graphql_body(stories: list[dict], *, deferred: list[tuple[int, dict]] | None = None,
-                          has_next: bool = True) -> str:
+                          has_next: bool = True, page_id: str = PAGE_ID) -> str:
     """ndjson: first edge in the main result, the rest streamed, then the
     deferred patches (``(edge index, feedback)``)."""
     lines = []
     first = stories[:1]
-    lines.append({"data": {"node": {"__typename": "User", "id": PAGE_ID,
+    lines.append({"data": {"node": {"__typename": "User", "id": page_id,
                                     "timeline_list_feed_units": {
                                         "edges": [{"node": s, "cursor": "x0"} for s in first],
                                         "page_info": {"has_next_page": has_next}}}},

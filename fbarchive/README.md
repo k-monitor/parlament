@@ -39,6 +39,10 @@ Per page and run:
    day old (authors often add the link/context later);
 4. download the images while their signed CDN links still work.
 
+Facebook lazy-loads parts of a post (a link preview's target URL, for one) only
+once the post scrolls into view, so the archiver scrolls in less-than-a-screen
+steps and re-reads a post when such late parts arrive.
+
 Pages are crawled least-recently-crawled first with random pauses. If Facebook
 redirects to a login/checkpoint page or says "temporarily blocked", the run stops
 immediately (the daemon then waits hours, not seconds) — retrying is how accounts
@@ -139,6 +143,21 @@ Environment: `FBARCHIVE_DATA_DIR`, `FBARCHIVE_PAGES`, `FBARCHIVE_COOKIES`,
 `FBARCHIVE_INTERVAL`, `FBARCHIVE_PROXY`, `FBARCHIVE_CHROMIUM`, `FBARCHIVE_HEADLESS`,
 `FBARCHIVE_LOCALE` (hu-HU), `FBARCHIVE_TIMEZONE` (Europe/Budapest).
 
+## Collaborative posts, and posts by others
+
+A **collaborative (co-authored) post** — "Bóka János and 3 others" — is one post on
+every co-author's timeline. Facebook lists all authors in it, and the post id is
+the same everywhere (only its internal story id differs per timeline), so it is
+archived **once** and linked to every archived page it appears on
+(`post_pages`): it counts as already known on each of those pages, its comments
+are read once, a comment by *any* co-author is kept as an author comment, and the
+export lists every representative involved (`rep_ids`, `pages`, `authors`,
+`collaborative: true`). `posts.author_count` > 1 marks them.
+
+A post by someone else shown on a representative's timeline (one they are
+tagged in, say) is archived too but marked `is_page_author = 0`, and its
+comments are not fetched.
+
 ## What is stored
 
 Everything lives in `<data>/fbarchive.db` (SQLite) plus files under `<data>/`:
@@ -147,6 +166,7 @@ Everything lives in `<data>/fbarchive.db` (SQLite) plus files under `<data>/`:
 | --- | --- |
 | `representatives`, `pages`, `page_representatives` | the CSV; `pages` adds the resolved numeric id, name, crawl status, last error |
 | `page_snapshots` | per crawl: name, followers, likes, verified, category, profile/cover picture, raw header JSON |
+| `post_pages` | which archived pages each post was seen on, and whether that page is one of its authors |
 | `posts` | latest state of each post: text, URL, time, author/actors, privacy, hashtags, mentions (with ids), external links (unwrapped from `l.facebook.com`), link preview cards, attachments, shared post, place, tagged people, media count, latest stats, `unavailable_at` when it disappeared |
 | `post_versions` | every distinct content a post was seen with — edits are new versions |
 | `post_stats` | reactions (total and per type), comments, shares, views — a row whenever they change |
@@ -161,6 +181,18 @@ seen less completely (the fuller copy is kept). Images are downloaded right away
 because Facebook's CDN links expire within days. Albums: the timeline (and possibly
 the post page) shows only the first few photos; `media_count` records the album's
 full size.
+
+## Checked against the real facebook.com (November 2026)
+
+With a logged-in account, on a civil-society page and a large politician's page:
+page id, name, follower count, profile/cover pictures; post text, time,
+permalink, privacy, reactions by type, comment and share counts, photos (with
+Facebook's alt text), albums, link previews and their target URL, shared posts,
+events, reels, a 4-author collaborative post; the page's own comments with the
+links in them ("A tanulmányok itt érhetőek el: https://…"); image downloads;
+stopping when caught up; the login redirect when logged out. Known gaps: video
+**view counts** are not in the timeline data (Facebook shows them only on the
+video's page), and an album's photos beyond the first few are not fetched.
 
 ## When Facebook changes something
 

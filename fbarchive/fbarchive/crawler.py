@@ -21,6 +21,7 @@ Facebook asks for a login, a checkpoint, or says the account is rate limited.
 
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 import time
@@ -71,9 +72,21 @@ class _Visit:
     """Payloads of one page visit, with the bookkeeping to process them in order."""
     log: list = field(default_factory=list)          # [(scroll_idx, obj)]
     col: X.Collector = field(default_factory=X.Collector)
-    processed: set = field(default_factory=set)      # story ids already stored
+    processed: dict = field(default_factory=dict)    # story id -> collector seq when stored
     seen: set = field(default_factory=set)           # top-level story ids seen (survives rebuilds)
+    fresh: set = field(default_factory=set)          # stored as new / new version in this visit
     errors: list = field(default_factory=list)
+    seq: object = field(default_factory=lambda: itertools.count(1))
+
+    def __post_init__(self):
+        self.col = X.Collector(seq=self.seq)
+
+    def updated_since_stored(self) -> list[str]:
+        """Stored stories that received more fragments afterwards — Facebook
+        lazy-loads parts of a post (e.g. a link preview's target) only when it
+        scrolls into view, so they can arrive a response or two later."""
+        return [s for s in self.col.toplevel_stories()
+                if s in self.processed and self.col.story_updated.get(s, 0) > self.processed[s]]
 
     def newly_seen(self) -> int:
         new = set(self.col.toplevel_stories()) - self.seen
@@ -88,9 +101,12 @@ class _Visit:
 
     def rebuild(self, keep_from: int) -> None:
         self.log = [(i, o) for i, o in self.log if i >= keep_from]
-        self.col = X.Collector()
+        self.col = X.Collector(seq=self.seq)
         for _, o in self.log:
             self.col.add(o)
+        for sid in self.processed:            # re-adding is not an update
+            if sid in self.col.story_updated:
+                self.processed[sid] = self.col.story_updated[sid]
 
 
 class Crawler:
@@ -233,6 +249,7 @@ class Crawler:
                 # GraphQL traffic (notifications, presence…) does not count
                 idle = 0 if visit.newly_seen() else idle + 1
                 self._process(visit, settled, url, known, page_ids, now, stop, res)
+                self._refresh(visit, url, page_ids, res)
                 if stop.reason:
                     break
                 if idle >= cfg.max_idle_scrolls:
@@ -247,6 +264,7 @@ class Crawler:
                 self._drain(cap, visit, res.scrolls + 1, debug, "timeline")
                 rest = [s for s in visit.col.toplevel_stories() if s not in visit.processed]
                 self._process(visit, rest, url, known, page_ids, now, stop, res)
+            self._refresh(visit, url, page_ids, res)
             res.stop_reason = stop.reason
             self.store.commit()
             cap.close()
@@ -275,7 +293,7 @@ class Crawler:
         for sid in sids:
             if sid in visit.processed:
                 continue
-            visit.processed.add(sid)
+            visit.processed[sid] = visit.col.story_updated.get(sid, 0)
             story = X.extract_story(visit.col, sid)
             if not X.is_substantive(story):
                 continue
@@ -292,6 +310,8 @@ class Crawler:
                                             source="timeline", page_ids=page_ids)
             res.posts_seen += 1
             stored += 1
+            if status in ("new", "changed"):
+                visit.fresh.add(sid)
             if status == "new":
                 res.posts_new += 1
             elif status == "changed":
@@ -314,6 +334,26 @@ class Crawler:
                 break
         self.store.commit()
         return stored
+
+    def _refresh(self, visit: _Visit, url: str, page_ids: set[str], res: PageResult) -> None:
+        """Re-store posts whose late-arriving fragments made them more complete
+        (no effect on the stop logic; an enriched sighting is not a new version)."""
+        for sid in visit.updated_since_stored():
+            visit.processed[sid] = visit.col.story_updated.get(sid, 0)
+            story = X.extract_story(visit.col, sid)
+            if not X.is_substantive(story):
+                continue
+            # the raw copy is worth keeping again only for a post first stored in
+            # this visit (its first raw lacked these parts) — not on every re-sighting
+            status = self.store.upsert_post(url, story, X.raw_fragments(visit.col, sid),
+                                            source="timeline", page_ids=page_ids,
+                                            force_raw=sid in visit.fresh)
+            if status == "changed":
+                visit.fresh.add(sid)
+                res.posts_changed += 1
+            if self.cfg.comments in ("feed", "permalink"):
+                res.comments_new += self._save_comments(visit.col, story["post_key"], sid, page_ids)
+        self.store.commit()
 
     def _save_comments(self, col: X.Collector, post_key: str, sid: str | None,
                        page_ids: set[str], *, permalink: bool = False) -> int:

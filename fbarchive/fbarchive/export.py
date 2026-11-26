@@ -11,15 +11,23 @@ from typing import IO
 from .store import Store
 
 _POST_SQL = """
-SELECT p.*, pg.fb_id AS page_fb_id, pg.name AS page_name,
-       group_concat(r.rep_id, '|') AS rep_ids, group_concat(r.name, '|') AS rep_names
+SELECT p.*, pg.fb_id AS page_fb_id, pg.name AS page_name
 FROM posts p
 JOIN pages pg ON pg.page_url = p.page_url
-LEFT JOIN page_representatives pr ON pr.page_url = p.page_url
-LEFT JOIN representatives r ON r.rep_id = pr.rep_id
-WHERE (? IS NULL OR p.created_ts >= ?) AND (? IS NULL OR p.page_url = ?)
-GROUP BY p.post_key
+WHERE (? IS NULL OR p.created_ts >= ?)
+  AND (? IS NULL OR EXISTS (SELECT 1 FROM post_pages x WHERE x.post_key = p.post_key AND x.page_url = ?))
 ORDER BY p.page_url, p.created_ts
+"""
+
+# every page a post appeared on (a collaborative post: each co-author's), with its reps
+_PAGES_SQL = """
+SELECT pp.page_url, pp.is_author, pg.fb_id, pg.name, r.rep_id, r.name AS rep_name
+FROM post_pages pp
+JOIN pages pg ON pg.page_url = pp.page_url
+LEFT JOIN page_representatives pr ON pr.page_url = pp.page_url
+LEFT JOIN representatives r ON r.rep_id = pr.rep_id
+WHERE pp.post_key = ?
+ORDER BY pp.first_seen_at
 """
 
 
@@ -46,6 +54,20 @@ def iter_posts(store: Store, since_ts: int | None = None, page_url: str | None =
         stats = [dict(s) for s in db.execute(
             "SELECT fetched_at, reactions, comments, shares, views FROM post_stats "
             "WHERE post_key=? ORDER BY id", (key,))]
+        pages: dict[str, dict] = {}
+        rep_ids: list[str] = []
+        rep_names: list[str] = []
+        for pr in db.execute(_PAGES_SQL, (key,)):
+            pages.setdefault(pr["page_url"], {"page_url": pr["page_url"], "fb_id": pr["fb_id"],
+                                              "name": pr["name"],
+                                              "is_author": None if pr["is_author"] is None
+                                              else bool(pr["is_author"]), "rep_ids": []})
+            if pr["rep_id"]:
+                pages[pr["page_url"]]["rep_ids"].append(pr["rep_id"])
+                if pr["rep_id"] not in rep_ids:
+                    rep_ids.append(pr["rep_id"])
+                    rep_names.append(pr["rep_name"])
+        authors = _loads(row["actors_json"]) or []
         yield {
             "post_key": key,
             "post_id": row["post_id"],
@@ -54,9 +76,12 @@ def iter_posts(store: Store, since_ts: int | None = None, page_url: str | None =
             "page_url": row["page_url"],
             "page_name": row["page_name"],
             "page_fb_id": row["page_fb_id"],
-            "rep_ids": (row["rep_ids"] or "").split("|") if row["rep_ids"] else [],
-            "rep_names": (row["rep_names"] or "").split("|") if row["rep_names"] else [],
+            "rep_ids": rep_ids,
+            "rep_names": rep_names,
+            "pages": list(pages.values()),
             "author": {"id": row["author_id"], "name": row["author_name"]},
+            "authors": authors,
+            "collaborative": len(authors) > 1,
             "is_page_author": None if row["is_page_author"] is None else bool(row["is_page_author"]),
             "text": row["text"],
             "title": row["title"],
@@ -85,7 +110,7 @@ def iter_posts(store: Store, since_ts: int | None = None, page_url: str | None =
         }
 
 
-CSV_FIELDS = ["post_key", "created_at", "rep_ids", "rep_names", "page_name", "page_url", "url",
+CSV_FIELDS = ["post_key", "created_at", "rep_ids", "rep_names", "authors", "page_name", "page_url", "url",
               "text", "hashtags", "links", "media_count", "reactions", "comments_count", "shares",
               "views", "version_count", "page_comments", "unavailable_at", "first_seen_at",
               "last_seen_at"]
@@ -108,6 +133,7 @@ def export(store: Store, fmt: str, out: str | Path | None, since_ts: int | None 
                     **{k: post.get(k) for k in CSV_FIELDS},
                     "rep_ids": "|".join(post["rep_ids"]),
                     "rep_names": "|".join(post["rep_names"]),
+                    "authors": "|".join(a.get("name") or a.get("id") or "" for a in post["authors"]),
                     "hashtags": " ".join("#" + h for h in post["hashtags"]),
                     "links": " ".join(post["links"]),
                     "version_count": len(post["versions"]),

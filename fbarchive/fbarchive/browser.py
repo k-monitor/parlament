@@ -80,6 +80,22 @@ def _proxy(url: str | None) -> dict | None:
     return proxy
 
 
+def _urllib_get(url: str, proxy: str | None, user_agent: str | None) -> tuple[int, str | None, bytes]:
+    import urllib.error
+    import urllib.request
+    handlers = []
+    if proxy:
+        handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+    opener = urllib.request.build_opener(*handlers)     # default: proxies from the environment
+    req = urllib.request.Request(url, headers={"User-Agent": user_agent or _chrome_ua(""),
+                                               "Accept": "image/avif,image/webp,image/*,*/*;q=0.8"})
+    try:
+        with opener.open(req, timeout=60) as r:
+            return r.status, r.headers.get("Content-Type"), r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.headers.get("Content-Type") if e.headers else None, b""
+
+
 class Capture:
     """Responses a page received, read in the main flow (reading a body inside
     the event callback is unreliable in the sync API)."""
@@ -129,6 +145,7 @@ class BrowserSession:
         self.cookies = cookies or []
         self.cookies_source = cookies_source
         self._pw = None
+        self.user_agent = cfg.user_agent
         self.context = None
 
     # --- lifecycle --------------------------------------------------------
@@ -162,6 +179,7 @@ class BrowserSession:
                   "--disable-features=Translate,MediaRouter"],
             ignore_default_args=["--enable-automation"],
         )
+        self.user_agent = ua
         self.context.set_default_navigation_timeout(self.cfg.nav_timeout_s * 1000)
         self.context.add_init_script(
             "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});")
@@ -205,12 +223,19 @@ class BrowserSession:
         return page
 
     def fetch(self, url: str) -> tuple[int, str | None, bytes]:
-        """GET through the browser's network stack (same proxy, same UA)."""
-        resp = self.context.request.get(url, timeout=60_000, fail_on_status_code=False)
+        """GET a media file: through Playwright's request context (same proxy as
+        the browser when one is configured), falling back to Python's own HTTP
+        client — which, unlike Playwright's, honours ``HTTPS_PROXY`` from the
+        environment, the way Chromium itself does on Linux."""
         try:
-            return resp.status, resp.headers.get("content-type"), resp.body()
-        finally:
-            resp.dispose()
+            resp = self.context.request.get(url, timeout=60_000, fail_on_status_code=False)
+            try:
+                return resp.status, resp.headers.get("content-type"), resp.body()
+            finally:
+                resp.dispose()
+        except Exception as e:              # noqa: BLE001 — DNS/proxy trouble: try urllib
+            logger.debug("playwright fetch failed (%s); retrying with urllib", e)
+        return _urllib_get(url, self.cfg.proxy, self.user_agent)
 
     @staticmethod
     def pause(rng: tuple[float, float], page=None) -> None:
@@ -267,14 +292,19 @@ def dismiss_overlays(page) -> None:
         pass
 
 
-def scroll(page) -> None:
-    """Scroll like a person would: a few wheel turns, then make sure we are near
-    the bottom so the feed's sentinel triggers the next page."""
+def scroll(page, max_steps: int = 10) -> None:
+    """Scroll down like a person would, in wheel steps of less than a screen, until
+    near the bottom — so that every post passes through the viewport (Facebook
+    lazy-loads parts of a post, such as a link preview's target, only once it is
+    visible) and the feed's sentinel then triggers the next page."""
     try:
-        for _ in range(random.randint(2, 4)):
-            page.mouse.wheel(0, random.randint(900, 1600))
-            page.wait_for_timeout(random.randint(150, 400))
-        page.evaluate("window.scrollTo(0, document.body.scrollHeight - window.innerHeight * 1.2)")
+        for _ in range(max_steps):
+            page.mouse.wheel(0, random.randint(700, 1100))
+            page.wait_for_timeout(random.randint(250, 500))
+            left = page.evaluate(
+                "document.documentElement.scrollHeight - window.scrollY - window.innerHeight")
+            if left < 1200:
+                break
     except Exception as e:                  # noqa: BLE001
         logger.debug("scroll failed: %s", e)
 

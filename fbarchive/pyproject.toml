@@ -13,7 +13,10 @@ test = ["pytest>=7"]
 fbarchive = "fbarchive.cli:main"
 
 [tool.setuptools]
-packages = ["fbarchive"]
+packages = ["fbarchive", "fbarchive.ui"]
+
+[tool.setuptools.package-data]
+"fbarchive.ui" = ["static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

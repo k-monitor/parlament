@@ -18,12 +18,17 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import random
 import re
+import signal
+import sqlite3
+import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable
+from urllib.parse import parse_qs
 
 from .config import BrowserConfig
 
@@ -98,39 +103,195 @@ def _urllib_get(url: str, proxy: str | None, user_agent: str | None) -> tuple[in
 
 class Capture:
     """Responses a page received, read in the main flow (reading a body inside
-    the event callback is unreliable in the sync API)."""
+    the event callback is unreliable in the sync API).
 
-    def __init__(self, page, match: Callable[[str, str], bool]):
+    Only responses whose request has *finished* are read: Playwright's
+    ``response.text()`` waits for the body to complete and has no timeout, and
+    facebook.com keeps some GraphQL responses streaming open indefinitely (seen
+    on real pages: a whole run hung on its first permalink for an hour). A
+    response still open after ``grace_s`` is left for a later drain, waited for
+    only once, and dropped by :meth:`close`."""
+
+    def __init__(self, page, match: Callable[[str, str], bool], grace_s: float = 3.0):
         self._pending: list = []
+        self._done: dict[int, object] = {}      # id(request) → request: finished or failed
+        self._waited: set[int] = set()          # id(response) already given its grace period
+        self._seen_at: dict[int, float] = {}
         self._match = match
+        self.grace_s = grace_s
         self.page = page
         page.on("response", self._on_response)
+        page.on("requestfinished", self._on_done)
+        page.on("requestfailed", self._on_done)
 
     def _on_response(self, resp) -> None:
         try:
             if self._match(resp.url, resp.request.resource_type):
                 self._pending.append(resp)
+                self._seen_at[id(resp)] = time.monotonic()
         except Exception:                   # noqa: BLE001 — never break the page
             pass
 
-    def close(self) -> None:
+    def _on_done(self, req) -> None:
         try:
-            self.page.remove_listener("response", self._on_response)
+            if self._match(req.url, req.resource_type):
+                self._done[id(req)] = req
         except Exception:                   # noqa: BLE001
             pass
-        self._pending = []
+
+    def _finished(self, resp) -> bool:
+        return id(resp.request) in self._done
+
+    def close(self) -> None:
+        for event, handler in (("response", self._on_response),
+                               ("requestfinished", self._on_done),
+                               ("requestfailed", self._on_done)):
+            try:
+                self.page.remove_listener(event, handler)
+            except Exception:               # noqa: BLE001
+                pass
+        open_ = [self._describe(r) for r in self._pending if not self._finished(r)]
+        if open_:
+            logger.debug("skipped %d response(s) still streaming: %s", len(open_), open_[:5])
+        self._pending, self._done, self._waited, self._seen_at = [], {}, set(), {}
+
+    def _describe(self, resp) -> str:
+        """``QueryName (open 12s)`` — for the logs."""
+        name = "?"
+        try:
+            form = parse_qs(resp.request.post_data or "")
+            name = (form.get("fb_api_req_friendly_name") or [resp.url[:60]])[0]
+        except Exception:                   # noqa: BLE001
+            pass
+        age = time.monotonic() - self._seen_at.get(id(resp), time.monotonic())
+        return f"{name} (open {age:.0f}s)"
 
     def drain(self) -> list[tuple[str, str, str]]:
-        """``[(url, resource_type, body_text)]`` for every response captured since
-        the last call."""
-        out = []
+        """``[(url, resource_type, body_text)]`` for every captured response that
+        has finished since the last call."""
+        deadline = time.monotonic() + self.grace_s
+        while time.monotonic() < deadline and any(
+                not self._finished(r) and id(r) not in self._waited for r in self._pending):
+            try:
+                self.page.wait_for_timeout(200)     # lets the finish events arrive
+            except Exception:               # noqa: BLE001 — page closed / navigated away
+                break
+        out, keep = [], []
         pending, self._pending = self._pending, []
         for resp in pending:
+            if not self._finished(resp):
+                self._waited.add(id(resp))
+                keep.append(resp)
+                continue
+            self._done.pop(id(resp.request), None)
+            self._waited.discard(id(resp))
             try:
                 out.append((resp.url, resp.request.resource_type, resp.text()))
-            except Exception as e:          # noqa: BLE001 — evicted / redirected bodies
+            except Exception as e:          # noqa: BLE001 — evicted / redirected / failed bodies
                 logger.debug("could not read %s: %s", resp.url[:100], e)
+        self._pending = keep + self._pending
+        if keep:
+            logger.debug("drain: read %d, %d still streaming: %s", len(out), len(keep),
+                         [self._describe(r) for r in keep][:5])
         return out
+
+
+def _cmdline(pid: int) -> str:
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as fh:
+            return fh.read().replace(b"\0", b" ").decode(errors="replace")
+    except OSError:
+        return ""
+
+
+def _children(pid: int) -> list[int]:
+    return [c for c in _descendants(pid, depth=1)]
+
+
+def _descendants(pid: int, depth: int | None = None) -> list[int]:
+    """Every process below ``pid`` (Linux ``/proc``; empty elsewhere)."""
+    children: dict[int, list[int]] = {}
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return []
+    for d in entries:
+        if not d.isdigit():
+            continue
+        try:
+            with open(f"/proc/{d}/stat") as fh:
+                ppid = int(fh.read().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            continue
+        children.setdefault(ppid, []).append(int(d))
+    out, stack = [], [(pid, 0)]
+    while stack:
+        parent, level = stack.pop()
+        if depth is not None and level >= depth:
+            continue
+        for c in children.get(parent, []):
+            out.append(c)
+            stack.append((c, level + 1))
+    return out
+
+
+class Watchdog:
+    """Per-page deadline for browser work that hangs, whatever the cause.
+
+    Armed when a page starts; if it is still running ``timeout_s`` later, the
+    browser is killed (:meth:`BrowserSession.kill`), which makes the stuck call
+    raise so the run can restart the browser and go on with the next page. Should
+    even that not unstick it, the page is recorded as failed (so the next run does
+    not start with it again) and the process exits: a daemon is restarted by its
+    supervisor, a one-off run resumes with the next page the next time."""
+
+    def __init__(self, timeout_s: float, db_path: Path | None = None, *,
+                 exit_after_s: float = 120.0):
+        self.timeout_s = timeout_s
+        self.db_path = db_path
+        self.exit_after_s = exit_after_s
+        self.fired = False
+        self._timer: threading.Timer | None = None
+        self._returned = threading.Event()
+
+    def arm(self, session: "BrowserSession", label: str) -> None:
+        self.disarm()
+        self.fired = False
+        self._returned.clear()
+        if self.timeout_s and self.timeout_s > 0:
+            self._timer = threading.Timer(self.timeout_s, self._fire, args=(session, label))
+            self._timer.daemon = True
+            self._timer.start()
+
+    def disarm(self) -> bool:
+        """Stop the clock; True if it had fired (the browser is dead)."""
+        self._returned.set()
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+        return self.fired
+
+    def _fire(self, session: "BrowserSession", label: str) -> None:
+        self.fired = True
+        logger.error("%s: still running after %.0f min — killing the browser to unstick it",
+                     label, self.timeout_s / 60)
+        session.kill()
+        if self._returned.wait(self.exit_after_s):
+            return
+        logger.critical("%s: the run did not recover after the browser was killed — exiting",
+                        label)
+        if self.db_path is not None:
+            try:
+                db = sqlite3.connect(str(self.db_path), timeout=10)
+                now = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
+                db.execute("UPDATE pages SET last_crawled_at=?, status='error', last_error=? "
+                           "WHERE page_url=?", (now, "hung: process exited by the watchdog", label))
+                db.commit()
+                db.close()
+            except sqlite3.Error as e:
+                logger.error("could not record the hung page: %s", e)
+        logging.shutdown()
+        os._exit(75)                        # EX_TEMPFAIL
 
 
 def is_payload(url: str, resource_type: str) -> bool:
@@ -193,6 +354,33 @@ class BrowserSession:
         finally:
             if self._pw is not None:
                 self._pw.stop()
+
+    def kill(self) -> list[int]:
+        """Kill the browser (not the Playwright driver), from any thread.
+
+        The way out of a browser call that never returns: with the browser gone
+        the driver fails the pending call, and every later one, with
+        ``TargetClosedError``, so the crawl unwinds normally. The driver itself
+        must live — without it the sync API's dispatcher stops, and the next call
+        spins forever instead of raising. Plain ``os.kill``: no Playwright API,
+        which is not thread-safe."""
+        drivers = [c for c in _children(os.getpid()) if "run-driver" in _cmdline(c)]
+        pids = [d for drv in drivers for d in _descendants(drv)]
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        if not pids:
+            logger.error("found no browser process to kill (no /proc?)")
+        return pids
+
+    def close_quietly(self) -> None:
+        """``__exit__`` for a session that may already be dead (after :meth:`kill`)."""
+        try:
+            self.__exit__(None, None, None)
+        except Exception as e:              # noqa: BLE001
+            logger.debug("closing the old browser session: %s", e)
 
     def _import_cookies(self) -> None:
         if not self.cookies:
@@ -258,6 +446,24 @@ def check_landing(page, requested_url: str) -> None:
         body = ""
     if BLOCK_PATTERNS.search(body):
         raise TemporarilyBlocked(BLOCK_PATTERNS.search(body).group(0))
+
+
+def check_logged_in(session: "BrowserSession", page, requested_url: str) -> None:
+    """Raise :class:`LoginRequired` if a session that was given cookies has been
+    logged out. Facebook does not always redirect a dead session to /login: it
+    shows the page logged out (a few posts, then a "see more on Facebook" login
+    dialog) and drops the ``c_user`` cookie. Archiving that would silently cut every
+    timeline short, so the run must stop and ask for fresh cookies instead."""
+    if not session.cookies:
+        return                              # a deliberately logged-out crawl
+    if not session.current_cookie("c_user"):
+        raise LoginRequired(f"logged out (no c_user cookie) while opening {requested_url}")
+    try:
+        login_form = page.locator('input[name="pass"]').count() > 0
+    except Exception:                       # noqa: BLE001
+        login_form = False
+    if login_form:
+        raise LoginRequired(f"logged out (login form on the page) while opening {requested_url}")
 
 
 def page_unavailable(page) -> bool:

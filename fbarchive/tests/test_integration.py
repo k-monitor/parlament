@@ -82,12 +82,10 @@ def test_full_pipeline(env, tmp_path):
     assert posts["1004"]["reactions"] == 120
     assert posts["1002"]["media_count"] == 6     # album of 3 shown, 6 in total
 
-    # comments: the page's own (incl. its reply and what it answered) + top 3 others
+    # comments (default policy): only the page's own top-level comment — not its
+    # reply in someone's thread (7002), not that thread (7001), no one else's
     comments = {r["comment_key"]: r for r in db.execute("SELECT * FROM comments WHERE post_key='1001'")}
-    reasons = {k: r["keep_reason"] for k, r in comments.items()}
-    assert reasons["7003"] == "page_author" and reasons["7002"] == "page_author"
-    assert reasons["7001"] == "parent_of_page_reply"
-    assert sum(1 for r in reasons.values() if r == "top") == 3
+    assert {k: r["keep_reason"] for k, r in comments.items()} == {"7003": "page_author"}
     assert json.loads(comments["7003"]["links_json"]) == ["https://example.hu/modosito.pdf"]
     assert db.execute("SELECT comments_fetch_count FROM posts WHERE post_key='1001'").fetchone()[0] == 1
 
@@ -203,3 +201,74 @@ def test_collaborative_post_on_two_representatives_pages(env, tmp_path):
     # an incremental re-run: both pages are caught up / at their end, nothing new
     res = run_once(paths, opts, bcfg, _fast(refresh_window_s=60, stop_after_known=2))
     assert res["status"] == "ok" and res["posts_new"] == 0 and res["posts_changed"] == 0
+
+
+def test_a_never_ending_graphql_stream_does_not_hang_the_run(env):
+    """facebook.com keeps some GraphQL responses streaming open; reading such a
+    body used to block forever (a real run sat on its first permalink for an hour)."""
+    import threading
+    import time
+    fb, paths, opts, bcfg = env
+    fb.hang_permalinks = True
+    result: dict = {}
+    t = threading.Thread(target=lambda: result.update(run_once(paths, opts, bcfg, _fast())),
+                         daemon=True)
+    started = time.monotonic()
+    t.start()
+    t.join(150)
+    assert not t.is_alive(), "the run hung on a streaming response"
+    assert result["status"] == "ok", result
+    assert time.monotonic() - started < 150
+    store = Store(paths.db)
+    kept = {r["comment_key"] for r in store.db.execute("SELECT * FROM comments WHERE post_key='1001'")}
+    assert kept == {"7003"}                    # the permalink was still read
+    assert fb.hangs >= 1                       # the stream really was open meanwhile
+
+
+def test_watchdog_restarts_a_stuck_browser_and_moves_on(env, tmp_path, monkeypatch):
+    """Whatever a browser call hangs on, the page gets a deadline: the browser is
+    killed, the page is marked timed out, and the run continues with a new one."""
+    import threading
+    import time
+    from fbarchive import browser
+    fb, paths, opts, bcfg = env
+    pages = tmp_path / "two.csv"
+    pages.write_text(f"név;id;facebook\nTeszt Képviselő;v123;{fb.base}/{F.VANITY}\n"
+                     f"Második Képviselő;v456;{fb.base}/{F.VANITY2}\n")
+    opts = RunOptions(pages_csv=pages, cookies=opts.cookies)
+    fb.hang_permalinks = {F.VANITY}
+    # read bodies the old way, blocking until they end: the stream on the first
+    # page's post pages then hangs the crawl for real
+    monkeypatch.setattr(browser.Capture, "_finished", lambda self, resp: True)
+    result: dict = {}
+    t = threading.Thread(target=lambda: result.update(
+        run_once(paths, opts, bcfg, _fast(page_timeout_s=25))), daemon=True)
+    started = time.monotonic()
+    t.start()
+    t.join(240)
+    assert not t.is_alive(), "the watchdog did not unstick the run"
+    assert result["status"] == "ok", result
+    assert (result["pages_ok"], result["pages_failed"]) == (1, 1)
+    assert time.monotonic() - started < 240
+    store = Store(paths.db)
+    p1 = store.page(f"{fb.base}/{F.VANITY}")
+    p2 = store.page(f"{fb.base}/{F.VANITY2}")
+    assert p1["status"] == "error" and "timed out" in p1["last_error"]
+    assert p1["last_crawled_at"]                 # goes to the back of the queue next time
+    assert p2["status"] == "ok"                  # crawled by the fresh browser
+    assert {"2001", "2002"} <= set(store.known_posts(f"{fb.base}/{F.VANITY2}"))
+    # the posts the stuck page saved before it hung are kept
+    assert len(store.known_posts(f"{fb.base}/{F.VANITY}")) >= 2
+
+
+def test_a_logged_out_session_stops_the_run(env):
+    """A dead session is not always a redirect: facebook.com may render the page
+    logged out (a few posts, then a login dialog). That must stop the run, not be
+    archived as a timeline that ends after a dozen posts."""
+    fb, paths, opts, bcfg = env
+    fb.logged_out = True
+    res = run_once(paths, opts, bcfg, _fast())
+    assert res["status"] == "login_required", res
+    assert "logged out" in res["error"]
+    store = Store(paths.db)
+    assert store.db.execute("SELECT count(*) FROM posts").fetchone()[0] == 0

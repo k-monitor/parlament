@@ -207,3 +207,18 @@ def test_collaborative_post_lists_every_author():
     assert s1["post_key"] == s2["post_key"] == "601"
     assert s1["story_id"] != s2["story_id"]
     assert X.content_hash(s1) == X.content_hash(s2)
+
+
+def test_top_level_comment_is_not_the_child_of_its_own_reply():
+    """Real facebook.com shape: a reply embeds its parent as a bare {"id": …} under
+    comment_parent, and the top-level comment says comment_parent: null."""
+    base = "https://www.facebook.com"
+    top = F.comment(base, "50", "t1", "Link: https://example.hu", F.actor(base), 1764000000)
+    top["comment_parent"] = None
+    reply = F.comment(base, "50", "r1", "Köszönöm!", F.actor(base), 1764000100, depth=1)
+    reply["comment_parent"] = {"id": top["id"]}
+    col = X.Collector()
+    col.add_all([top, reply])
+    t, r = X.extract_comment(col, top["id"]), X.extract_comment(col, reply["id"])
+    assert t["parent_id"] is None and t["depth"] == 0
+    assert r["parent_id"] == top["id"] and r["depth"] == 1

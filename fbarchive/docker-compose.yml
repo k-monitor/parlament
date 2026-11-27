@@ -1,11 +1,16 @@
-# fbarchive — the Facebook archiver as a long-running service.
+# fbarchive — the Facebook archiver as a long-running service, plus its web UI.
 #
-#   cp pages.example.csv pages.csv     # fill in the representatives' pages
 #   # export the account's cookies to ./cookies.txt (see README)
 #   docker compose up -d --build
 #   docker compose logs -f
-#   docker compose run --rm fbarchive status
-#   docker compose run --rm fbarchive export --format jsonl --out /data/posts.jsonl
+#   docker compose run --rm --no-deps fbarchive status
+#   docker compose run --rm --no-deps fbarchive export --format jsonl --out /data/posts.jsonl
+#
+# The page list defaults to the 2026–2030 MP list next to this file; point
+# FBARCHIVE_PAGES_CSV elsewhere to use another one.
+#
+# The UI listens on 127.0.0.1:8090 of the host only. Set FBARCHIVE_UI_AUTH=user:password
+# before putting a reverse proxy in front of it: the archive holds personal data.
 #
 # `z` = shared SELinux relabel (no-op where SELinux is off), as in the main compose file.
 services:
@@ -18,8 +23,23 @@ services:
       TZ: Europe/Budapest
     volumes:
       - ./fbdata:/data:z
-      - ./pages.csv:/config/pages.csv:ro,z
+      - ${FBARCHIVE_PAGES_CSV:-./hungarian_mps_2026-2030_facebook.csv}:/config/pages.csv:ro,z
       - ./cookies.txt:/config/cookies.txt:ro,z
     # Chromium needs more shared memory than Docker's 64 MB default
     shm_size: 1gb
     command: ["daemon"]
+
+  ui:
+    build: .
+    restart: unless-stopped
+    environment:
+      FBARCHIVE_UI_AUTH: ${FBARCHIVE_UI_AUTH:-}
+      # the per-day timeline groups by local time
+      TZ: Europe/Budapest
+    volumes:
+      # read-write only for the UI's own search index (ui-index.db); it never
+      # writes the archive database
+      - ./fbdata:/data:z
+    ports:
+      - "127.0.0.1:${FBARCHIVE_UI_PORT:-8090}:8090"
+    command: ["serve", "--host", "0.0.0.0", "--port", "8090"]

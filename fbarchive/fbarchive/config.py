@@ -144,7 +144,8 @@ class CrawlConfig:
     backfill: bool = False            # ignore the "caught up" stop (deep crawl)
     # --- comments ---
     comments: str = "permalink"       # off | feed | permalink
-    top_comments: int = 3             # non-author comments kept per post
+    top_comments: int = 0             # other people's (top-level) comments kept per post
+    author_replies: bool = False      # also the page's replies in threads (+ what they answer)
     commenter_names: bool = True      # False: drop names/ids of non-page commenters
     comment_recheck_after_s: float = 86400   # re-read a post's comments once it is this old
     max_permalinks: int = 25          # permalink visits per page per run
@@ -158,6 +159,7 @@ class CrawlConfig:
     permalink_delay: tuple[float, float] = (4.0, 10.0)
     settle_delay: tuple[float, float] = (1.8, 3.5)    # after a page load / comment scroll
     max_pages: int | None = None
+    page_timeout_s: float = 30 * 60   # a page still running after this: kill + restart the browser
     # --- debugging ---
     debug: bool = False               # dump payloads + screenshots under debug/
     extra: dict = field(default_factory=dict)

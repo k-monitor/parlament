@@ -18,12 +18,30 @@ analytics/
 
 # Loader-side processing caches (regenerable; live beside the DB)
 backend/wordcloud-cache.json
+backend/anomalies.csv
+backend/queries.json
 backend/entity-cache.json
+backend/speech-metrics-cache.json
 backend/wikidata-entity-cache.json
+# Shared HuSpaCy lemma streams (app/lemma_cache.py): one gzipped file per sitting,
+# so the word cloud and the lexical-diversity metric lemmatize the corpus once
+# between them. Regenerable, but large — a few hundred MB over the full corpus.
+backend/lemma-cache/
 backend/kmonitor-tags.json
 # Downloaded election-office constituency data (REP-10). Defaults to living beside
 # the DB — a mounted volume in the container, but the repo in a dev checkout.
 backend/vtr-cache/
+# The Overpass dump build_settlement_points.py reads (§6D TEL-5). Its *output*,
+# app/settlement_points.csv, is checked in; this is only the raw query it came from.
+backend/osm-places-hu.json
+# What the Bluesky bot has already announced (§8.7). NOT regenerable — it is the
+# only thing standing between a restart and a re-announced backlog — but it is
+# deployment state, not source, and it lives beside the DB for the same reason.
+backend/bluesky-state.json
+backend/parlacap-cache.json
+syncdata.sh
+synctodev.sh
+backend/csv/*
 
 # Node / Vite
 frontend/node_modules/

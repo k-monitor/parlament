@@ -161,6 +161,7 @@ def read_pages_csv(path: str | Path) -> list[PageEntry]:
                 f"expected one of {sorted(_ALIASES['url'])}")
     entries: list[PageEntry] = []
     seen: set[tuple[str, str]] = set()
+    no_url: list[str] = []
     for lineno, row in enumerate(rows[1:], start=2):
         def cell(key: str) -> str:
             i = col.get(key)
@@ -168,8 +169,7 @@ def read_pages_csv(path: str | Path) -> list[PageEntry]:
         name, rep_id = cell("name"), cell("id")
         urls = _split_urls(cell("url"), delimiter)
         if not urls:
-            logger.warning("%s:%d: %s has no Facebook URL — skipped", path, lineno,
-                           name or rep_id or "row")
+            no_url.append(name or rep_id or f"line {lineno}")
             continue
         if not rep_id:
             rep_id = name or ""
@@ -189,4 +189,8 @@ def read_pages_csv(path: str | Path) -> list[PageEntry]:
             seen.add((url, rep_id))
             entries.append(PageEntry(url=url, rep_id=rep_id, rep_name=name or rep_id,
                                      extra=extra, source_url=raw))
+    if no_url:
+        # one line, not one per row: the full MP list has dozens without a page
+        logger.info("%s: %d rows without a Facebook URL skipped: %s", path, len(no_url),
+                    ", ".join(no_url))
     return entries

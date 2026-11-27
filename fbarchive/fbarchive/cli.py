@@ -16,6 +16,9 @@
     python -m fbarchive status
     python -m fbarchive export --format jsonl --out posts.jsonl
     python -m fbarchive reparse            # re-derive posts from the stored raw JSON
+
+    # web UI for searching / filtering the archive (http://localhost:8090/)
+    python -m fbarchive serve
 """
 
 from __future__ import annotations
@@ -70,8 +73,7 @@ def _crawl(p: argparse.ArgumentParser) -> None:
     g.add_argument("--comments", choices=["off", "feed", "permalink"], default="permalink",
                    help="off; feed = only what the timeline shows; permalink (default) = open "
                         "each new post once, and again a day later, to read its comments")
-    g.add_argument("--top-comments", type=int, default=3,
-                   help="non-page comments kept per post (the page's own are always kept)")
+    _comment_policy(g)
     g.add_argument("--no-commenter-names", action="store_true",
                    help="do not store names/ids of commenters other than the page itself")
     g.add_argument("--max-permalinks", type=int, default=25, help="post pages opened per page per run")
@@ -84,9 +86,21 @@ def _crawl(p: argparse.ArgumentParser) -> None:
     g = p.add_argument_group("politeness")
     g.add_argument("--page-delay", default="20-60", help="pause between pages, seconds (default 20-60)")
     g.add_argument("--scroll-delay", default="2.5-5", help="pause between scrolls (default 2.5-5)")
+    g.add_argument("--page-timeout", default="30m",
+                   help="restart the browser and move on when one page takes longer than this "
+                        "(default 30m; 0 = never)")
     g.add_argument("--debug", action="store_true",
                    help="dump every payload and screenshots under <data>/debug/ (for fixing the "
                         "parser when Facebook changes)")
+
+
+def _comment_policy(g) -> None:
+    g.add_argument("--top-comments", type=int, default=0,
+                   help="other people's top-level comments kept per post (default 0: only the "
+                        "page's own comments are kept)")
+    g.add_argument("--author-replies", action="store_true",
+                   help="also keep the page's replies inside comment threads, and the comment "
+                        "each one answers (default: only its top-level comments)")
 
 
 def _crawl_config(a) -> CrawlConfig:
@@ -94,10 +108,12 @@ def _crawl_config(a) -> CrawlConfig:
         max_posts=a.max_posts, max_scrolls=a.max_scrolls, stop_after_known=a.stop_after_known,
         refresh_window_s=parse_duration(a.refresh_window), since=parse_date(a.since),
         backfill=a.backfill, comments=a.comments, top_comments=a.top_comments,
+        author_replies=a.author_replies,
         commenter_names=not a.no_commenter_names, max_permalinks=a.max_permalinks,
         media=a.media, video_max_mb=a.video_max_mb,
         screenshots=a.screenshots, page_delay=parse_range(a.page_delay),
-        scroll_delay=parse_range(a.scroll_delay), max_pages=a.max_pages, debug=a.debug)
+        scroll_delay=parse_range(a.scroll_delay), max_pages=a.max_pages, debug=a.debug,
+        page_timeout_s=parse_duration(a.page_timeout))
 
 
 def _browser_config(a) -> BrowserConfig:
@@ -226,6 +242,30 @@ def cmd_reparse(a) -> int:
     return 0
 
 
+def cmd_prune_comments(a) -> int:
+    from .store import Store
+    paths = Paths(Path(a.data))
+    if not paths.db.exists():
+        print("no archive yet")
+        return 1
+    store = Store(paths.db)
+    counts = store.prune_comments(top_n=a.top_comments, author_replies=a.author_replies,
+                                  dry_run=a.dry_run)
+    store.close()
+    labels = {"others": "other people's comments", "answered": "comments the page answered",
+              "page_replies": "the page's replies in threads"}
+    verb = "would delete" if a.dry_run else "deleted"
+    print("; ".join(f"{verb} {n} {labels[k]}" for k, n in counts.items()) or "nothing to prune")
+    return 0
+
+
+def cmd_serve(a) -> int:
+    from .ui import serve
+    serve(Paths(Path(a.data)), a.host, a.port, auth=a.auth or None,
+          refresh_s=parse_duration(a.refresh))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="fbarchive", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -276,6 +316,25 @@ def build_parser() -> argparse.ArgumentParser:
     _common(p)
     p.add_argument("--post", action="append", help="only these post keys")
     p.set_defaults(func=cmd_reparse)
+
+    p = sub.add_parser("prune-comments",
+                       help="delete stored comments the comment policy no longer keeps")
+    _common(p)
+    _comment_policy(p)
+    p.add_argument("--dry-run", action="store_true", help="only count them")
+    p.set_defaults(func=cmd_prune_comments)
+
+    p = sub.add_parser("serve", help="web UI for searching and filtering the archive")
+    _common(p)
+    p.add_argument("--host", default=env("FBARCHIVE_UI_HOST", "127.0.0.1"),
+                   help="address to listen on (default 127.0.0.1) [FBARCHIVE_UI_HOST]")
+    p.add_argument("--port", type=int, default=int(env("FBARCHIVE_UI_PORT", "8090")),
+                   help="(default 8090) [FBARCHIVE_UI_PORT]")
+    p.add_argument("--auth", default=env("FBARCHIVE_UI_AUTH"), metavar="USER:PASSWORD",
+                   help="require HTTP basic auth [FBARCHIVE_UI_AUTH]")
+    p.add_argument("--refresh", default="60s",
+                   help="how often the search index picks up new posts (default 60s)")
+    p.set_defaults(func=cmd_serve)
     return ap
 
 

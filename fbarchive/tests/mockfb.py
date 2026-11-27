@@ -44,8 +44,24 @@ window.addEventListener('scroll', more, {passive: true});
 """
 
 
+# A GraphQL request whose response starts but never ends (facebook.com keeps
+# some streaming open; reading such a body blocks until the connection closes).
+HANGING_JS = """
+fetch('/api/graphql/', {method: 'POST',
+  headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+  body: 'fb_api_req_friendly_name=CometLiveSubscription&hang=1'}).catch(() => {});
+"""
+
+
 class MockFacebook:
     def __init__(self, n_posts: int = 10, initial: int = 2, page_size: int = 3):
+        # post pages open a never-ending GraphQL stream: True, or a set of vanities
+        self.hang_permalinks: bool | set = False
+        self.hangs = 0                      # how many such streams were opened
+        # a dead session: pages render logged out (login form, no redirect) and
+        # facebook.com expires the c_user cookie
+        self.logged_out = False
+        self._stop = threading.Event()
         self.initial = initial
         self.page_size = page_size
         self.requests: list[str] = []
@@ -154,6 +170,13 @@ class MockFacebook:
                              if p not in mock.deleted]
                     header = F.header_payload(mock.base, page_id=pg["id"], name=pg["name"],
                                               vanity=pg["vanity"], delegate=pg["delegate"])
+                    if mock.logged_out:
+                        html = F.html_page([header, F.timeline_html_payload(first, pg["id"])],
+                                           body="<form><input name='email'><input name='pass' "
+                                                "type='password'></form>", script=SCROLL_JS)
+                        return self._send(200, html, headers={
+                            "Set-Cookie": "c_user=deleted; Domain=127.0.0.1; Path=/; "
+                                          "Expires=Thu, 01 Jan 1970 00:00:01 GMT"})
                     html = F.html_page([header, F.timeline_html_payload(first, pg["id"])],
                                        script=SCROLL_JS)
                     return self._send(200, html)
@@ -164,7 +187,9 @@ class MockFacebook:
                         return self._send(200, "<html><body><h2>This content isn't available "
                                                "right now</h2></body></html>")
                     html = F.html_page(F.permalink_html_payloads(mock.story(pid, vanity),
-                                                                 mock.permalink_comments(pid)))
+                                                                 mock.permalink_comments(pid)),
+                                       script=HANGING_JS if mock.hang_permalinks is True
+                                       or vanity in (mock.hang_permalinks or ()) else "")
                     return self._send(200, html)
                 if path.startswith("/img/"):
                     return self._send(200, JPEG + path.encode(), "image/jpeg")
@@ -178,6 +203,16 @@ class MockFacebook:
                 mock.requests.append("POST " + self.path)
                 length = int(self.headers.get("Content-Length") or 0)
                 form = parse_qs(self.rfile.read(length).decode())
+                if self.path.startswith("/api/graphql") and form.get("hang"):
+                    # HTTP/1.0, no Content-Length: the body ends only when the connection does
+                    mock.hangs += 1
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.end_headers()
+                    self.wfile.write(b'{"data": {"live": true}}\r\n')
+                    self.wfile.flush()
+                    mock._stop.wait(300)
+                    return
                 if self.path.startswith("/api/graphql"):
                     cursor = int((form.get("cursor") or ["0"])[0])
                     pg = mock.page((form.get("page") or [F.VANITY])[0])
@@ -207,5 +242,6 @@ class MockFacebook:
         return self
 
     def __exit__(self, *exc) -> None:
+        self._stop.set()
         self._server.shutdown()
         self._server.server_close()

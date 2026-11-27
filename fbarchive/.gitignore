@@ -4,3 +4,5 @@ fbdata/
 cookies*.txt
 cookies*.json
 *.cookies
+# local virtualenv
+.venv/

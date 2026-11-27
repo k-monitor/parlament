@@ -360,6 +360,10 @@ class Store:
         self.db.executescript(SCHEMA)
         self.db.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)",
                         (str(SCHEMA_VERSION),))
+        # comments stored before extract_comment trusted Facebook's own depth: a
+        # top-level comment could carry its own reply's id as "parent"
+        self.db.execute("UPDATE comments SET parent_key = NULL "
+                        "WHERE depth = 0 AND parent_key IS NOT NULL")
         # archives from before post_pages existed: every post was on its own page
         self.db.execute("""INSERT OR IGNORE INTO post_pages(post_key, page_url, is_author,
                              first_seen_at, last_seen_at)
@@ -661,12 +665,15 @@ class Store:
     # --- comments -------------------------------------------------------------
 
     def save_comments(self, post_key: str, comments: list[dict], raws: dict[str, dict], *,
-                      page_ids: set[str], top_n: int, keep_names: bool = True) -> int:
+                      page_ids: set[str], top_n: int = 0, keep_names: bool = True,
+                      author_replies: bool = False) -> int:
         """Apply the keep policy and store the survivors. Returns how many were new.
 
-        Kept, in this order: every comment by the page itself; the comment each of
-        the page's replies answers; then the first ``top_n`` others (Facebook's
-        "most relevant" order) — counted per post across runs, so re-reading a post
+        By default only the page's own **top-level** comments are kept (where the
+        "link is in the first comment"). ``author_replies`` also keeps the page's
+        replies inside comment threads, plus the comment each one answers;
+        ``top_n`` keeps the first ``top_n`` other top-level comments too (Facebook's
+        "most relevant" order), counted per post across runs, so re-reading a post
         never grows its sample."""
         now = now_iso()
         # every author of a collaborative post counts as "the page" here
@@ -678,8 +685,12 @@ class Store:
         for c in comments:
             author_id = (c.get("author") or {}).get("id")
             if (author_id and author_id in page_ids) or c.get("is_original_poster"):
-                keep[c["comment_id"]] = "page_author"
                 pid = c.get("parent_id")
+                depth = c.get("depth")
+                is_reply = depth > 0 if isinstance(depth, int) else bool(pid)
+                if is_reply and not author_replies:
+                    continue                # a reply inside someone's thread
+                keep[c["comment_id"]] = "page_author"
                 if pid and pid in by_id and pid not in keep:
                     keep[pid] = "parent_of_page_reply"
         promoted = {self._ckey(by_id[cid]) for cid in keep}
@@ -744,6 +755,27 @@ class Store:
                      reason, is_page, parent_key, ckey))
         return new
 
+    def prune_comments(self, *, top_n: int = 0, author_replies: bool = False,
+                       dry_run: bool = False) -> dict[str, int]:
+        """Drop stored comments the keep policy no longer allows (e.g. ones kept
+        under an earlier, wider policy). ``top_n > 0`` leaves "top" comments alone:
+        which ones were the first N is not recorded."""
+        rules = {}
+        if top_n <= 0:
+            rules["others"] = "keep_reason = 'top'"
+        if not author_replies:
+            rules["answered"] = "keep_reason = 'parent_of_page_reply'"
+            rules["page_replies"] = ("keep_reason = 'page_author' AND coalesce(depth, "
+                                     "CASE WHEN parent_key IS NULL THEN 0 ELSE 1 END) > 0")
+        counts = {}
+        for name, where in rules.items():
+            counts[name] = self.db.execute(f"SELECT count(*) FROM comments WHERE {where}").fetchone()[0]
+            if not dry_run:
+                self.db.execute(f"DELETE FROM comments WHERE {where}")
+        if not dry_run:
+            self.db.commit()
+        return counts
+
     @staticmethod
     def _ckey(c: dict) -> str:
         return str(c.get("legacy_fbid") or c["comment_id"])
@@ -752,8 +784,12 @@ class Store:
 
     def pending_media(self, page_url: str | None = None, limit: int = 500,
                       max_attempts: int = 3) -> list[sqlite3.Row]:
+        # A video's source_url is its thumbnail image whenever Facebook gave one (the
+        # video file itself is meta_json.video_url, fetched by pending_videos):
+        # only skip the rows where it *is* the video.
         q = ("SELECT * FROM media WHERE downloaded_at IS NULL AND source_url IS NOT NULL "
-             "AND attempts < ? AND kind != 'video'")
+             "AND attempts < ? AND (kind != 'video' OR (source_url NOT LIKE '%.mp4%' "
+             "AND source_url IS NOT json_extract(meta_json, '$.video_url')))")
         args: list = [max_attempts]
         if page_url:
             q += " AND page_url=?"

@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="hu">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>FB-archívum</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/app.css">
+<script type="module" src="/static/app.js"></script>
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="/" id="brand">FB-archívum<span class="brand-sub">képviselői Facebook-oldalak</span></a>
+  <nav class="tabs" aria-label="Nézet">
+    <button type="button" class="tab" data-view="posts" aria-current="page">Posztok</button>
+    <button type="button" class="tab" data-view="pages">Oldalak</button>
+  </nav>
+  <div class="status" id="status" aria-live="polite"></div>
+</header>
+
+<div class="layout" id="view-posts">
+  <form class="filter-panel" id="filter-form" autocomplete="off" role="search">
+    <div class="fp-row fp-search">
+      <input type="search" name="q" id="q" placeholder="Keresés… (pl. kormány, „védett ár”, migráci)" aria-label="Keresés">
+      <div class="fp-scope">
+        <span class="fp-inline-label">Keresés ebben:</span>
+        <label class="check"><input type="checkbox" name="in" value="text" checked> Poszt szövege</label>
+        <label class="check" title="Linkek, linkelőnézetek és az oldal saját kommentjei"><input type="checkbox" name="in" value="extra" checked> Linkek, kommentek</label>
+        <label class="check"><input type="checkbox" name="exact" id="exact" value="1"> Ékezetérzékeny</label>
+        <details class="tips" id="tips">
+          <summary>Keresési tippek</summary>
+          <div class="tips-body">
+            <p><b>Több szó:</b> mindegyiknek szerepelnie kell.</p>
+            <p><b>Szóeleje is elég:</b> <i>migráci</i> → migrációs, migrációról…</p>
+            <p><b>Pontos kifejezés:</b> <i>"védett ár"</i></p>
+            <p><b>Kizárás:</b> <i>-szó</i> vagy <i>-"kifejezés"</i></p>
+            <p><b>Bármelyik:</b> <i>tisza OR fidesz</i> (VAGY is jó)</p>
+            <p><b>Ékezetek:</b> alapból mindegy (<i>migracio</i> = <i>migráció</i>); az <b>Ékezetérzékeny</b> kapcsolóval csak a pontosan úgy írt alak számít.</p>
+            <p><b>Keresés ebben:</b> a poszt szövege, illetve a linkek, linkelőnézetek és az oldal saját kommentjei (pl. „a link az első kommentben”).</p>
+          </div>
+        </details>
+      </div>
+      <button type="button" class="filters-toggle" id="filters-toggle" aria-expanded="false" aria-controls="fp-more">Szűrők</button>
+    </div>
+
+    <div class="fp-more" id="fp-more">
+      <div class="fp-row fp-fields">
+        <div class="field field-rep">
+          <label for="rep-input">Képviselő</label>
+          <div class="combo" id="rep-combo">
+            <input type="text" id="rep-input" placeholder="Képviselők szűrése névre…" role="combobox"
+                   aria-expanded="false" aria-controls="rep-list" aria-autocomplete="list">
+            <div class="combo-list" id="rep-list" role="listbox" aria-label="Képviselők" hidden></div>
+          </div>
+        </div>
+        <div class="field">
+          <label for="party">Frakció</label>
+          <select id="party"><option value="">Mind</option></select>
+        </div>
+        <div class="field field-date">
+          <label for="from">Ettől</label>
+          <input type="date" name="from" id="from">
+        </div>
+        <div class="field field-date">
+          <label for="to">Eddig</label>
+          <input type="date" name="to" id="to">
+        </div>
+        <div class="field field-sort">
+          <label for="sort">Rendezés</label>
+          <select id="sort" name="sort">
+            <option value="">Alapértelmezett</option>
+            <option value="relevance">Relevancia</option>
+            <option value="new">Legújabb elöl</option>
+            <option value="old">Legrégebbi elöl</option>
+            <option value="reactions">Legtöbb reakció</option>
+            <option value="comments">Legtöbb hozzászólás</option>
+            <option value="shares">Legtöbb megosztás</option>
+            <option value="views">Legtöbb megtekintés</option>
+          </select>
+        </div>
+        <div class="field field-narrow">
+          <label for="limit">Oldalméret</label>
+          <select id="limit">
+            <option value="20">20</option>
+            <option value="50">50</option>
+            <option value="100">100</option>
+          </select>
+        </div>
+        <button type="button" class="btn-reset" id="reset">Szűrők törlése</button>
+      </div>
+
+      <div class="fp-row fp-chips">
+        <span class="fp-inline-label">Csak:</span>
+        <label class="tchip"><input type="checkbox" name="has" value="link"><span>Külső link</span></label>
+        <label class="tchip"><input type="checkbox" name="has" value="photo"><span>Fotó</span></label>
+        <label class="tchip"><input type="checkbox" name="has" value="video"><span>Videó</span></label>
+        <label class="tchip"><input type="checkbox" name="has" value="shared"><span>Megosztott poszt</span></label>
+        <label class="tchip"><input type="checkbox" name="has" value="pagecomment"><span>Szerzői komment</span></label>
+        <span class="fp-sep" aria-hidden="true"></span>
+        <label class="tchip"><input type="checkbox" name="flag" value="edited"><span>Szerkesztett</span></label>
+        <label class="tchip"><input type="checkbox" name="flag" value="deleted"><span>Törölt</span></label>
+        <label class="tchip"><input type="checkbox" name="flag" value="collab"><span>Közös poszt</span></label>
+        <span class="fp-sep" aria-hidden="true"></span>
+        <select id="author" name="author" aria-label="Ki posztolta">
+          <option value="">Bárki posztolta</option>
+          <option value="own">Csak az oldal saját posztjai</option>
+          <option value="others">Mások posztjai az oldalon</option>
+        </select>
+      </div>
+
+      <div class="fp-row fp-selected" id="rep-selected" aria-live="polite"></div>
+    </div>
+  </form>
+
+  <div class="summary-row">
+    <div class="summary" id="summary" aria-live="polite"></div>
+  </div>
+  <div class="facets" id="facets"></div>
+  <div class="posts" id="posts"></div>
+  <div class="more" id="more"></div>
+</div>
+
+<div class="pages-view" id="view-pages" hidden>
+  <div class="pages-toolbar">
+    <input type="search" id="pages-filter" placeholder="Oldal vagy képviselő…" aria-label="Oldalak szűrése">
+    <span class="count" id="pages-count"></span>
+  </div>
+  <div class="table-wrap">
+    <table class="pages-table" id="pages-table">
+      <thead><tr>
+        <th data-sort="rep">Képviselő</th>
+        <th data-sort="party">Frakció</th>
+        <th data-sort="name">Oldal</th>
+        <th data-sort="followers" class="num">Követők</th>
+        <th data-sort="posts" class="num">Posztok</th>
+        <th data-sort="newest_ts">Legújabb poszt</th>
+        <th data-sort="last_crawled_at">Utolsó mentés</th>
+        <th data-sort="status">Állapot</th>
+      </tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+</div>
+
+<dialog id="detail" aria-label="Poszt részletei"></dialog>
+</body>
+</html>

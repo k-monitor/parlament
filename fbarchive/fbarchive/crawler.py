@@ -31,7 +31,7 @@ from pathlib import Path
 
 from . import extract as X
 from .browser import (BLOCK_PATTERNS, BrowserSession, Capture, LoginRequired, PageUnavailable,
-                      TemporarilyBlocked, check_landing, dismiss_overlays, is_payload,
+                      TemporarilyBlocked, check_landing, check_logged_in, dismiss_overlays, is_payload,
                       page_unavailable, scroll, tab)
 from .config import CrawlConfig, Paths
 from .media import download_pending, download_videos
@@ -163,6 +163,7 @@ class Crawler:
     def _open(self, page, url: str, cap: Capture, visit: _Visit, debug: Path | None, tag: str):
         resp = page.goto(url, wait_until="domcontentloaded")
         check_landing(page, url)
+        check_logged_in(self.session, page, url)
         html = ""
         try:
             html = resp.text() if resp is not None else page.content()
@@ -372,7 +373,8 @@ class Crawler:
             return 0
         return self.store.save_comments(post_key, comments, raws, page_ids=page_ids,
                                         top_n=self.cfg.top_comments,
-                                        keep_names=self.cfg.commenter_names)
+                                        keep_names=self.cfg.commenter_names,
+                                        author_replies=self.cfg.author_replies)
 
     def _permalinks(self, page, url: str, page_ids: set[str], res: PageResult,
                     debug: Path | None) -> None:

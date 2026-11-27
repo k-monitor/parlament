@@ -19,5 +19,7 @@ ENV FBARCHIVE_DATA_DIR=/data \
     PYTHONUNBUFFERED=1
 
 VOLUME ["/data"]
+# the web UI (`serve`), when run as its own service
+EXPOSE 8090
 ENTRYPOINT ["python", "-m", "fbarchive"]
 CMD ["daemon"]

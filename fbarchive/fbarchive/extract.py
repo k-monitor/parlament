@@ -845,7 +845,16 @@ def extract_comment(col: Collector, cid: str) -> dict:
     created = scope.first("created_time", _is_int)
     legacy = scope.first("legacy_fbid", lambda v: isinstance(v, (str, int)))
     parent = scope.first("comment_parent", lambda v: isinstance(v, dict) and v.get("id"))
-    parent_id = parent["id"] if parent else col.comment_parent.get(cid)
+    depth = scope.first("depth", _is_int)
+    if parent:
+        parent_id = parent["id"]
+    elif depth == 0 or any("comment_parent" in d for d in scope.own):
+        # Facebook says top-level (depth 0 / "comment_parent": null). Do not infer
+        # from nesting: a reply embeds its parent as {"id": …} under comment_parent,
+        # which would make the parent look like a child of its own reply.
+        parent_id = None
+    else:
+        parent_id = col.comment_parent.get(cid)
     reactions = None
     for key in ("reactors", "reaction_count", "feedback"):
         for d in scope.dicts:
@@ -867,7 +876,6 @@ def extract_comment(col: Collector, cid: str) -> dict:
             if m.get("image_url"):
                 images.append(m["image_url"])
     is_op = scope.first("is_author_original_poster", lambda v: isinstance(v, bool))
-    depth = scope.first("depth", _is_int)
     return {
         "comment_id": cid,
         "legacy_fbid": str(legacy) if legacy is not None else comment_fbid_from_id(cid),

@@ -89,7 +89,7 @@ def test_comment_keep_policy(tmp_path):
     col.add_all([parent, page_c] + others)
     comments = [X.extract_comment(col, cid) for cid in col.comment_frags]
     raws = {cid: X.comment_raw(col, cid) for cid in col.comment_frags}
-    new = st.save_comments("13", comments, raws, page_ids={F.PAGE_ID}, top_n=2)
+    new = st.save_comments("13", comments, raws, page_ids={F.PAGE_ID}, top_n=2, author_replies=True)
     rows = {r["comment_key"]: r for r in st.db.execute("SELECT * FROM comments")}
     assert rows["c-page"]["keep_reason"] == "page_author" and rows["c-page"]["is_page_author"] == 1
     assert rows["c-reply"]["keep_reason"] == "page_author"
@@ -104,7 +104,43 @@ def test_comment_keep_policy(tmp_path):
     col2 = X.Collector()
     col2.add_all(more)
     c2 = [X.extract_comment(col2, cid) for cid in col2.comment_frags]
-    assert st.save_comments("13", c2, {}, page_ids={F.PAGE_ID}, top_n=2) == 0
+    assert st.save_comments("13", c2, {}, page_ids={F.PAGE_ID}, top_n=2, author_replies=True) == 0
+
+
+def test_default_comment_policy_is_the_pages_own_top_level_comments(tmp_path):
+    st = _store(tmp_path)
+    s, raw = _story(F.story(BASE, "15", "poszt", TS))
+    st.upsert_post(URL, s, raw)
+    other = F.actor(BASE, "100000000000555", "Kovács Béla", "kb")
+    reply = F.comment(BASE, "15", "r1", "Jövő kedden.", F.actor(BASE), TS + 100, depth=1)
+    col = X.Collector()
+    col.add_all([F.comment(BASE, "15", "q1", "Mikor szavaznak?", other, TS + 50, replies=[reply]),
+                 F.comment(BASE, "15", "p1", "A teljes szöveg: https://example.hu/x", F.actor(BASE), TS + 10),
+                 F.comment(BASE, "15", "o1", "Hajrá!", other, TS + 20)])
+    comments = [X.extract_comment(col, cid) for cid in col.comment_frags]
+    assert st.save_comments("15", comments, {}, page_ids={F.PAGE_ID}) == 1
+    rows = {r["comment_key"]: r["keep_reason"] for r in st.db.execute("SELECT * FROM comments")}
+    assert rows == {"p1": "page_author"}
+
+
+def test_prune_comments(tmp_path):
+    st = _store(tmp_path)
+    s, raw = _story(F.story(BASE, "16", "poszt", TS))
+    st.upsert_post(URL, s, raw)
+    other = F.actor(BASE, "100000000000555", "Kovács Béla", "kb")
+    reply = F.comment(BASE, "16", "r1", "Jövő kedden.", F.actor(BASE), TS + 100, depth=1)
+    col = X.Collector()
+    col.add_all([F.comment(BASE, "16", "q1", "Mikor szavaznak?", other, TS + 50, replies=[reply]),
+                 F.comment(BASE, "16", "p1", "Link: https://example.hu/x", F.actor(BASE), TS + 10),
+                 F.comment(BASE, "16", "o1", "Hajrá!", other, TS + 20)])
+    comments = [X.extract_comment(col, cid) for cid in col.comment_frags]
+    st.save_comments("16", comments, {}, page_ids={F.PAGE_ID}, top_n=3, author_replies=True)
+    assert st.prune_comments(dry_run=True) == {"others": 1, "answered": 1, "page_replies": 1}
+    assert st.db.execute("SELECT count(*) FROM comments").fetchone()[0] == 4
+    assert st.prune_comments(author_replies=True) == {"others": 1}
+    assert {r[0] for r in st.db.execute("SELECT comment_key FROM comments")} == {"p1", "q1", "r1"}
+    st.prune_comments()
+    assert [r[0] for r in st.db.execute("SELECT comment_key FROM comments")] == ["p1"]
 
 
 def test_commenter_names_can_be_dropped(tmp_path):
@@ -195,3 +231,21 @@ def test_someone_elses_post_on_a_timeline(tmp_path):
     assert st.post("72")["is_page_author"] == 0
     assert st.db.execute("SELECT is_author FROM post_pages WHERE post_key='72'").fetchone()[0] == 0
     assert st.posts_needing_comments(URL, TS + 60, 86400, 10) == []       # not its post: no comment visits
+
+
+def test_video_thumbnails_are_downloaded_but_not_the_videos(tmp_path):
+    st = _store(tmp_path)
+    s, raw = _story(F.story(BASE, "31", "Videós poszt", TS))
+    st.upsert_post(URL, s, raw, page_ids={F.PAGE_ID})
+    rows = [  # (media_key, kind, source_url, meta_json)
+        ("p", "photo", f"{BASE}/img/p.jpg", None),
+        ("thumb", "video", f"{BASE}/img/thumb.jpg", json.dumps({"video_url": f"{BASE}/v/1.mp4"})),
+        ("thumb2", "video", f"{BASE}/img/thumb2.jpg", None),
+        ("file", "video", f"{BASE}/v/2", json.dumps({"video_url": f"{BASE}/v/2"})),
+        ("mp4", "video", f"{BASE}/v/3.mp4?sig=x", None),
+    ]
+    for key, kind, src, meta in rows:
+        st.db.execute("INSERT INTO media(post_key, page_url, media_key, kind, source_url, meta_json, "
+                      "first_seen_at) VALUES ('31', ?, ?, ?, ?, ?, 'now')", (URL, key, kind, src, meta))
+    st.commit()
+    assert sorted(r["media_key"] for r in st.pending_media()) == ["p", "thumb", "thumb2"]

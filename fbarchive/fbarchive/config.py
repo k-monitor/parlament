@@ -142,21 +142,25 @@ class CrawlConfig:
     refresh_window_s: float = 3 * 86400   # posts younger than this get their stats refreshed
     since: datetime | None = None     # never go older than this
     backfill: bool = False            # ignore the "caught up" stop (deep crawl)
+    before: datetime | None = None    # start the timeline at this date (query paging, implies backfill)
+    before_auto: bool = False         # …just before the oldest post archived so far (resume a backfill)
     # --- comments ---
-    comments: str = "permalink"       # off | feed | permalink
+    comments: str = "permalink"       # off | feed | permalink | dialog
     top_comments: int = 0             # other people's (top-level) comments kept per post
     author_replies: bool = False      # also the page's replies in threads (+ what they answer)
     commenter_names: bool = True      # False: drop names/ids of non-page commenters
     comment_recheck_after_s: float = 86400   # re-read a post's comments once it is this old
-    max_permalinks: int = 25          # permalink visits per page per run
+    comment_max_age_s: float = 7 * 86400     # never read comments of posts older than this (0: no limit)
+    max_permalinks: int = 25          # posts whose comments are read, per page per run
     # --- media ---
     media: str = "images"             # off | images | all  (all = also videos, via yt-dlp)
     video_max_mb: int = 500
     screenshots: bool = False
     # --- politeness ---
-    page_delay: tuple[float, float] = (20.0, 60.0)
+    page_delay: tuple[float, float] = (10.0, 30.0)
     scroll_delay: tuple[float, float] = (2.5, 5.0)
     permalink_delay: tuple[float, float] = (4.0, 10.0)
+    dialog_delay: tuple[float, float] = (2.0, 5.0)    # between two --comments dialog queries
     settle_delay: tuple[float, float] = (1.8, 3.5)    # after a page load / comment scroll
     max_pages: int | None = None
     page_timeout_s: float = 30 * 60   # a page still running after this: kill + restart the browser

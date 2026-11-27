@@ -19,8 +19,10 @@ Content Access" needs an app review that a project like this does not get), so
 `fbarchive` drives a **real headless Chromium** (Playwright) logged in with a
 Facebook account's cookies, scrolls each page like a person would, and **listens**
 to what facebook.com's own JavaScript receives: the JSON embedded in the HTML and
-every `/api/graphql/` response. It never replays or forges requests, so it does
-not break every time Facebook rotates its query ids.
+every `/api/graphql/` response. By default it never replays or forges requests, so it
+does not break every time Facebook rotates its query ids. (Two opt-in options do send
+the site's own queries from inside the page, for speed; see
+[Faster, opt-in: queries from inside the page](#faster-opt-in-queries-from-inside-the-page).)
 
 Parsing (`fbarchive/extract.py`) does not hard-code Facebook's deeply nested,
 constantly changing paths. It reads the payloads the way Relay does, by node
@@ -36,8 +38,11 @@ Per page and run:
    edited posts, a **stats snapshot** (reactions by type, comments, shares, views);
 2. stop when caught up — 4 already-archived posts in a row (an old pinned post on
    top does not fool it) — or at `--max-posts`, `--since`, or the end of the timeline;
-3. open each new post's own page to read the page's comments under it, and once
-   more when it is a day old (authors often add the link/context later);
+3. open each new post's own page to read the page's comments under it once it is
+   a day old (authors often add the link/context later), and early too unless
+   there is nothing to wait for: the post has no comments yet, or the timeline
+   already showed the page's own comment. Posts older than `--comments-max-age`
+   (7 days) are not opened;
 4. download the images while their signed CDN links still work.
 
 Facebook lazy-loads parts of a post (a link preview's target URL, for one) only
@@ -132,10 +137,43 @@ resigned and their replacements), 168 of them with a known page. Its columns:
   flag a variant URL without `oevk` to check.
 
 The first pass over 168 pages is long: with the defaults, up to 60 posts and 25
-post-page visits per page, plus 20–60 s pauses between pages. For the first few
-days, consider spreading it out, e.g.
-`daemon --max-pages 40 --max-permalinks 10`. Pages are crawled least-recently-crawled
-first, so every run picks up where the last one stopped.
+post-page visits per page, plus 10–30 s pauses between pages (the first full pass,
+on 2026-11-26, took 13.5 h with `--max-permalinks 10` and the old 20–60 s pauses:
+~65 s of scrolling, ~195 s of post-page visits and ~40 s of pause per page). For
+the first few days, consider spreading it out, e.g.
+`daemon --max-pages 40 --max-permalinks 10`, or use `--comments dialog`. Pages are
+crawled least-recently-crawled first, so every run picks up where the last one stopped.
+
+## Faster, opt-in: queries from inside the page
+
+Reading a post's comments by opening its page takes ~20 s; a timeline scrolled down
+to its old posts reloads every newer one on the way. Two options ask Facebook
+directly instead, with the queries its own web app sends
+([`fbarchive/relay.py`](fbarchive/relay.py)):
+
+* `--comments dialog` reads a post's comments (and a fresh copy of the post) with
+  `CometSinglePostDialogContentQuery`, which the site sends when a post is opened in
+  its dialog. ~1 s per post instead of ~20 s; on real pages it returned every page-own
+  comment the post-page visits had found. Posts it does not answer for (deleted, say)
+  are still opened; if Facebook rejects the query itself (rotated doc_id, a newly
+  required variable), the run falls back to opening every post's page.
+* `--before DATE|auto` starts the timeline at a date and pages it with the timeline's
+  own `ProfileCometTimelineFeedRefetchQuery` (`beforeTime` + cursor), 3 posts per
+  ~1 s request, instead of scrolling. `auto` resumes below the oldest post a crawl of
+  the page has reached, so a long backfill can be done in slices over several runs.
+  Paged posts came back identical to scrolled ones (text, links, link previews,
+  attachments: 12 of 12 compared). A page that never sends that query falls back to
+  scrolling from the top.
+
+How they send: by `fetch()` from inside the logged-in facebook.com tab (the browser's
+own TLS, cookies and headers), with the session fields (`fb_dtsg`, `lsd`, `__dyn`,
+`__rev`…) copied from the page's own last request, and the query's doc_id and Relay
+"provided variables" taken from the page's own request or from the site's module
+registry. Nothing about the session is forged, and doc_id rotations are followed
+automatically. It is still a request the site's JavaScript did not make itself,
+which is why both are opt-in. Python HTTP replay, as some scraping libraries do it,
+would look less like a browser to Facebook: a Python TLS fingerprint under a
+browser's user agent.
 
 ## Running
 
@@ -153,6 +191,12 @@ python -m fbarchive daemon --interval 6h --pages pages.csv --cookies cookies.txt
 # first deep crawl (history), page by page, gently
 python -m fbarchive run --only peldakepviselo --backfill --since 2026-01-01 \
     --max-posts 2000 --max-scrolls 400
+
+# continue every page's history below the oldest archived post, by query (see below)
+python -m fbarchive run --before auto --since 2026-01-01 --max-posts 300 --max-scrolls 120
+
+# comments with one query per post instead of opening each post's page
+python -m fbarchive daemon --interval 6h --comments dialog
 
 # re-open the last two weeks' posts: flags deleted posts, catches late edits
 python -m fbarchive verify --days 14
@@ -178,13 +222,15 @@ Every flag has a default; the important ones:
 | `--refresh-window` | 3d | posts younger than this get engagement snapshots |
 | `--since` | – | never go older than this date |
 | `--backfill` | off | ignore "caught up" (history crawl) |
-| `--comments` | permalink | `off` / `feed` (only what the timeline shows) / `permalink` |
+| `--before` | – | start the timeline at a date (`YYYY-MM-DD`), or `auto`: below the oldest post archived so far; paged by query, implies `--backfill` |
+| `--comments` | permalink | `off` / `feed` (only what the timeline shows) / `permalink` / `dialog` (one query per post) |
+| `--comments-max-age` | 7d | posts older than this get no comment reads (`0`: no limit) |
 | `--top-comments` | 0 | other people's top-level comments kept per post (0: none) |
 | `--author-replies` | off | also keep the page's replies inside comment threads, and the comment each one answers |
 | `--no-commenter-names` | off | drop names/ids of commenters other than the page (only matters with the two above) |
 | `--media` | images | `off` / `images` / `all` (+ videos via yt-dlp) |
 | `--screenshots` | off | screenshot each post page when opened |
-| `--page-delay` / `--scroll-delay` | 20-60 / 2.5-5 s | politeness |
+| `--page-delay` / `--scroll-delay` | 10-30 / 2.5-5 s | politeness |
 | `--page-timeout` | 30m | a page still running after this gets its browser killed and restarted; the run goes on with the next page |
 | `--debug` | off | dump every payload + screenshots to `<data>/debug/` |
 
@@ -290,7 +336,10 @@ permalink, privacy, reactions by type, comment and share counts, photos (with
 Facebook's alt text), albums, link previews and their target URL, shared posts,
 events, reels, a 4-author collaborative post; the page's own comments with the
 links in them ("A tanulmányok itt érhetőek el: https://…"); image downloads;
-stopping when caught up; the login redirect when logged out. Known gaps: video
+stopping when caught up; the login redirect when logged out. On 2026-11-27, the two
+in-page queries: the post dialog query (doc_id read from the site's module registry,
+~1 s, every page-own comment the post-page visits had stored) and the timeline query
+with `beforeTime` (3 posts per request, identical to the scrolled copies). Known gaps: video
 **view counts** are not in the timeline data (Facebook shows them only on the
 video's page), and an album's photos beyond the first few are not fetched.
 
@@ -300,7 +349,11 @@ It will. Symptoms: posts with empty text/stats, or `posts_new` stuck at 0 while
 the page is clearly active. Run one page with `--debug`, look at (or share) the
 dumped `debug/<page>/<time>/*.html` / `*-graphql-*.txt` payloads, adjust
 `extract.py` (tests in `tests/test_extract.py` show the expected shapes), and run
-`python -m fbarchive reparse` to re-read what was already archived.
+`python -m fbarchive reparse` to re-read what was already archived. If
+`--comments dialog` logs "comments by query failed" on every page, the query's
+variables changed: compare `DIALOG_VARIABLES` in `relay.py` with what the site
+sends when you open a post's comments in DevTools (the run keeps working through
+post pages meanwhile).
 
 ## Notes on law and ethics
 
@@ -322,9 +375,11 @@ python -m pytest            # from this directory
 The unit tests run on synthetic payloads shaped like facebook.com's
 (`tests/fbfake.py`). `tests/test_integration.py` drives a real headless Chromium
 against a mock facebook.com (`tests/mockfb.py`: embedded JSON, infinite-scroll
-GraphQL with streamed and deferred parts, permalinks, images, a login redirect)
-through first crawl, incremental re-crawl, edit detection, deletion detection,
-comment selection, media download and export. Set `FBARCHIVE_CHROMIUM` if
+GraphQL with streamed and deferred parts, permalinks, images, a login redirect,
+the Relay session fields and module registry the in-page queries use) through first
+crawl, incremental re-crawl, edit detection, deletion detection, comment selection,
+media download, export, comments by the dialog query and its fallback, and a
+backfill resumed by query. Set `FBARCHIVE_CHROMIUM` if
 Playwright's own browser is not installed. `tests/test_ui.py` runs the web UI's API
 over a real HTTP server on a synthetic archive: search, filters, index freshness,
 auth, and that nothing outside `media/` can be fetched.

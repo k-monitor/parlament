@@ -21,7 +21,9 @@ from fbarchive.runner import RunOptions, run_once  # noqa: E402
 from fbarchive.store import Store  # noqa: E402
 
 from . import fbfake as F  # noqa: E402
-from .mockfb import MockFacebook  # noqa: E402
+from fbarchive.relay import DIALOG_QUERY, TIMELINE_QUERY  # noqa: E402
+
+from .mockfb import PROVIDED, SESSION, MockFacebook  # noqa: E402
 
 
 def _chromium() -> str | None:
@@ -33,8 +35,8 @@ def _chromium() -> str | None:
 
 def _fast(**kw) -> CrawlConfig:
     base = dict(page_delay=(0, 0), scroll_delay=(0.3, 0.5), permalink_delay=(0, 0),
-                settle_delay=(0.3, 0.5), max_idle_scrolls=2, max_scrolls=15, max_posts=50,
-                max_permalinks=50)
+                dialog_delay=(0, 0), settle_delay=(0.3, 0.5), max_idle_scrolls=2,
+                max_scrolls=15, max_posts=50, max_permalinks=50)
     base.update(kw)
     return CrawlConfig(**base)
 
@@ -272,3 +274,81 @@ def test_a_logged_out_session_stops_the_run(env):
     assert "logged out" in res["error"]
     store = Store(paths.db)
     assert store.db.execute("SELECT count(*) FROM posts").fetchone()[0] == 0
+
+
+def test_comments_by_the_post_dialog_query(env):
+    """--comments dialog: each post's comments come from one in-page query, sent
+    with the session the page's own requests carried; no post page is opened
+    unless the query has no answer for that post."""
+    fb, paths, opts, bcfg = env
+    fb.dialog_missing = {"1003"}
+    res = run_once(paths, opts, bcfg, _fast(comments="dialog"))
+    assert res["status"] == "ok", res
+    store = Store(paths.db)
+    db = store.db
+    dialogs = [q for q in fb.queries if q[0] == DIALOG_QUERY]
+    assert len(dialogs) == 10                  # every post, by query
+    name, variables, form, headers = dialogs[0]
+    assert form["fb_dtsg"] == SESSION["fb_dtsg"] and form["lsd"] == SESSION["lsd"]
+    assert headers.get("x-fb-lsd") == SESSION["lsd"]
+    assert form["doc_id"] == "8001" and variables[PROVIDED] is True
+    assert variables["storyID"] == F.story_id("1001") and variables["feedLocation"] == "POST_PERMALINK_DIALOG"
+    # the one the query did not answer was read from its page; no other page opened
+    opened = [r for r in fb.requests if "/posts/pfbid0" in r]
+    assert opened == [f"GET /{F.VANITY}/posts/pfbid01003"]
+    # the same comments as with the post pages: only the page's own top-level one
+    kept = {r["comment_key"]: r["keep_reason"] for r in
+            db.execute("SELECT * FROM comments WHERE post_key='1001'")}
+    assert kept == {"7003": "page_author"}
+    assert db.execute("SELECT comments_fetch_count FROM posts WHERE post_key='1001'").fetchone()[0] == 1
+    sources = {r[0] for r in db.execute("SELECT source FROM post_raw WHERE post_key='1001'")}
+    assert sources == {"timeline", "dialog"}
+    crawl = db.execute("SELECT * FROM crawls ORDER BY id DESC").fetchone()
+    assert crawl["permalinks"] == 10
+    store.close()
+
+
+def test_a_rejected_dialog_query_falls_back_to_the_post_pages(env):
+    """When Facebook no longer accepts the query (its doc_id rotated, say), the
+    run reads the comments the old way instead of losing them."""
+    fb, paths, opts, bcfg = env
+    fb.dialog_broken = True
+    res = run_once(paths, opts, bcfg, _fast(comments="dialog"))
+    assert res["status"] == "ok", res
+    assert sum(1 for q in fb.queries if q[0] == DIALOG_QUERY) == 1   # tried once, then browsed
+    assert sum(1 for r in fb.requests if "/posts/pfbid0" in r) == 10
+    store = Store(paths.db)
+    kept = {r["comment_key"] for r in store.db.execute("SELECT * FROM comments WHERE post_key='1001'")}
+    assert kept == {"7003"}
+    store.close()
+
+
+def test_before_auto_resumes_the_timeline_by_query(env):
+    """--before auto: a later run continues the timeline below the oldest post
+    archived so far, paging it with the timeline's own query (beforeTime +
+    cursor) instead of scrolling past everything it already has."""
+    fb, paths, opts, bcfg = env
+    res = run_once(paths, opts, bcfg, _fast(max_posts=4, comments="off"))
+    assert res["status"] == "ok" and res["posts_new"] == 4
+    store = Store(paths.db)
+    url = f"{fb.base}/{F.VANITY}"
+    assert sorted(store.known_posts(url)) == ["1001", "1002", "1003", "1004"]
+    assert store.page(url)["oldest_reached_ts"] == fb.ts("1004")
+    store.close()
+
+    n = len(fb.queries)
+    res = run_once(paths, opts, bcfg, _fast(before_auto=True, comments="off"))
+    assert res["status"] == "ok" and res["posts_new"] == 6, res
+    ours = [q[1] for q in fb.queries[n:] if q[0] == TIMELINE_QUERY and q[1].get("beforeTime")]
+    assert [v["cursor"] for v in ours] == [None, "1"]
+    assert all(v["beforeTime"] == fb.ts("1004") and v[PROVIDED] is True for v in ours)
+    assert all(q[2]["fb_dtsg"] == SESSION["fb_dtsg"] for q in fb.queries[n:])
+    store = Store(paths.db)
+    assert len(store.known_posts(url)) == 10
+    crawl = store.db.execute("SELECT * FROM crawls ORDER BY id DESC").fetchone()
+    assert crawl["stop_reason"] == "end_of_timeline" and crawl["posts_new"] == 6
+    assert store.page(url)["oldest_reached_ts"] == fb.ts("1010")
+    # the posts paged in are as complete as scrolled ones (1004 was scrolled, 1006 paged)
+    assert store.post("1006")["text"] == "Poszt 1006 szövege #parlament"
+    assert store.post("1006")["reactions"] == 42                # its deferred feedback patch
+    store.close()

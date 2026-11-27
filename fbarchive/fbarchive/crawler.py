@@ -3,15 +3,18 @@
 Per page:
 
 1. open the page, read the HTML's embedded JSON, then scroll; every
-   ``/api/graphql/`` response the timeline fetches is parsed;
+   ``/api/graphql/`` response the timeline fetches is parsed (with ``--before``,
+   the timeline is paged from a date with its own query instead, see
+   :mod:`fbarchive.relay`);
 2. each timeline post is stored as soon as its response has settled (one scroll
    later, so ``@defer`` parts have arrived): new posts, new *versions* of edited
    posts, and a stats snapshot of posts still in the refresh window;
 3. stop when caught up (``stop_after_known`` already-archived posts in a row
    that are older than the refresh window), at ``--since``, at ``--max-posts``,
    or when scrolling stops bringing anything new;
-4. visit the permalink of new posts (and once more a day later) to collect the
-   page's own comments and a few top comments;
+4. read the comments of new posts — once they are a day old, and early too
+   unless there is nothing to wait for — by opening the post's own page, or with
+   one query (``--comments dialog``), to collect the page's own comments;
 5. download the images those posts show while their CDN links are still valid.
 
 A run walks the pages least-recently-crawled first, with a random pause between
@@ -36,7 +39,8 @@ from .browser import (BLOCK_PATTERNS, BrowserSession, Capture, LoginRequired, Pa
 from .config import CrawlConfig, Paths
 from .media import download_pending, download_videos
 from .pages import page_handle
-from .store import Store
+from .relay import DIALOG_QUERY, DIALOG_VARIABLES, TIMELINE_QUERY, Relay, RelayUnavailable
+from .store import Store, ts_iso
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +56,8 @@ class PageResult:
     posts_new: int = 0
     posts_changed: int = 0
     comments_new: int = 0
-    permalinks: int = 0
+    permalinks: int = 0         # posts whose comments were read
+    dialogs: int = 0            # … of which with the post dialog query (--comments dialog)
     media_downloaded: int = 0
     error: str | None = None
     page_id: str | None = None
@@ -61,9 +66,11 @@ class PageResult:
 
 @dataclass
 class _StopState:
+    backfill: bool = False      # ignore "caught up" (--backfill, --before)
     consecutive_known: int = 0
     older_streak: int = 0
     stored: int = 0
+    last_ts: int | None = None  # creation time of the last post stored, in timeline order
     reason: str = ""
 
 
@@ -204,74 +211,72 @@ class Crawler:
         ids = {i for i in (pid, page_row["delegate_page_id"]) if i}
         return pid, ids
 
+    def _start_before(self, url: str, floor: int | None) -> float | None:
+        cfg = self.cfg
+        if cfg.before is not None:
+            return cfg.before.timestamp()
+        if cfg.before_auto and floor is None:
+            logger.info("%s: nothing archived yet; starting from the top", url)
+        return floor if cfg.before_auto else None
+
     def _crawl(self, page_row, res: PageResult) -> None:
         url = page_row["page_url"]
         cfg = self.cfg
         known = self.store.known_posts(url)
         now = time.time()
-        stop = _StopState()
+        floor = self.store.timeline_floor(url)      # read before this crawl stores anything
+        before = self._start_before(url, floor)
+        stop = _StopState(backfill=cfg.backfill or before is not None)
         debug = self._debug_dir(url)
         visit = _Visit()
         with tab(self.session) as page:
             cap = Capture(page, is_payload)
-            html = self._open(page, url, cap, visit, debug, "timeline")
-            page_id, page_ids = self._page_ids(page_row, visit, url)
-            info = X.extract_page(visit.col, page_id)
-            if not info.get("followers_text"):
-                m = X._FOLLOWERS_RE.search(html or "")
-                if m:
-                    info["followers_text"] = m.group(0)
-                    info["followers"] = X.parse_count(m.group(1))
-            if not visit.col.story_frags and not info.get("name") and page_unavailable(page):
-                raise PageUnavailable(f"{url}: page not available")
-            res.page_id, res.page_name = page_id, info.get("name")
-            if info.get("delegate_page_id"):
-                page_ids.add(info["delegate_page_id"])
-            self.store.add_page_snapshot(url, info)
-            for kind in ("profile_pic", "cover_photo"):
-                if info.get(f"{kind}_url"):
-                    self.store.add_profile_media(url, kind, info[f"{kind}_url"])
-            self.store.update_page(url, fb_id=page_id or page_row["fb_id"],
-                                   delegate_page_id=info.get("delegate_page_id") or page_row["delegate_page_id"],
-                                   name=info.get("name") or page_row["name"])
-            self.store.commit()
+            # created before the page opens: it learns the session from the page's own requests
+            relay = Relay(page) if cfg.comments == "dialog" or before is not None else None
+            try:
+                html = self._open(page, url, cap, visit, debug, "timeline")
+                page_id, page_ids = self._page_ids(page_row, visit, url)
+                info = X.extract_page(visit.col, page_id)
+                if not info.get("followers_text"):
+                    m = X._FOLLOWERS_RE.search(html or "")
+                    if m:
+                        info["followers_text"] = m.group(0)
+                        info["followers"] = X.parse_count(m.group(1))
+                if not visit.col.story_frags and not info.get("name") and page_unavailable(page):
+                    raise PageUnavailable(f"{url}: page not available")
+                res.page_id, res.page_name = page_id, info.get("name")
+                if info.get("delegate_page_id"):
+                    page_ids.add(info["delegate_page_id"])
+                self.store.add_page_snapshot(url, info)
+                for kind in ("profile_pic", "cover_photo"):
+                    if info.get(f"{kind}_url"):
+                        self.store.add_profile_media(url, kind, info[f"{kind}_url"])
+                self.store.update_page(url, fb_id=page_id or page_row["fb_id"],
+                                       delegate_page_id=info.get("delegate_page_id") or page_row["delegate_page_id"],
+                                       name=info.get("name") or page_row["name"])
+                self.store.commit()
 
-            visit.newly_seen()
-            idle = 0
-            for idx in range(1, cfg.max_scrolls + 1):
-                settled = [s for s in visit.col.toplevel_stories() if s not in visit.processed]
-                scroll(page)
-                self.session.pause(cfg.scroll_delay, page)
-                res.scrolls = idx
-                self._drain(cap, visit, idx, debug, "timeline")
-                if debug and idx % 5 == 0:
-                    page.screenshot(path=str(debug / f"timeline-{idx:03d}.png"))
-                # "idle" = this scroll brought no timeline post we had not seen; other
-                # GraphQL traffic (notifications, presence…) does not count
-                idle = 0 if visit.newly_seen() else idle + 1
-                self._process(visit, settled, url, known, page_ids, now, stop, res)
-                self._refresh(visit, url, page_ids, res)
-                if stop.reason:
-                    break
-                if idle >= cfg.max_idle_scrolls:
-                    stop.reason = "end_of_timeline"
-                    break
-                if idx % REBUILD_EVERY == 0:
-                    visit.rebuild(keep_from=idx - 1)
-            else:
-                stop.reason = "max_scrolls"
-            # whatever is left once scrolling has stopped
-            if not stop.reason or stop.reason in ("max_scrolls", "end_of_timeline"):
-                self._drain(cap, visit, res.scrolls + 1, debug, "timeline")
-                rest = [s for s in visit.col.toplevel_stories() if s not in visit.processed]
-                self._process(visit, rest, url, known, page_ids, now, stop, res)
-            self._refresh(visit, url, page_ids, res)
-            res.stop_reason = stop.reason
-            self.store.commit()
-            cap.close()
+                timeline = None
+                if before is not None:
+                    timeline = self._timeline_by_query(page, relay, url, known, page_ids, now,
+                                                       stop, res, before, debug)
+                if timeline is None:
+                    self._timeline_by_scrolling(page, cap, visit, url, known, page_ids, now,
+                                                stop, res, debug)
+                    timeline = visit
+                self._refresh(timeline, url, page_ids, res)
+                res.stop_reason = stop.reason
+                if stop.stored >= 2 and stop.last_ts:   # (a lone post may be a pinned one)
+                    self.store.update_page(url, oldest_reached_ts=min(stop.last_ts, floor or stop.last_ts))
+                self.store.commit()
+                cap.close()
 
-            if cfg.comments == "permalink":
-                self._permalinks(page, url, page_ids, res, debug)
+                if cfg.comments in ("permalink", "dialog"):
+                    self._permalinks(page, url, page_ids, res, debug,
+                                     relay if cfg.comments == "dialog" else None)
+            finally:
+                if relay is not None:
+                    relay.close()
 
         if cfg.media != "off":
             res.media_downloaded += download_pending(self.store, self.session.fetch,
@@ -281,9 +286,102 @@ class Crawler:
                 self.store, self.session.current_cookies(), self.paths.videos, self.session.fetch,
                 page_url=url, max_mb=cfg.video_max_mb)
         self.store.commit()
-        logger.info("%s: %d posts seen, %d new, %d changed, %d comments, %d files (%s)",
+        logger.info("%s: %d posts seen, %d new, %d changed, %d comments, %d files (%s)%s",
                     url, res.posts_seen, res.posts_new, res.posts_changed, res.comments_new,
-                    res.media_downloaded, res.stop_reason)
+                    res.media_downloaded, res.stop_reason,
+                    f"; comments read for {res.permalinks} posts ({res.dialogs} by query)"
+                    if res.dialogs else "")
+
+    def _timeline_by_scrolling(self, page, cap: Capture, visit: _Visit, url: str, known: dict,
+                               page_ids: set[str], now: float, stop: _StopState,
+                               res: PageResult, debug: Path | None) -> None:
+        """Scroll down from the newest post, storing posts as their responses settle."""
+        cfg = self.cfg
+        visit.newly_seen()
+        idle = 0
+        for idx in range(1, cfg.max_scrolls + 1):
+            settled = [s for s in visit.col.toplevel_stories() if s not in visit.processed]
+            scroll(page)
+            self.session.pause(cfg.scroll_delay, page)
+            res.scrolls = idx
+            self._drain(cap, visit, idx, debug, "timeline")
+            if debug and idx % 5 == 0:
+                page.screenshot(path=str(debug / f"timeline-{idx:03d}.png"))
+            # "idle" = this scroll brought no timeline post we had not seen; other
+            # GraphQL traffic (notifications, presence…) does not count
+            idle = 0 if visit.newly_seen() else idle + 1
+            self._process(visit, settled, url, known, page_ids, now, stop, res)
+            self._refresh(visit, url, page_ids, res)
+            if stop.reason:
+                break
+            if idle >= cfg.max_idle_scrolls:
+                stop.reason = "end_of_timeline"
+                break
+            if idx % REBUILD_EVERY == 0:
+                visit.rebuild(keep_from=idx - 1)
+        else:
+            stop.reason = "max_scrolls"
+        # whatever is left once scrolling has stopped
+        if not stop.reason or stop.reason in ("max_scrolls", "end_of_timeline"):
+            self._drain(cap, visit, res.scrolls + 1, debug, "timeline")
+            rest = [s for s in visit.col.toplevel_stories() if s not in visit.processed]
+            self._process(visit, rest, url, known, page_ids, now, stop, res)
+
+    def _timeline_by_query(self, page, relay: Relay, url: str, known: dict, page_ids: set[str],
+                           now: float, stop: _StopState, res: PageResult, before: float,
+                           debug: Path | None) -> _Visit | None:
+        """``--before``: the timeline from a date, paged with the timeline's own
+        query (``beforeTime`` + cursor) instead of scrolling past every newer post.
+        Returns the visit, or None when the page offers no such query (then the
+        caller scrolls from the top instead)."""
+        cfg = self.cfg
+        for _ in range(3):              # the page's own first timeline request is the template
+            if relay.own_request(TIMELINE_QUERY):
+                break
+            scroll(page)
+            self.session.pause(cfg.scroll_delay, page)
+        own = relay.own_request(TIMELINE_QUERY)
+        if own is None:
+            logger.warning("%s: the page sent no %s to start from; scrolling from the top instead",
+                           url, TIMELINE_QUERY)
+            return None
+        doc_id, variables = own
+        logger.info("%s: timeline from %s on, by query", url, ts_iso(before))
+        visit = _Visit()                # the newest posts the page showed first are not wanted here
+        cursor = None
+        idle = 0
+        for idx in range(1, cfg.max_scrolls + 1):
+            self.session.pause(cfg.scroll_delay, page)
+            try:
+                objs, text = relay.send(TIMELINE_QUERY, doc_id, dict(
+                    variables, beforeTime=int(before), afterTime=None, cursor=cursor))
+            except RelayUnavailable as e:
+                if idx == 1:
+                    logger.warning("%s: %s; scrolling from the top instead", url, e)
+                    return None
+                logger.warning("%s: %s; stopping the timeline here", url, e)
+                stop.reason = "query_failed"
+                break
+            if debug:
+                (debug / f"timeline-query-{idx:03d}.txt").write_text(text)
+            visit.add(idx, objs)
+            visit.errors.clear()        # blocks and logouts were raised by the relay
+            res.scrolls = idx
+            idle = 0 if visit.newly_seen() else idle + 1
+            # a response is complete (its @defer parts included): store it at once
+            todo = [s for s in visit.col.toplevel_stories() if s not in visit.processed]
+            self._process(visit, todo, url, known, page_ids, now, stop, res)
+            if stop.reason:
+                break
+            has_next, cursor = X.timeline_page_info(objs)
+            if not has_next or idle >= cfg.max_idle_scrolls:
+                stop.reason = "end_of_timeline"
+                break
+            if idx % REBUILD_EVERY == 0:
+                visit.rebuild(keep_from=idx)
+        else:
+            stop.reason = "max_scrolls"
+        return visit
 
     def _process(self, visit: _Visit, sids: list[str], url: str, known: dict, page_ids: set[str],
                  now: float, stop: _StopState, res: PageResult) -> int:
@@ -327,7 +425,9 @@ class Crawler:
             else:
                 stop.consecutive_known = 0
             stop.stored += 1
-            if not cfg.backfill and known and stop.consecutive_known >= cfg.stop_after_known:
+            if created:
+                stop.last_ts = int(created)
+            if not stop.backfill and known and stop.consecutive_known >= cfg.stop_after_known:
                 stop.reason = "caught_up"
                 break
             if stop.stored >= cfg.max_posts:
@@ -377,15 +477,83 @@ class Crawler:
                                         author_replies=self.cfg.author_replies)
 
     def _permalinks(self, page, url: str, page_ids: set[str], res: PageResult,
-                    debug: Path | None) -> None:
+                    debug: Path | None, relay: Relay | None = None) -> None:
+        """Read the comments of the posts that need it: with the post dialog query
+        when ``relay`` is given (``--comments dialog``), opening a post's own page
+        for whatever that does not answer."""
         cfg = self.cfg
         todo = self.store.posts_needing_comments(url, time.time(), cfg.comment_recheck_after_s,
-                                                 cfg.max_permalinks)
-        for row in todo:
+                                                 cfg.max_permalinks, max_age_s=cfg.comment_max_age_s)
+        open_pages = []
+        for i, row in enumerate(todo):
+            if relay is None:
+                open_pages.append(row)
+                continue
+            self.session.pause(cfg.dialog_delay, page)
+            outcome = self._read_dialog(page, relay, url, row, page_ids, res, debug)
+            if outcome == "ok":
+                self.store.mark_comments_fetched(row["post_key"])
+                self.store.commit()
+                continue
+            open_pages.append(row)
+            if outcome == "unavailable":        # not on this page at all: browse the rest
+                open_pages.extend(todo[i + 1:])
+                break
+        # after the queries, which need the timeline still open in the tab
+        for row in open_pages:
             self.session.pause(cfg.permalink_delay, page)
             self._visit_permalink(page, url, row, page_ids, res, debug, comments=True)
             self.store.mark_comments_fetched(row["post_key"])
             self.store.commit()
+
+    def _read_dialog(self, page, relay: Relay, url: str, row, page_ids: set[str],
+                     res: PageResult, debug: Path | None) -> str:
+        """One archived post's comments, and a fresh copy of it, with the query the
+        site sends when the post is opened in its dialog. Returns ``ok``;
+        ``fallback`` (open this post's page instead: the answer had no such post —
+        it may be deleted, which only the page can tell); or ``unavailable`` (the
+        query does not work here)."""
+        if not row["story_id"]:
+            return "fallback"
+        try:
+            doc_id, provided = relay.module_params(DIALOG_QUERY)
+            objs, text = relay.send(DIALOG_QUERY, doc_id,
+                                    {**DIALOG_VARIABLES, "storyID": row["story_id"], **provided})
+        except RelayUnavailable as e:
+            logger.warning("%s: comments by query failed (%s); opening the posts' pages instead",
+                           url, e)
+            return "unavailable"
+        check_logged_in(self.session, page, url)
+        if debug:
+            (debug / f"dialog-{row['post_key']}.txt").write_text(text)
+        visit = _Visit()
+        visit.add(0, objs)
+        sid = self._match_story(visit.col, row)
+        if sid is None:
+            logger.debug("%s: the dialog query returned no post %s; opening its page", url,
+                         row["post_key"])
+            return "fallback"
+        self._absorb_story(visit.col, sid, url, row, page_ids, res, source="dialog", comments=True)
+        res.comments_new += self._save_comments(visit.col, row["post_key"], sid, page_ids,
+                                                permalink=True)
+        res.permalinks += 1
+        res.dialogs += 1
+        return "ok"
+
+    def _absorb_story(self, col: X.Collector, sid: str, url: str, row, page_ids: set[str],
+                      res: PageResult, *, source: str, comments: bool) -> None:
+        """Store the copy of an archived post that its own page / dialog gave
+        (fuller than the timeline's; its raw JSON kept on the first such read)."""
+        story = X.extract_story(col, sid)
+        if X.is_substantive(story):
+            story["post_key"] = row["post_key"]       # keep the key it was archived under
+            first = row["comments_fetch_count"] == 0
+            status = self.store.upsert_post(url, story, X.raw_fragments(col, sid), source=source,
+                                            page_ids=page_ids, force_raw=first and comments)
+            if status == "changed":
+                res.posts_changed += 1
+                logger.info("%s: post %s was edited (new version)", url, row["post_key"])
+        self.store.mark_post_availability(row["post_key"], available=True)
 
     def _visit_permalink(self, page, url: str, row, page_ids: set[str], res: PageResult,
                          debug: Path | None, *, comments: bool) -> str:
@@ -416,17 +584,8 @@ class Crawler:
             self.store.mark_post_availability(row["post_key"], available=False)
             return "unavailable"
         if sid:
-            story = X.extract_story(visit.col, sid)
-            if X.is_substantive(story):
-                story["post_key"] = row["post_key"]       # keep the key it was archived under
-                first = row["comments_fetch_count"] == 0
-                status = self.store.upsert_post(url, story, X.raw_fragments(visit.col, sid),
-                                                source="permalink", page_ids=page_ids,
-                                                force_raw=first and comments)
-                if status == "changed":
-                    res.posts_changed += 1
-                    logger.info("%s: post %s was edited (new version)", url, row["post_key"])
-            self.store.mark_post_availability(row["post_key"], available=True)
+            self._absorb_story(visit.col, sid, url, row, page_ids, res, source="permalink",
+                               comments=comments)
         if comments:
             res.comments_new += self._save_comments(visit.col, row["post_key"], sid, page_ids,
                                                     permalink=True)

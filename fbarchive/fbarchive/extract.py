@@ -181,6 +181,36 @@ def graphql_errors(objs: Iterable) -> list[str]:
     return msgs
 
 
+def timeline_page_info(objs: Iterable) -> tuple[bool, str | None]:
+    """``(has_next_page, end_cursor)`` of the timeline connection in a timeline
+    query's response. Facebook sends it last, as a ``$defer`` patch onto
+    ``node.timeline_list_feed_units``; only that connection is read, never the
+    comment lists inside the stories (which have a ``page_info`` of their own)."""
+    found: dict | None = None
+
+    def walk(o: Any, depth: int) -> None:
+        nonlocal found
+        if depth > 8 or not isinstance(o, dict):
+            return
+        conn = o.get("timeline_list_feed_units")
+        if isinstance(conn, dict) and isinstance(conn.get("page_info"), dict):
+            found = conn["page_info"]
+        path, data = o.get("path"), o.get("data")
+        if (isinstance(path, list) and path and path[-1] == "timeline_list_feed_units"
+                and isinstance(data, dict) and isinstance(data.get("page_info"), dict)):
+            found = data["page_info"]
+        for k, v in o.items():
+            if k not in ("edges", "timeline_list_feed_units"):
+                walk(v, depth + 1)
+
+    for o in objs:
+        walk(o, 0)
+    if not found:
+        return False, None
+    cursor = found.get("end_cursor")
+    return bool(found.get("has_next_page")) and bool(cursor), cursor or None
+
+
 # --- node identity ----------------------------------------------------------
 
 def is_story(d: Any) -> bool:

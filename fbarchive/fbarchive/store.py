@@ -61,7 +61,8 @@ CREATE TABLE IF NOT EXISTS pages (
     added_at          TEXT,
     first_crawled_at  TEXT,
     last_crawled_at   TEXT,
-    last_success_at   TEXT
+    last_success_at   TEXT,
+    oldest_reached_ts INTEGER             -- the oldest post a timeline crawl got down to (--before auto)
 );
 
 CREATE TABLE IF NOT EXISTS page_representatives (
@@ -172,7 +173,7 @@ CREATE TABLE IF NOT EXISTS post_raw (
     id          INTEGER PRIMARY KEY,
     post_key    TEXT NOT NULL REFERENCES posts(post_key),
     fetched_at  TEXT NOT NULL,
-    source      TEXT NOT NULL,           -- timeline | permalink
+    source      TEXT NOT NULL,           -- timeline | permalink | dialog
     version     INTEGER,
     raw_gz      BLOB NOT NULL
 );
@@ -373,7 +374,8 @@ class Store:
 
     # columns added after the first release; CREATE TABLE IF NOT EXISTS does not add them
     _ADDED_COLUMNS = {"posts": {"author_count": "INTEGER", "unavailable_at": "TEXT",
-                                "verified_at": "TEXT"}}
+                                "verified_at": "TEXT"},
+                      "pages": {"oldest_reached_ts": "INTEGER"}}
 
     def _migrate_columns(self) -> None:
         for table, cols in self._ADDED_COLUMNS.items():
@@ -617,27 +619,59 @@ class Store:
                 "VALUES (NULL,?,?,?,?,?)", (page_url, mkey, kind, url, now_iso()))
 
     def posts_needing_comments(self, page_url: str, now_ts: float, recheck_after_s: float,
-                               limit: int) -> list[sqlite3.Row]:
-        """Posts whose comments were never read, or were read only while the post
-        was young (authors often add the link/context a while after posting) —
-        at most two visits per post, newest posts first."""
+                               limit: int, *, max_age_s: float = 0) -> list[sqlite3.Row]:
+        """Posts whose comments should be read now, newest first.
+
+        A post's comments are read once it is ``recheck_after_s`` old (a day):
+        authors often add the link or the context a while after posting. A
+        younger post is read early too — and then once more at that age — unless
+        there is nothing to wait for: it has no comments yet, or the timeline
+        already showed the page's own comment under it. Posts older than
+        ``max_age_s`` (0: no limit) are not read at all: that is history a
+        backfill reached, not something to follow."""
+        cutoff = now_ts - max_age_s if max_age_s and max_age_s > 0 else None
         rows = self.db.execute(
-            """SELECT p.* FROM posts p JOIN post_pages pp ON pp.post_key = p.post_key
+            """SELECT p.*, EXISTS(SELECT 1 FROM comments c WHERE c.post_key = p.post_key
+                                  AND c.is_page_author = 1) AS has_own_comment
+               FROM posts p JOIN post_pages pp ON pp.post_key = p.post_key
                WHERE pp.page_url=? AND p.url IS NOT NULL
                  AND coalesce(pp.is_author, 1) = 1
                  AND p.comments_fetch_count < 2
-               ORDER BY coalesce(p.created_ts, 0) DESC""", (page_url,)).fetchall()
+                 AND (? IS NULL OR p.created_ts IS NULL OR p.created_ts >= ?)
+               ORDER BY coalesce(p.created_ts, 0) DESC""", (page_url, cutoff, cutoff)).fetchall()
         out = []
         for r in rows:
+            created = r["created_ts"]
             if r["comments_fetched_at"] is None:
+                young = bool(created) and now_ts - created < recheck_after_s
+                if young and (r["comments_count"] == 0 or r["has_own_comment"]):
+                    continue                    # nothing to read before the day-old visit
                 out.append(r)
-            elif r["created_ts"]:
+            elif created:
                 fetched = datetime.fromisoformat(r["comments_fetched_at"]).timestamp()
-                if fetched - r["created_ts"] < recheck_after_s <= now_ts - r["created_ts"]:
+                if fetched - created < recheck_after_s <= now_ts - created:
                     out.append(r)
             if len(out) >= limit:
                 break
         return out
+
+    def timeline_floor(self, page_url: str, isolated_s: float = 30 * 86400) -> int | None:
+        """Where a resumed backfill (``--before auto``) starts: the oldest post a
+        timeline crawl of the page has reached. Pages crawled before that was
+        recorded fall back to the oldest archived post that is not isolated — a
+        post pinned on top can be years older than the rest, and starting below
+        it would skip everything in between (starting a little too late only
+        re-reads known posts)."""
+        row = self.page(page_url)
+        if row is not None and row["oldest_reached_ts"]:
+            return int(row["oldest_reached_ts"])
+        ts = [r[0] for r in self.db.execute(
+            """SELECT p.created_ts FROM posts p JOIN post_pages pp ON pp.post_key = p.post_key
+               WHERE pp.page_url=? AND coalesce(pp.is_author, 1) = 1 AND p.created_ts IS NOT NULL
+               ORDER BY p.created_ts""", (page_url,))]
+        while len(ts) > 1 and ts[1] - ts[0] > isolated_s:
+            ts.pop(0)
+        return ts[0] if ts else None
 
     def mark_post_availability(self, post_key: str, *, available: bool) -> None:
         if available:

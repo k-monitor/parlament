@@ -211,15 +211,16 @@ def timeline_html_payload(stories: list[dict], page_id: str = PAGE_ID) -> dict:
 
 
 def timeline_graphql_body(stories: list[dict], *, deferred: list[tuple[int, dict]] | None = None,
-                          has_next: bool = True, page_id: str = PAGE_ID) -> str:
+                          has_next: bool = True, page_id: str = PAGE_ID,
+                          end_cursor: str | None = None) -> str:
     """ndjson: first edge in the main result, the rest streamed, then the
-    deferred patches (``(edge index, feedback)``)."""
+    deferred patches (``(edge index, feedback)``), and last the connection's
+    ``page_info`` as a patch of its own — the order facebook.com sends them in."""
     lines = []
     first = stories[:1]
     lines.append({"data": {"node": {"__typename": "User", "id": page_id,
                                     "timeline_list_feed_units": {
-                                        "edges": [{"node": s, "cursor": "x0"} for s in first],
-                                        "page_info": {"has_next_page": has_next}}}},
+                                        "edges": [{"node": s, "cursor": "x0"} for s in first]}}},
                   "extensions": {"is_final": False}})
     for i, s in enumerate(stories[1:], start=1):
         lines.append({"label": "ProfileCometTimelineFeed_user$stream$ProfileCometTimelineFeed_user_timeline_list_feed_units",
@@ -230,7 +231,11 @@ def timeline_graphql_body(stories: list[dict], *, deferred: list[tuple[int, dict
                       "path": ["node", "timeline_list_feed_units", "edges", idx, "node",
                                "comet_sections", "feedback"],
                       "data": fb})
-    lines.append({"extensions": {"is_final": True}})
+    lines.append({"label": "ProfileCometTimelineFeed_user$defer$ProfileCometTimelineFeed_user_timeline_list_feed_units$page_info",
+                  "path": ["node", "timeline_list_feed_units"],
+                  "data": {"page_info": {"has_next_page": has_next,
+                                         "end_cursor": end_cursor if has_next else None}},
+                  "extensions": {"is_final": True}})
     return "\n".join(json.dumps(l, ensure_ascii=False) for l in lines)
 
 

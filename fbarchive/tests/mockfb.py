@@ -9,6 +9,7 @@ redirect."""
 
 from __future__ import annotations
 
+import base64
 import json
 import threading
 import time
@@ -20,17 +21,37 @@ from . import fbfake as F
 JPEG = (b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
         + b"\x00" * 64 + b"\xff\xd9")
 
+# The timeline's own JavaScript: fetches more stories when scrolled to the
+# bottom, as a Relay request carrying the session fields the real site sends
+# (fb_dtsg, lsd, __req…), and the module registry the site exposes as
+# ``window.require`` — enough for the archiver's in-page queries (relay.py).
+SESSION = {"fb_dtsg": "DTSG-TOKEN", "lsd": "LSD-TOKEN"}
+TIMELINE_DOC_ID = "7001"
+DIALOG_DOC_ID = "8001"
+PROVIDED = "__relay_internal__pv__TestProviderrelayprovider"
+
 SCROLL_JS = """
-let cursor = 0, loading = false, done = false;
+let cursor = 0, loading = false, done = false, req = 0;
+window.require = (name) => name === 'CometSinglePostDialogContentQuery$Parameters'
+  ? {params: {id: '%(dialog)s', name: 'CometSinglePostDialogContentQuery',
+              providedVariables: {%(pv)s: {get: () => true}}}}
+  : undefined;
 async function more() {
   if (loading || done) return;
   if (window.innerHeight + window.scrollY < document.body.scrollHeight - 1500) return;
   loading = true;
   try {
+    const page = location.pathname.split('/').join('');
+    const variables = {afterTime: null, beforeTime: null, count: 3,
+                       cursor: cursor ? String(cursor) : null, id: page, %(pv)s: true};
     const r = await fetch('/api/graphql/', {method: 'POST',
-      headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-      body: 'fb_api_req_friendly_name=ProfileCometTimelineFeedRefetchQuery&cursor=' + cursor +
-            '&page=' + location.pathname.split('/').join('')});
+      headers: {'Content-Type': 'application/x-www-form-urlencoded', 'x-fb-lsd': '%(lsd)s',
+                'x-fb-friendly-name': 'ProfileCometTimelineFeedRefetchQuery'},
+      body: 'av=100001&__user=100001&__a=1&__req=' + (++req).toString(36) +
+            '&fb_dtsg=%(dtsg)s&lsd=%(lsd)s&fb_api_caller_class=RelayModern' +
+            '&fb_api_req_friendly_name=ProfileCometTimelineFeedRefetchQuery&doc_id=%(doc)s' +
+            '&server_timestamps=true&variables=' + encodeURIComponent(JSON.stringify(variables)) +
+            '&cursor=' + cursor + '&page=' + page});
     const t = await r.text();
     cursor++;
     if (t.indexOf('"has_next_page": false') >= 0) done = true;
@@ -41,7 +62,8 @@ async function more() {
   } finally { loading = false; }
 }
 window.addEventListener('scroll', more, {passive: true});
-"""
+""" % {"dialog": DIALOG_DOC_ID, "doc": TIMELINE_DOC_ID, "pv": PROVIDED,
+       "dtsg": SESSION["fb_dtsg"], "lsd": SESSION["lsd"]}
 
 
 # A GraphQL request whose response starts but never ends (facebook.com keeps
@@ -65,6 +87,10 @@ class MockFacebook:
         self.initial = initial
         self.page_size = page_size
         self.requests: list[str] = []
+        # Relay queries received: (friendly name, variables, form, headers)
+        self.queries: list[tuple[str, dict, dict, dict]] = []
+        self.dialog_broken = False          # answer the dialog query "document not found"
+        self.dialog_missing: set[str] = set()   # post ids the dialog query answers with no node
         self.deleted: set[str] = set()
         self.edits: dict[str, str] = {}
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
@@ -93,7 +119,10 @@ class MockFacebook:
         """Newest first, ten hours apart."""
         return self.now - (int(post_id) % 1000) * 36000
 
-    def story(self, post_id: str, vanity: str = F.VANITY) -> dict:
+    def page_by_id(self, page_id: str) -> dict:
+        return self.page(F.VANITY2 if page_id == F.PAGE_ID2 else F.VANITY)
+
+    def story(self, post_id: str, vanity: str = F.VANITY, *, comments: list | None = None) -> dict:
         b = self.base
         pg = self.page(vanity)
         text = self.edits.get(post_id, f"Poszt {post_id} szövege #parlament")
@@ -118,6 +147,8 @@ class MockFacebook:
             kw["link"] = {"url": "https://example.hu/cikk/1004", "title": "Cikk", "source": "example.hu"}
         elif post_id == "1000":
             text = "Friss poszt"
+        if comments is not None:
+            kw["comments"] = comments
         return F.story(b, post_id, text, self.ts(post_id), **kw)
 
     def permalink_comments(self, post_id: str) -> list[dict]:
@@ -199,6 +230,50 @@ class MockFacebook:
                     return self._send(200, "<html><body><form><input name='email'></form></body></html>")
                 return self._send(404, "<html><body>This page isn't available</body></html>")
 
+            def _timeline(self, form: dict, variables: dict):
+                pg = mock.page(variables.get("id") or (form.get("page") or [F.VANITY])[0])
+                ids = [p for p in pg["posts"] if p not in mock.deleted]
+                if variables.get("beforeTime"):
+                    # a jump: the posts before that time, paged by our own cursor
+                    ids = [p for p in ids if mock.ts(p) < int(variables["beforeTime"])]
+                    cursor = int(variables.get("cursor") or 0)
+                else:
+                    ids = ids[mock.initial:]
+                    cursor = int((form.get("cursor") or ["0"])[0])
+                chunk = ids[cursor * mock.page_size:(cursor + 1) * mock.page_size]
+                has_next = (cursor + 1) * mock.page_size < len(ids)
+                if not chunk:
+                    body = json.dumps({"data": {"node": {"__typename": "User", "id": pg["id"],
+                                                         "timeline_list_feed_units": {
+                                                             "edges": [],
+                                                             "page_info": {"has_next_page": False}}}}})
+                    return self._send(200, body)
+                stories = [mock.story(p, pg["vanity"]) for p in chunk]
+                deferred = []
+                if len(stories) > 1:
+                    # second edge's feedback arrives as a separate @defer patch
+                    stories[1]["comet_sections"].pop("feedback", None)
+                    deferred.append((1, F.deferred_feedback(mock.base, chunk[1], 42, 2, 5)))
+                return self._send(200, F.timeline_graphql_body(
+                    stories, deferred=deferred, has_next=has_next, page_id=pg["id"],
+                    end_cursor=str(cursor + 1)))
+
+            def _dialog(self, one: dict, variables: dict):
+                if mock.dialog_broken or one.get("doc_id") != DIALOG_DOC_ID:
+                    return self._send(200, json.dumps({"errors": [{
+                        "message": f"GraphQL document with ID {one.get('doc_id')} was not found",
+                        "severity": "CRITICAL"}]}))
+                decoded = base64.b64decode(variables.get("storyID") or "").decode()  # S:_I<owner>:<post>:<post>
+                owner, pid = decoded[4:].split(":")[:2]
+                pg = mock.page_by_id(owner)
+                if pid in mock.deleted or pid in mock.dialog_missing or pid not in pg["posts"]:
+                    return self._send(200, json.dumps({"data": {"node": None},
+                                                       "extensions": {"is_final": True}}))
+                node = mock.story(pid, pg["vanity"], comments=mock.permalink_comments(pid))
+                return self._send(200, json.dumps({"data": {"node": node},
+                                                   "extensions": {"is_final": True}},
+                                                  ensure_ascii=False))
+
             def do_POST(self):
                 mock.requests.append("POST " + self.path)
                 length = int(self.headers.get("Content-Length") or 0)
@@ -214,25 +289,17 @@ class MockFacebook:
                     mock._stop.wait(300)
                     return
                 if self.path.startswith("/api/graphql"):
-                    cursor = int((form.get("cursor") or ["0"])[0])
-                    pg = mock.page((form.get("page") or [F.VANITY])[0])
-                    ids = [p for p in pg["posts"] if p not in mock.deleted][mock.initial:]
-                    chunk = ids[cursor * mock.page_size:(cursor + 1) * mock.page_size]
-                    has_next = (cursor + 1) * mock.page_size < len(ids)
-                    if not chunk:
-                        body = json.dumps({"data": {"node": {"__typename": "User", "id": pg["id"],
-                                                             "timeline_list_feed_units": {
-                                                                 "edges": [],
-                                                                 "page_info": {"has_next_page": False}}}}})
-                        return self._send(200, body)
-                    stories = [mock.story(p, pg["vanity"]) for p in chunk]
-                    deferred = []
-                    if len(stories) > 1:
-                        # second edge's feedback arrives as a separate @defer patch
-                        stories[1]["comet_sections"].pop("feedback", None)
-                        deferred.append((1, F.deferred_feedback(mock.base, chunk[1], 42, 2, 5)))
-                    return self._send(200, F.timeline_graphql_body(stories, deferred=deferred,
-                                                                   has_next=has_next, page_id=pg["id"]))
+                    one = {k: v[0] for k, v in form.items()}
+                    name = one.get("fb_api_req_friendly_name", "")
+                    try:
+                        variables = json.loads(one.get("variables") or "{}")
+                    except ValueError:
+                        variables = {}
+                    if one.get("doc_id"):
+                        mock.queries.append((name, variables, one, dict(self.headers.items())))
+                    if name == "CometSinglePostDialogContentQuery":
+                        return self._dialog(one, variables)
+                    return self._timeline(form, variables)
                 return self._send(404, "")
 
         return H

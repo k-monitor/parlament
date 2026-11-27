@@ -249,3 +249,49 @@ def test_video_thumbnails_are_downloaded_but_not_the_videos(tmp_path):
                       "first_seen_at) VALUES ('31', ?, ?, ?, ?, ?, 'now')", (URL, key, kind, src, meta))
     st.commit()
     assert sorted(r["media_key"] for r in st.pending_media()) == ["p", "thumb", "thumb2"]
+
+
+def test_comment_reads_wait_when_there_is_nothing_to_read_yet(tmp_path):
+    """A young post is read early only if its comments might hold something the
+    timeline did not show; every post is read once it is a day old; posts older
+    than the age limit are history, not read at all."""
+    st = _store(tmp_path)
+    now = time.time()
+    a = F.actor(BASE)
+    stories = {"31": dict(age=3600, comment_count=0),        # no comments yet
+               "32": dict(age=3500),                         # own comment already archived
+               "33": dict(age=3400),                         # comments, none of them the page's
+               "34": dict(age=2 * 86400),                    # a day old: always read
+               "35": dict(age=10 * 86400)}                   # older than the limit
+    for pid, kw in stories.items():
+        s, raw = _story(F.story(BASE, pid, "x", int(now - kw["age"]),
+                                comment_count=kw.get("comment_count", 15)))
+        st.upsert_post(URL, s, raw, page_ids={F.PAGE_ID})
+    col = X.Collector()
+    col.add(F.comment(BASE, "32", "c1", "A link: https://example.hu/x", a, int(now - 3000)))
+    st.save_comments("32", [X.extract_comment(col, cid) for cid in col.comment_frags], {},
+                     page_ids={F.PAGE_ID}, top_n=0)
+    st.commit()
+    assert st.post("31")["comments_count"] == 0
+    todo = lambda t, **kw: sorted(r["post_key"] for r in st.posts_needing_comments(URL, t, 86400, 10, **kw))
+    assert todo(now, max_age_s=7 * 86400) == ["33", "34"]
+    assert todo(now) == ["33", "34", "35"]                   # no limit: history too
+    st.mark_comments_fetched("33")
+    st.mark_comments_fetched("34")
+    # a day later: the two that waited are read, 33 is re-read once, 34 is done
+    assert todo(now + 86400, max_age_s=7 * 86400) == ["31", "32", "33"]
+
+
+def test_timeline_floor(tmp_path):
+    """Where `--before auto` resumes: the oldest post a crawl reached, recorded in
+    timeline order; for pages crawled before that, the oldest archived post that
+    is not isolated (a pinned post can be far older than the rest)."""
+    st = _store(tmp_path)
+    for pid, days in (("41", 400), ("42", 10), ("43", 9), ("44", 8)):
+        s, raw = _story(F.story(BASE, pid, "x", TS - days * 86400))
+        st.upsert_post(URL, s, raw, page_ids={F.PAGE_ID})
+    st.commit()
+    assert st.timeline_floor(URL) == TS - 10 * 86400
+    st.update_page(URL, oldest_reached_ts=TS - 30 * 86400)   # what a crawl recorded wins
+    assert st.timeline_floor(URL) == TS - 30 * 86400
+    assert st.timeline_floor(f"{BASE}/senki") is None

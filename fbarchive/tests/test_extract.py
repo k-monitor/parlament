@@ -173,6 +173,22 @@ def test_page_info():
     assert X.resolve_page_id(X.Collector(), f"{BASE}/profile.php?id=1000123") == "1000123"
 
 
+def test_timeline_page_info():
+    """The timeline's cursor arrives last, as a $defer patch on the connection (as
+    on facebook.com); a story's own comment list has a page_info too, which must
+    not be taken for it."""
+    s = F.story(BASE, "402", "x", TS, comments=[
+        F.comment(BASE, "402", "c1", "hi", F.actor(BASE), TS)])
+    s["comet_sections"]["feedback"]["story"]["comments_connection"] = {
+        "page_info": {"has_next_page": True, "end_cursor": "COMMENTS"}}
+    body = F.timeline_graphql_body([s, F.story(BASE, "403", "y", TS)], end_cursor="TL-2")
+    objs = X.parse_graphql_body(body)
+    assert X.timeline_page_info(objs) == (True, "TL-2")
+    last = X.parse_graphql_body(F.timeline_graphql_body([s], has_next=False, end_cursor="TL-3"))
+    assert X.timeline_page_info(last) == (False, None)
+    assert X.timeline_page_info([{"data": {"node": s}}]) == (False, None)
+
+
 def test_content_hash_ignores_counts_and_cdn_signatures():
     a = X.extract_story(_collect(F.story(BASE, "501", "szöveg", TS, photos=[F.photo(BASE, "1")])),
                         F.story_id("501"))

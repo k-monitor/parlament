@@ -5,7 +5,9 @@ JavaScript with per-session tokens (``fb_dtsg``, ``lsd``, rotating ``doc_id``s);
 replaying those by hand breaks every few weeks, while a browser that simply
 scrolls the page gets the same data the site shows a person. The archiver only
 *listens* to the responses the page makes (``/api/graphql/`` and the HTML
-document) — it does not replay or forge any request.
+document) — it does not replay or forge any request. (The two opt-in shortcuts
+that do send a query of the site's own, from inside the page, are in
+:mod:`fbarchive.relay`.)
 
 The profile directory is persistent: Facebook rotates some session cookies, and
 a browser that keeps them (and its local storage) looks like the same returning

@@ -9,6 +9,9 @@
     # first-time deep crawl of one page, back to the start of the year
     python -m fbarchive run --only https://www.facebook.com/somepage --backfill --since 2026-01-01 --max-posts 2000 --max-scrolls 400
 
+    # continue every page's history from where the archive ends, by query, 300 posts at a time
+    python -m fbarchive run --before auto --since 2026-01-01 --max-posts 300 --max-scrolls 120
+
     # re-open the last two weeks' posts to catch deletions and edits
     python -m fbarchive verify --days 14
 
@@ -69,14 +72,28 @@ def _crawl(p: argparse.ArgumentParser) -> None:
     g.add_argument("--backfill", action="store_true",
                    help="keep scrolling past already-archived posts (deep crawl; combine with "
                         "--since / --max-posts / --max-scrolls)")
+    g.add_argument("--before", metavar="DATE|auto",
+                   help="start the timeline at this date (YYYY-MM-DD) instead of the newest post, "
+                        "paging it with the timeline's own query rather than scrolling; 'auto' = "
+                        "just before the oldest post archived so far, i.e. resume a backfill. "
+                        "Implies --backfill; --max-scrolls counts query pages (3 posts each)")
     g = p.add_argument_group("comments")
-    g.add_argument("--comments", choices=["off", "feed", "permalink"], default="permalink",
+    g.add_argument("--comments", choices=["off", "feed", "permalink", "dialog"],
+                   default="permalink",
                    help="off; feed = only what the timeline shows; permalink (default) = open "
-                        "each new post once, and again a day later, to read its comments")
+                        "each post's page to read its comments, once it is a day old (and early "
+                        "too, unless it has no comments yet or the timeline already showed the "
+                        "page's own); dialog = the same posts, read with the one query the site "
+                        "sends for a post's dialog (~1 s instead of ~20 s per post; a post's page "
+                        "is still opened when the query does not answer)")
+    g.add_argument("--comments-max-age", default="7d",
+                   help="do not read the comments of posts older than this (default 7d; 0 = no "
+                        "limit, e.g. to read a backfill's history)")
     _comment_policy(g)
     g.add_argument("--no-commenter-names", action="store_true",
                    help="do not store names/ids of commenters other than the page itself")
-    g.add_argument("--max-permalinks", type=int, default=25, help="post pages opened per page per run")
+    g.add_argument("--max-permalinks", type=int, default=25,
+                   help="posts whose comments are read, per page per run (default 25)")
     g = p.add_argument_group("media")
     g.add_argument("--media", choices=["off", "images", "all"], default="images",
                    help="images (default): photos, thumbnails, link previews; all: + videos (yt-dlp)")
@@ -84,7 +101,7 @@ def _crawl(p: argparse.ArgumentParser) -> None:
     g.add_argument("--screenshots", action="store_true",
                    help="screenshot each post's page when it is opened")
     g = p.add_argument_group("politeness")
-    g.add_argument("--page-delay", default="20-60", help="pause between pages, seconds (default 20-60)")
+    g.add_argument("--page-delay", default="10-30", help="pause between pages, seconds (default 10-30)")
     g.add_argument("--scroll-delay", default="2.5-5", help="pause between scrolls (default 2.5-5)")
     g.add_argument("--page-timeout", default="30m",
                    help="restart the browser and move on when one page takes longer than this "
@@ -107,8 +124,9 @@ def _crawl_config(a) -> CrawlConfig:
     return CrawlConfig(
         max_posts=a.max_posts, max_scrolls=a.max_scrolls, stop_after_known=a.stop_after_known,
         refresh_window_s=parse_duration(a.refresh_window), since=parse_date(a.since),
-        backfill=a.backfill, comments=a.comments, top_comments=a.top_comments,
-        author_replies=a.author_replies,
+        backfill=a.backfill, before=None if (a.before or "auto") == "auto" else parse_date(a.before),
+        before_auto=a.before == "auto", comments=a.comments, top_comments=a.top_comments,
+        author_replies=a.author_replies, comment_max_age_s=parse_duration(a.comments_max_age),
         commenter_names=not a.no_commenter_names, max_permalinks=a.max_permalinks,
         media=a.media, video_max_mb=a.video_max_mb,
         screenshots=a.screenshots, page_delay=parse_range(a.page_delay),

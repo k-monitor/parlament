@@ -860,6 +860,14 @@ class Store:
 
     # --- runs -----------------------------------------------------------------
 
+    def last_full_run(self) -> sqlite3.Row | None:
+        """The latest crawl that covered every active page and finished ok
+        (pages that failed in it still count: a run is not redone for them)."""
+        return self.db.execute(
+            """SELECT * FROM runs WHERE mode='run' AND status='ok'
+                 AND pages_total >= (SELECT count(*) FROM pages WHERE active=1)
+               ORDER BY id DESC LIMIT 1""").fetchone()
+
     def start_run(self, mode: str, pages_total: int, account_id: str | None) -> int:
         cur = self.db.execute(
             "INSERT INTO runs(started_at, mode, pages_total, account_id, status) VALUES (?,?,?,?,?)",

@@ -9,6 +9,15 @@
 # The page list defaults to the 2026–2030 MP list next to this file; point
 # FBARCHIVE_PAGES_CSV elsewhere to use another one.
 #
+# The archiver updates the data once a day, at FBARCHIVE_AT (default 04:00
+# Europe/Budapest, ± 30 min; a pass over ~170 pages takes about 3 hours). When the
+# container starts and no complete run started in the last 20 h — first start,
+# a reboot over the scheduled time, a run killed halfway — it runs at once.
+# FBARCHIVE_AT= (empty) switches back to a pass every FBARCHIVE_INTERVAL (6h).
+# Comments are read with Facebook's own post-dialog query (FBARCHIVE_COMMENTS=dialog,
+# ~5 s per post instead of ~20 s for opening the post; see README "Faster, opt-in");
+# FBARCHIVE_COMMENTS=permalink only opens post pages.
+#
 # The UI listens on 127.0.0.1:8090 of the host only. Set FBARCHIVE_UI_AUTH=user:password
 # before putting a reverse proxy in front of it: the archive holds personal data.
 #
@@ -18,7 +27,9 @@ services:
     build: .
     restart: unless-stopped
     environment:
+      FBARCHIVE_AT: ${FBARCHIVE_AT-04:00}
       FBARCHIVE_INTERVAL: ${FBARCHIVE_INTERVAL:-6h}
+      FBARCHIVE_COMMENTS: ${FBARCHIVE_COMMENTS:-dialog}
       FBARCHIVE_PROXY: ${FBARCHIVE_PROXY:-}
       TZ: Europe/Budapest
     volumes:

@@ -9,7 +9,9 @@ Environment variables (flags override them):
     FBARCHIVE_PROXY        proxy URL for the browser (http://user:pass@host:port)
     FBARCHIVE_HEADLESS     1 (default) / 0 to watch the browser work
     FBARCHIVE_LOCALE       browser locale                               (hu-HU)
-    FBARCHIVE_TIMEZONE     browser time zone                            (Europe/Budapest)
+    FBARCHIVE_TIMEZONE     browser time zone, also the daemon's clock   (Europe/Budapest)
+    FBARCHIVE_AT           daemon: one run a day at this time (HH:MM)   (unset: every --interval)
+    FBARCHIVE_COMMENTS     how comments are read: off|feed|permalink|dialog  (permalink)
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from datetime import time as dtime
 from pathlib import Path
 
 
@@ -55,6 +58,16 @@ def parse_range(text: str) -> tuple[float, float]:
     lo = parse_duration(parts[0])
     hi = parse_duration(parts[1]) if len(parts) > 1 else lo
     return (min(lo, hi), max(lo, hi))
+
+
+def parse_clock(text: str | None) -> dtime | None:
+    """``"04:00"`` / ``"4"`` / ``"23:30"`` → a time of day (``None`` when empty)."""
+    if not text or not text.strip():
+        return None
+    m = re.match(r"^\s*(\d{1,2})(?::(\d{2}))?\s*$", text)
+    if not m or int(m.group(1)) > 23 or int(m.group(2) or 0) > 59:
+        raise ValueError(f"not a time of day: {text!r} (use HH:MM, e.g. 04:00)")
+    return dtime(int(m.group(1)), int(m.group(2) or 0))
 
 
 def parse_date(text: str | None) -> datetime | None:

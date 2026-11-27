@@ -185,7 +185,11 @@ python -m playwright install --with-deps chromium
 # one pass over every page
 python -m fbarchive run --pages pages.csv --cookies cookies.txt
 
-# the automatic mode: a pass every 6 h (± 30 min), forever
+# the automatic mode: one pass a day at 04:00 Budapest time (± 30 min), forever —
+# what docker-compose.yml runs; a missed or killed day is caught up when it starts
+python -m fbarchive daemon --at 04:00 --comments dialog --pages pages.csv --cookies cookies.txt
+
+# …or a pass every 6 h (± 30 min)
 python -m fbarchive daemon --interval 6h --pages pages.csv --cookies cookies.txt
 
 # first deep crawl (history), page by page, gently
@@ -195,8 +199,8 @@ python -m fbarchive run --only peldakepviselo --backfill --since 2026-01-01 \
 # continue every page's history below the oldest archived post, by query (see below)
 python -m fbarchive run --before auto --since 2026-01-01 --max-posts 300 --max-scrolls 120
 
-# comments with one query per post instead of opening each post's page
-python -m fbarchive daemon --interval 6h --comments dialog
+# one pass now, comments with one query per post instead of opening each post's page
+python -m fbarchive run --comments dialog
 
 # re-open the last two weeks' posts: flags deleted posts, catches late edits
 python -m fbarchive verify --days 14
@@ -213,6 +217,24 @@ Or with Docker: put the cookie export at `./cookies.txt`, then
 `hungarian_mps_2026-2030_facebook.csv` (`FBARCHIVE_PAGES_CSV` points elsewhere) and
 starts the web UI on <http://localhost:8090/>.
 
+The container updates the archive **once a day at 04:00** Budapest time (± 30 min),
+reading comments with `--comments dialog`; both are settings in `.env`
+(`FBARCHIVE_AT`, `FBARCHIVE_COMMENTS`; an empty `FBARCHIVE_AT=` goes back to a pass
+every `FBARCHIVE_INTERVAL`). When it starts and no complete run (every page, finished
+ok) started in the last 20 hours — the first start, a reboot over 04:00, a run killed
+halfway — it runs at once instead of waiting for the next morning. A post's comments
+are read at most twice: by the first run after it appears (skipped while it has no
+comments, or when the timeline already showed the page's own) and by the first run
+once it is a day old; after a week (`--comments-max-age`) it is left alone. A daily
+pass should take about three hours, estimated from the first dialog-mode pass
+(2026-11-27: 4 h 43 min, most of it a backlog of 1,885 posts' comments that earlier
+runs had capped).
+
+Don't run the container and a local venv on the same `fbdata/`: the image installs
+the current Playwright, whose newer Chromium upgrades the browser profile, and the
+older Chromium of a venv may then refuse to open it. The data dir's lock already
+stops two runs from overlapping.
+
 Every flag has a default; the important ones:
 
 | flag | default | |
@@ -223,7 +245,7 @@ Every flag has a default; the important ones:
 | `--since` | – | never go older than this date |
 | `--backfill` | off | ignore "caught up" (history crawl) |
 | `--before` | – | start the timeline at a date (`YYYY-MM-DD`), or `auto`: below the oldest post archived so far; paged by query, implies `--backfill` |
-| `--comments` | permalink | `off` / `feed` (only what the timeline shows) / `permalink` / `dialog` (one query per post) |
+| `--comments` | permalink | [`FBARCHIVE_COMMENTS`] `off` / `feed` (only what the timeline shows) / `permalink` / `dialog` (one query per post) |
 | `--comments-max-age` | 7d | posts older than this get no comment reads (`0`: no limit) |
 | `--top-comments` | 0 | other people's top-level comments kept per post (0: none) |
 | `--author-replies` | off | also keep the page's replies inside comment threads, and the comment each one answers |
@@ -233,10 +255,13 @@ Every flag has a default; the important ones:
 | `--page-delay` / `--scroll-delay` | 10-30 / 2.5-5 s | politeness |
 | `--page-timeout` | 30m | a page still running after this gets its browser killed and restarted; the run goes on with the next page |
 | `--debug` | off | dump every payload + screenshots to `<data>/debug/` |
+| `daemon --at` | – | one run a day at `HH:MM` (± `--jitter`, 30m) instead of every `--interval` (6h); catches up at start when no complete run started in the last 20 h |
 
 Environment: `FBARCHIVE_DATA_DIR`, `FBARCHIVE_PAGES`, `FBARCHIVE_COOKIES`,
-`FBARCHIVE_INTERVAL`, `FBARCHIVE_PROXY`, `FBARCHIVE_CHROMIUM`, `FBARCHIVE_HEADLESS`,
-`FBARCHIVE_LOCALE` (hu-HU), `FBARCHIVE_TIMEZONE` (Europe/Budapest).
+`FBARCHIVE_COMMENTS` (`--comments`), `FBARCHIVE_AT` / `FBARCHIVE_INTERVAL` (the daemon's
+`--at` / `--interval`), `FBARCHIVE_PROXY`, `FBARCHIVE_CHROMIUM`, `FBARCHIVE_HEADLESS`,
+`FBARCHIVE_LOCALE` (hu-HU), `FBARCHIVE_TIMEZONE` (Europe/Budapest; also the clock
+`--at` follows).
 
 ## Web UI
 

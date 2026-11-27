@@ -1,0 +1,11 @@
+# Only requirements.txt and fbarchive/ go into the image. Keep the archive, the
+# browser profile (a live Facebook session) and the cookie exports out of the
+# build context: they are mounted at run time (docker-compose.yml).
+fbdata/
+cookies*
+*.cookies
+.venv/
+.pytest_cache/
+**/__pycache__/
+tests/
+*.csv

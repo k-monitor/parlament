@@ -6,6 +6,9 @@
     # forever: a pass every 6 hours (± 30 min)
     python -m fbarchive daemon --interval 6h --pages pages.csv --cookies cookies.txt
 
+    # forever: one pass a day at 04:00 Budapest time (± 30 min) — what docker-compose.yml runs
+    python -m fbarchive daemon --at 04:00 --comments dialog --pages pages.csv --cookies cookies.txt
+
     # first-time deep crawl of one page, back to the start of the year
     python -m fbarchive run --only https://www.facebook.com/somepage --backfill --since 2026-01-01 --max-posts 2000 --max-scrolls 400
 
@@ -32,11 +35,13 @@ import logging
 import sys
 from pathlib import Path
 
-from .config import (BrowserConfig, CrawlConfig, Paths, env, parse_date, parse_duration,
-                     parse_range)
+from .config import (BrowserConfig, CrawlConfig, Paths, env, parse_clock, parse_date,
+                     parse_duration, parse_range)
 from .cookies import CookieError
 
 logger = logging.getLogger("fbarchive")
+
+COMMENT_MODES = ("off", "feed", "permalink", "dialog")
 
 
 def _common(p: argparse.ArgumentParser) -> None:
@@ -78,9 +83,10 @@ def _crawl(p: argparse.ArgumentParser) -> None:
                         "just before the oldest post archived so far, i.e. resume a backfill. "
                         "Implies --backfill; --max-scrolls counts query pages (3 posts each)")
     g = p.add_argument_group("comments")
-    g.add_argument("--comments", choices=["off", "feed", "permalink", "dialog"],
-                   default="permalink",
-                   help="off; feed = only what the timeline shows; permalink (default) = open "
+    g.add_argument("--comments", choices=COMMENT_MODES,
+                   default=env("FBARCHIVE_COMMENTS", "permalink"),
+                   help="[FBARCHIVE_COMMENTS] off; feed = only what the timeline shows; "
+                        "permalink (default) = open "
                         "each post's page to read its comments, once it is a day old (and early "
                         "too, unless it has no comments yet or the timeline already showed the "
                         "page's own); dialog = the same posts, read with the one query the site "
@@ -121,6 +127,9 @@ def _comment_policy(g) -> None:
 
 
 def _crawl_config(a) -> CrawlConfig:
+    if a.comments not in COMMENT_MODES:         # argparse does not check an env default
+        raise SystemExit(f"--comments / FBARCHIVE_COMMENTS: {a.comments!r} is not one of "
+                         f"{', '.join(COMMENT_MODES)}")
     return CrawlConfig(
         max_posts=a.max_posts, max_scrolls=a.max_scrolls, stop_after_known=a.stop_after_known,
         refresh_window_s=parse_duration(a.refresh_window), since=parse_date(a.since),
@@ -170,9 +179,13 @@ def cmd_verify(a) -> int:
 
 def cmd_daemon(a) -> int:
     from .runner import daemon
+    try:
+        at = parse_clock(a.at)
+    except ValueError as e:
+        raise SystemExit(f"--at / FBARCHIVE_AT: {e}") from None
     daemon(Paths(Path(a.data)), _run_options(a), _browser_config(a), _crawl_config(a),
            interval_s=parse_duration(a.interval), jitter_s=parse_duration(a.jitter),
-           login_backoff_s=parse_duration(a.login_backoff))
+           login_backoff_s=parse_duration(a.login_backoff), at=at)
     return 0
 
 
@@ -297,7 +310,12 @@ def build_parser() -> argparse.ArgumentParser:
     _common(p), _browser(p), _crawl(p)
     p.add_argument("--interval", default=env("FBARCHIVE_INTERVAL", "6h"),
                    help="time between runs (default 6h) [FBARCHIVE_INTERVAL]")
-    p.add_argument("--jitter", default="30m", help="± random spread of the interval (default 30m)")
+    p.add_argument("--at", default=env("FBARCHIVE_AT"), metavar="HH:MM",
+                   help="instead of --interval: one run a day at this time, in FBARCHIVE_TIMEZONE "
+                        "(Europe/Budapest); on start it runs at once if no complete run started in "
+                        "the last 20 h [FBARCHIVE_AT]")
+    p.add_argument("--jitter", default="30m",
+                   help="± random spread of the interval / the daily time (default 30m)")
     p.add_argument("--login-backoff", default="6h",
                    help="wait after Facebook asks for a login/checkpoint (default 6h)")
     p.set_defaults(func=cmd_daemon)

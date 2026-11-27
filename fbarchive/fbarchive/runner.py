@@ -1,7 +1,8 @@
 """A run over every page, and the daemon that repeats it.
 
 The daemon is the "automatic" part: it runs, sleeps ``interval`` (± jitter), and
-runs again. When Facebook asks for a login or a checkpoint it does **not** keep
+runs again — or, with ``at``, runs once a day at that time, catching up at once
+when it starts and no complete run happened in the last 20 hours. When Facebook asks for a login or a checkpoint it does **not** keep
 retrying — that is exactly how an account gets locked — it waits
 ``login_backoff`` and logs, loudly, that the cookies need refreshing. A
 "temporarily blocked" answer doubles the wait, up to a day.
@@ -16,7 +17,10 @@ import random
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime, timedelta
+from datetime import time as dtime
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .browser import (BrowserSession, LoginRequired, TemporarilyBlocked, Watchdog,
                       check_landing, tab)
@@ -196,8 +200,66 @@ def run_once(paths: Paths, opts: RunOptions, bcfg: BrowserConfig, ccfg: CrawlCon
             store.close()
 
 
+def next_daily(now: datetime, at: dtime) -> datetime:
+    """The first ``at`` o'clock strictly after ``now`` (aware; in ``now``'s zone)."""
+    slot = now.replace(hour=at.hour, minute=at.minute, second=0, microsecond=0)
+    if slot <= now:
+        slot = (now + timedelta(days=1)).replace(hour=at.hour, minute=at.minute,
+                                                 second=0, microsecond=0)
+    return slot
+
+
+def _zone(name: str | None):
+    try:
+        return ZoneInfo(name) if name else None
+    except (ZoneInfoNotFoundError, ValueError):
+        logger.warning("unknown time zone %r — the daily run follows the system clock", name)
+        return None
+
+
+def _now(zone) -> datetime:
+    return datetime.now(zone) if zone else datetime.now().astimezone()
+
+
+def _daily_run_due(paths: Paths, within_s: float = 20 * 3600) -> bool:
+    """No pass over every page has finished ok, started in the last ``within_s``:
+    a daemon (re)started after a missed or killed run catches up at once."""
+    if not paths.db.exists():
+        return True
+    store = Store(paths.db)
+    try:
+        last = store.last_full_run()
+    finally:
+        store.close()
+    if last is None:
+        return True
+    started = datetime.fromisoformat(last["started_at"]).timestamp()
+    return time.time() - started > within_s
+
+
 def daemon(paths: Paths, opts: RunOptions, bcfg: BrowserConfig, ccfg: CrawlConfig, *,
-           interval_s: float, jitter_s: float, login_backoff_s: float = 6 * 3600) -> None:
+           interval_s: float, jitter_s: float, login_backoff_s: float = 6 * 3600,
+           at: dtime | None = None) -> None:
+    """Run forever: every ``interval_s``, or — with ``at`` — once a day at that
+    time (in the browser's time zone, ``FBARCHIVE_TIMEZONE``), both ± ``jitter_s``."""
+    zone = _zone(bcfg.timezone) if at is not None else None
+
+    def until_next_slot() -> float:
+        slot = next_daily(_now(zone), at)
+        return slot.timestamp() - time.time()
+
+    def sleep(wait: float) -> None:
+        wait = max(60.0, wait + random.uniform(-jitter_s, jitter_s))
+        when = datetime.fromtimestamp(time.time() + wait, zone)
+        logger.info("next run at %s (in %.0f min)", when.strftime("%Y-%m-%d %H:%M"), wait / 60)
+        time.sleep(wait)
+
+    if at is not None:
+        logger.info("daily run at %s %s", at.strftime("%H:%M"), bcfg.timezone if zone else "local")
+        if _daily_run_due(paths):
+            logger.info("no complete run in the last 20 h — running now")
+        else:
+            sleep(until_next_slot())
     blocked_backoff = interval_s
     while True:
         try:
@@ -219,10 +281,8 @@ def daemon(paths: Paths, opts: RunOptions, bcfg: BrowserConfig, ccfg: CrawlConfi
             wait = blocked_backoff
         else:
             blocked_backoff = interval_s
-            wait = interval_s
-        wait = max(60.0, wait + random.uniform(-jitter_s, jitter_s))
-        logger.info("next run in %.0f min", wait / 60)
-        time.sleep(wait)
+            wait = interval_s if at is None else until_next_slot()
+        sleep(wait)
 
 
 def check_login(paths: Paths, cookies_path: Path | None, bcfg: BrowserConfig) -> dict:

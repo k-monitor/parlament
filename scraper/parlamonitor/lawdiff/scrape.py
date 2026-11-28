@@ -11,8 +11,11 @@ to ``processed/law-changes-<cycle>.json``:
   Parliament there is no such state yet, so the bill's amending instructions
   are applied to njt's newest state (``method: computed``), from the egységes
   javaslat once there is one and from the bill as submitted before that.
-  Whatever could not be applied is listed in the bill's own words
-  (``unresolved``) rather than dropped.
+  A bill is drafted against the law as it will stand, so the bills Parliament
+  has already passed but njt does not carry yet are applied first
+  (:class:`PassedBills`, the law's ``includes``). Whatever could not be
+  applied is listed in the bill's own words (``unresolved``) rather than
+  dropped.
 * **The bill's evolution** (BILL-15) — the bill as submitted against the
   egységes javaslat, which is Parliament's own consolidation of the bill with
   the adopted összegző módosító javaslat, provision by provision.
@@ -42,7 +45,8 @@ import json
 import logging
 import lzma
 import re
-from datetime import datetime, timezone
+from collections import Counter
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from ..config import Paths
@@ -59,9 +63,9 @@ _REFERER = {"Referer": "https://www.parlament.hu/"}
 # Amending instructions whose law could not be identified are only shown when
 # they plainly name another kind of act; the rest are not amendments of a law
 # (a bill's references to its own provisions, a treaty's text).
-_SHOWN_UNPARSED = {"rendelet", "melléklet", "hatályon kívül helyezés",
+_SHOWN_UNPARSED = {"rendelet", "melléklet", "melléklet (táblázat)", "táblázat", "hatályon kívül helyezés",
                    "módosított szöveggel hatályba lépés", "hatálybalépés elmarad",
-                   "ismeretlen szerkezet"}
+                   "ismeretlen szerkezet", "az új szöveg nincs idézőjelek között"}
 # How much of the bill's own wording an unresolved instruction quotes: each
 # quote, and the whole entry.
 _QUOTE_LIMIT = 600
@@ -72,7 +76,13 @@ _TEXT_LIMIT = 900
 #    new to the law, the unit of the current text it follows (`anchor`).
 # 3: no `afterUnits` for a unit rebuilt from the bill's wording (it is flat).
 # 4: the evolution pairs sections by content; a renumbered one says `from`.
-RECORD_VERSION = 4
+# 5: a computed law says which passed bills its base already has (`includes`),
+#    and a change of a unit one of them rewrote carries it (`beforeUnits`).
+RECORD_VERSION = 5
+# How long after promulgation an act njt does not cite yet is taken to be on
+# its way there (njt has three working days): past that, an act it still does
+# not cite is one it did not carry out, not one it has yet to.
+_PROMULGATED_GRACE_DAYS = 14
 
 
 def _now_iso() -> str:
@@ -170,6 +180,117 @@ def _act(rec: dict) -> dict | None:
             "docId": doc, "url": njt.law_url(doc), "date": str(date)[:10]}
 
 
+def _passed(rec: dict) -> bool:
+    """Parliament has adopted it: its final vote is behind it."""
+    return any(s.get("key") == "ZAROSZAVAZAS" and s.get("done") for s in rec.get("stages") or [])
+
+
+def _passed_at(rec: dict) -> str:
+    """When: its last vote (the final one, or the last of its parts)."""
+    votes = (rec.get("detail") or {}).get("votes") or []
+    return max((v.get("date") or "" for v in votes), default="")
+
+
+def _source(rec: dict, docs: DocCache) -> tuple[dict | None, dict | None, dict | None, dict | None]:
+    """The text a bill's instructions are read from — its egységes javaslat
+    when that is readable, else the bill as submitted — with what it is, and
+    both documents: ``(doc, meta, main, egys)``."""
+    egys_m = _consolidated(rec)
+    main = docs.get(rec["textUrl"], "lines") if rec.get("textUrl") else None
+    egys = docs.get(egys_m["textUrl"], "lines") if egys_m else None
+    for d, meta in ((egys, egys_m and {"number": egys_m.get("billNumber"),
+                                        "url": egys_m.get("textUrl"), "kind": "consolidated"}),
+                    (main, {"number": rec.get("billNumber"), "url": rec.get("textUrl"),
+                            "kind": "bill"})):
+        if d and not d.get("error") and not d.get("scan") and novella.body(d["lines"]):
+            return d, meta, main, egys
+    return None, None, main, egys
+
+
+def _cites(units: list[dict], act_doc: str) -> bool:
+    """Whether a state carries anything of the act: a footnote names it."""
+    return any(link.get("doc") == act_doc for u in units for fn in u.get("fn") or []
+               for link in fn.get("links") or [])
+
+
+def _inserted_again(base: list[dict], start: list[dict], pred: list[dict]) -> set[str]:
+    """Units new to njt's text (``base``) in ``start`` that applying a bill to
+    it inserted once more: ``pred`` has more units under the id than ``start``."""
+    njt_ids = {u["jh"] for u in base if u["jh"]}
+    had = Counter(u["jh"] for u in start if u["jh"] and u["jh"] not in njt_ids)
+    now = Counter(u["jh"] for u in pred if u["jh"] in had)
+    again = {jh for jh in had if now[jh] > had[jh]}
+    # the outermost ones: a unit's subtree goes with it
+    return {jh for jh in again if not any(jh.startswith(o + "@") for o in again)}
+
+
+def _within(jh: str | None, roots: set[str]) -> bool:
+    return bool(jh) and any(jh == r or jh.startswith(r + "@") for r in roots)
+
+
+class PassedBills:
+    """The cycle's bills Parliament has adopted, for what they will have done
+    to a law by the time a later bill amends it.
+
+    A bill is drafted against the law as it will stand, and that includes the
+    bills passed before it that njt does not carry yet: one awaiting the
+    President's signature (njt carries promulgated acts only) or promulgated in
+    the last few days (njt takes a few working days). Read against njt alone,
+    an instruction rewriting what such a bill put in finds nothing — T/1127
+    rewrites the Ogytv. 146. § (2) as T/914 left it, with a 145/L. § njt does
+    not have yet. So a computed law is the bill applied to njt's state with
+    these bills applied first, in the order Parliament passed them."""
+
+    def __init__(self, registry: dict, docs: DocCache, *, today: str | None = None):
+        today = today or _now_iso()[:10]
+        grace = (datetime.fromisoformat(today) - timedelta(days=_PROMULGATED_GRACE_DAYS)) \
+            .date().isoformat()
+        bills = [r for r in candidates(registry) if _passed(r) and not self._settled(r, grace)]
+        self.bills = sorted(bills, key=lambda r: (_passed_at(r), r.get("billNumberSort") or 0))
+        self.docs = docs
+        self._read: dict[str, tuple[dict | None, dict | None]] = {}
+
+    def _get(self, rec: dict) -> tuple[dict | None, dict | None]:
+        bid = rec["billId"]
+        if bid not in self._read:
+            src, meta = _source(rec, self.docs)[:2]
+            self._read[bid] = (novella.parse_bill(src["lines"]) if src else None, meta)
+        return self._read[bid]
+
+    @staticmethod
+    def _settled(rec: dict, grace: str) -> bool:
+        """Promulgated before ``grace``: njt carries it or never will. Without
+        the act's own date (a header that lacks it), the final vote's stands
+        in — it can only be earlier."""
+        if rec.get("status") != "kihirdetve":
+            return False
+        when = (_act(rec) or {}).get("date") or _passed_at(rec)[:10]
+        return not when or when < grace
+
+    def parsed(self, rec: dict) -> dict | None:
+        """The bill's instructions, read once per pass."""
+        return self._get(rec)[0]
+
+    def key(self, rec: dict) -> list:
+        """What applying it depends on, for a later bill's fingerprint: the
+        document it was read from, and whether it is an act yet (once it is,
+        njt's state may carry it)."""
+        return [rec["billId"], self._get(rec)[1], _act(rec)]
+
+    def before(self, rec: dict, doc: str) -> list[tuple[dict, dict]]:
+        """``(bill, parsed)`` of each bill passed before ``rec`` (every passed
+        one, for a bill still in Parliament) that amends ``doc``."""
+        out = []
+        for r in self.bills:
+            if r["billId"] == rec["billId"]:
+                break
+            p = self.parsed(r)
+            if p and any(ins.get("doc") == doc and ins["op"] not in ("none", "unparsed")
+                         for ins in p["instructions"]):
+                out.append((r, p))
+        return out
+
+
 # --- one bill -------------------------------------------------------------------
 
 def _fingerprint(*parts) -> str:
@@ -195,7 +316,8 @@ def _unit_row(u: dict) -> list:
     return [u["jh"], u["cls"], u["label"], u["text"]]
 
 
-def _placed(c: dict, base_jhs: set[str], after: list[dict], pos: dict[str, int]) -> dict:
+def _placed(c: dict, base_units: list[dict], base_jhs: set[str], after: list[dict],
+            pos: dict[str, int], start: list[dict] | None = None) -> dict:
     """What the full-law view needs of a change besides its flattened text: its
     units as they would read (structured, so a replaced § still shows its
     paragraphs and points apart), and for a unit new to the law the unit of the
@@ -203,12 +325,22 @@ def _placed(c: dict, base_jhs: set[str], after: list[dict], pos: dict[str, int])
 
     A unit the applier rebuilt from the bill's own wording is one run of text
     with its labels inline (the PDF's layout is not kept), so there is no
-    structure to show: no ``afterUnits``, and the view shows the flattened diff."""
+    structure to show: no ``afterUnits``, and the view shows the flattened diff.
+
+    When the change was applied to more than the njt state (``start``: the state
+    with the passed bills of :class:`PassedBills` applied) and one of them
+    rewrote this unit, the view's text — njt's — is not what the change
+    changed: ``beforeUnits`` is (and ``anchor`` is still a unit of njt's text,
+    the one the view has)."""
     jh = c["jh"]
     sub = njt.subtree(after, jh) if jh else []
     out = dict(c)
     if not any(u["cls"] == "new" for u in sub):
         out["afterUnits"] = [_unit_row(u) for u in sub]
+    if start is not None and jh:
+        was = [_unit_row(u) for u in njt.subtree(start, jh)]
+        if was != [_unit_row(u) for u in njt.subtree(base_units, jh)]:
+            out["beforeUnits"] = was
     if jh and jh not in base_jhs:
         anchor = ""
         for u in reversed(after[:pos.get(jh, 0)]):
@@ -221,18 +353,26 @@ def _placed(c: dict, base_jhs: set[str], after: list[dict], pos: dict[str, int])
 
 def _law_entry(doc: str, title: str | None, abbr: str | None, method: str,
                base: dict | None, target: dict | None, changes: list[dict],
-               base_units: list[dict], after_units: list[dict]) -> dict:
+               base_units: list[dict], after_units: list[dict], *,
+               start_units: list[dict] | None = None,
+               includes: list[dict] | None = None) -> dict:
+    """``start_units``: what the changes were applied to, when that is more
+    than ``base_units`` (the njt state) — the passed bills in ``includes``
+    applied first."""
     ver = (target or base or {}).get("version")
     base_jhs = {u["jh"] for u in base_units if u["jh"]}
     pos = {u["jh"]: i for i, u in enumerate(after_units) if u["jh"]}
     # the page's own id of a unit whose id was made canonical (njt.canonical)
     anchors = {u["jh"]: u["anchor"] for u in (*base_units, *after_units)
                if u.get("anchor") and u["jh"]}
-    return {"docId": doc, "title": title, "abbr": abbr, "url": njt.law_url(doc),
-            "method": method, "base": base, "target": target,
-            "changes": [{**_placed(c, base_jhs, after_units, pos),
-                         "url": njt.law_url(doc, ver, anchors.get(c["jh"], c["jh"]))}
-                        for c in changes]}
+    out = {"docId": doc, "title": title, "abbr": abbr, "url": njt.law_url(doc),
+           "method": method, "base": base, "target": target,
+           "changes": [{**_placed(c, base_units, base_jhs, after_units, pos, start_units),
+                        "url": njt.law_url(doc, ver, anchors.get(c["jh"], c["jh"]))}
+                       for c in changes]}
+    if includes:
+        out["includes"] = includes
+    return out
 
 
 def _plan(store: njt.NjtStore, parsed: dict, act: dict | None) -> list[dict]:
@@ -240,7 +380,10 @@ def _plan(store: njt.NjtStore, parsed: dict, act: dict | None) -> list[dict]:
     only), so a bill's fingerprint is known before anything heavy is loaded.
 
     An adopted bill compares the state in force on its promulgation day with
-    the newest one; a pending bill is applied to the newest one."""
+    the newest one (where njt attributes its changes — which may be its
+    ``3000-01-01`` state, if the act's own start is not set); a pending bill
+    is applied to the newest state with a real start date
+    (:func:`.njt.newest_scheduled`)."""
     docs: list[str] = []
     for ins in parsed["instructions"]:
         if ins.get("doc") and ins["doc"] not in docs and ins["op"] != "none":
@@ -248,7 +391,7 @@ def _plan(store: njt.NjtStore, parsed: dict, act: dict | None) -> list[dict]:
     plan = []
     for doc in docs:
         versions = store.versions(doc)
-        latest = njt.latest_version(versions)
+        latest = njt.latest_version(versions) if act else njt.newest_scheduled(versions)
         if not latest:
             plan.append({"doc": doc, "missing": True})
             continue
@@ -261,9 +404,13 @@ def _plan(store: njt.NjtStore, parsed: dict, act: dict | None) -> list[dict]:
 
 
 def _law_changes(store: njt.NjtStore, parsed: dict, act: dict | None,
-                 plan: list[dict]) -> tuple[list, list]:
+                 plan: list[dict], prior: dict | None = None) -> tuple[list, list]:
     """The law half of a bill record: per-law changes and the instructions that
-    could not be applied (in the bill's own words)."""
+    could not be applied (in the bill's own words).
+
+    ``prior``: per law, the passed bills to apply before a pending bill
+    (``[(bill, parsed)]``, :meth:`PassedBills.before`); one whose act the njt
+    state already cites is in it and is skipped."""
     instrs = parsed["instructions"]
     quotes = parsed["quotes"]
     doc_abbr = {doc: ab for ab, doc in parsed["abbr"].items()}
@@ -305,15 +452,37 @@ def _law_changes(store: njt.NjtStore, parsed: dict, act: dict | None,
             base_v, base = p["before"], before
         else:
             base_v, base = latest, store.law(doc, latest["version"])
-        pred, log = novella.apply(base["units"], instrs, doc)
-        changes = novella.changes(base["units"], pred, log)
+        start, applied = base["units"], []
+        for bill, bill_parsed in (prior or {}).get(doc, []):
+            bill_act = _act(bill)
+            if bill_act and _cites(base["units"], bill_act["docId"]):
+                continue
+            start, blog = novella.apply(start, bill_parsed["instructions"], doc)
+            touched = {jh for res in blog if res["ok"] for jh in res["touched"] if jh}
+            if touched:
+                applied.append(({"billId": bill["billId"], "number": bill.get("billNumber"),
+                                 "act": (bill_act or {}).get("label")}, touched))
+        pred, log = novella.apply(start, instrs, doc)
+        again = _inserted_again(base["units"], start, pred) if applied else set()
+        if again:
+            # A number a passed bill has taken and this one inserts as well
+            # (drafted before it; the House renumbers one of the two): this
+            # bill's own provision, as new to njt's text — not both run
+            # together under the one number.
+            start = [u for u in start if not _within(u["jh"], again)]
+            pred, log = novella.apply(start, instrs, doc)
+        includes = [entry for entry, touched in applied
+                    if any(not _within(jh, again) for jh in touched)]
+        changes = novella.changes(start, pred, log)
         unresolved += [_unresolved_entry(res["ins"], quotes, res["why"] or "nem alkalmazható")
                        for res in log
                        if not res["ok"] and res["ins"]["op"] not in ("none", "unparsed")]
         if changes:
             laws.append(_law_entry(doc, base["title"], doc_abbr.get(doc), "computed",
                                    _version_info(base_v), None, changes,
-                                   base["units"], pred))
+                                   base["units"], pred,
+                                   start_units=start if includes else None,
+                                   includes=includes))
     # Where njt itself shows what the act changed in a law, what our parser
     # could not read of the same law is beside the point.
     official = {law["docId"] for law in laws if law["method"] == "njt"}
@@ -412,9 +581,12 @@ def _evolution(main: dict, egys: dict, rec: dict, egys_motion: dict) -> dict | N
 
 
 def build_record(rec: dict, docs: DocCache, store: njt.NjtStore, previous: dict | None,
-                 *, force: bool = False) -> dict:
+                 *, force: bool = False, passed: PassedBills | None = None) -> dict:
     """Everything this stage says about one bill. Raises :class:`njt.BudgetExhausted`
-    when the pass runs out of requests before the record is complete."""
+    when the pass runs out of requests before the record is complete.
+
+    ``passed``: the cycle's passed bills, applied before a bill that is not an
+    act yet (none: the bill alone)."""
     act = _act(rec)
     egys_m = _consolidated(rec)
     amends = _amendments(rec)
@@ -427,29 +599,23 @@ def build_record(rec: dict, docs: DocCache, store: njt.NjtStore, previous: dict 
             and previous.get("docKey") == _fingerprint(doc_key, versions):
         return previous
 
-    main = docs.get(rec["textUrl"], "lines") if rec.get("textUrl") else None
-    egys = docs.get(egys_m["textUrl"], "lines") if egys_m else None
-
-    src_doc, src_meta = None, None
-    for d, meta in ((egys, egys_m and {"number": egys_m.get("billNumber"),
-                                        "url": egys_m.get("textUrl"), "kind": "consolidated"}),
-                    (main, {"number": rec.get("billNumber"), "url": rec.get("textUrl"),
-                            "kind": "bill"})):
-        if d and not d.get("error") and not d.get("scan") and novella.body(d["lines"]):
-            src_doc, src_meta = d, meta
-            break
+    src_doc, src_meta, main, egys = _source(rec, docs)
     # "No diff because the text is a scan" — not "some document was a scan":
     # a scanned original with a born-digital egységes javaslat still has one.
     scan = src_doc is None and any(d and d.get("scan") for d in (main, egys))
 
     parsed = novella.parse_bill(src_doc["lines"]) if src_doc else None
     plan = _plan(store, parsed, act) if parsed else []
+    prior = {p["doc"]: passed.before(rec, p["doc"]) for p in plan
+             if not act and passed and not p.get("missing")}
     used = [[p["doc"], p.get("before") and p["before"]["version"],
-             p.get("latest") and p["latest"]["version"], p.get("ids")] for p in plan]
+             p.get("latest") and p["latest"]["version"], p.get("ids"),
+             [passed.key(b) for b, _ in prior.get(p["doc"], [])]]
+            for p in plan]
     fingerprint = _fingerprint(doc_key, versions, used)
     if not force and previous and previous.get("fingerprint") == fingerprint:
         return previous
-    laws, unresolved = _law_changes(store, parsed, act, plan) if parsed else ([], [])
+    laws, unresolved = _law_changes(store, parsed, act, plan, prior) if parsed else ([], [])
 
     evolution = None
     if main and egys and not main.get("scan") and not egys.get("scan") \
@@ -522,6 +688,7 @@ def fetch_law_changes(http: HttpClient, paths: Paths, cycle: int, registry: dict
     budget = njt.Budget(limit)
     docs = DocCache(http, paths.lawdiff_docs_dir(cycle), budget, force=force)
     store = njt.NjtStore(http, paths.njt_dir(), budget=budget)
+    passed = PassedBills(registry, docs)
     records: dict[str, dict] = {}
     computed = reused = errors = pending = 0
     for rec in candidates(registry):
@@ -536,7 +703,7 @@ def fetch_law_changes(http: HttpClient, paths: Paths, cycle: int, registry: dict
             pending += 1
             continue
         try:
-            out = build_record(rec, docs, store, prev, force=force)
+            out = build_record(rec, docs, store, prev, force=force, passed=passed)
         except (njt.BudgetExhausted, njt.Unavailable) as e:
             if isinstance(e, njt.Unavailable):
                 logger.warning("Law changes for %s postponed: %s", rec.get("billNumber"), e)

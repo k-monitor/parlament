@@ -19,6 +19,7 @@ import { api } from '../../api.js'
 import DiffText from '../../components/DiffText.vue'
 import StateBlock from '../../components/StateBlock.vue'
 import { byLine, stateLine } from './lawChangeText.js'
+import LawIncludes from './LawIncludes.vue'
 
 const props = defineProps({
   billId: { type: String, required: true },
@@ -205,6 +206,7 @@ onBeforeUnmount(() => {
               <span v-if="lawInfo.method === 'computed'" class="mbadge"
                     :title="$t('lawChanges.computedBadgeTitle')">{{ $t('lawChanges.computedBadge') }}</span>
               {{ stateLine(t, lawInfo) }}
+              <LawIncludes :includes="lawInfo.includes" />
               <a :href="lawInfo.url" target="_blank" rel="noopener" class="nowrap">↗ {{ $t('lawChanges.openNjt') }}</a>
             </p>
           </div>
@@ -355,7 +357,12 @@ onBeforeUnmount(() => {
 .u-konyvcim, .u-reszcim, .u-fejezetCim, .u-focimCim { margin-top: 0; }
 .u-alcim, .u-tagoloCim, .u-tagolo { text-align: center; font-style: italic; font-weight: 600; margin-top: 1rem; }
 .u-szakasz { text-align: center; margin-top: 1rem; }
-.u-preambulum { font-style: italic; }
+.u-preambulum, .u-preambulumbekezdes { font-style: italic; }
+/* An annex: its label set right and in italics as njt sets it, its title and
+   parts centred, its lettered points indented under the numbered ones. */
+.u-mellekletCimke { text-align: right; font-style: italic; margin-top: 1.6rem; }
+.u-mellekletTitle, .u-mellekletTagolo { text-align: center; font-weight: 700; margin-top: .6rem; }
+.u-mellekletBetusPont { padding-left: 1.6rem; }
 .u-betusPontNyito, .u-szamosPontNyito, .u-pontZaro { padding-left: 1.6rem; }
 .u-ketbetusAlPont, .u-betusAlPont { padding-left: 3.2rem; }
 

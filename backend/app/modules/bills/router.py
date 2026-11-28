@@ -1597,6 +1597,10 @@ def _law_rows(db: sqlite3.Connection, bill_id: str, law: Optional[str]) -> list[
                      "to": r["base_to"]} if r["base_version"] is not None else None,
             "target": {"version": r["target_version"], "from": r["target_from"],
                        "to": r["target_to"]} if r["target_version"] is not None else None,
+            # computed: the bills Parliament passed that njt does not carry yet,
+            # applied to `base` before this one (a DB loaded before: none)
+            "includes": json.loads(r["includes_json"])
+            if "includes_json" in r.keys() and r["includes_json"] else [],
         })
     return laws
 
@@ -1739,7 +1743,9 @@ def bill_law_full(bill_id: str,
     `change`-th change of this law (as `changes` lists them, each as in
     `/changes`), its units each `eq` / `mod` / `ins` / `del` with its text as
     diff segments. The text is the njt state the changes were read against
-    (`law.base`); `available: false` when the site does not hold it."""
+    (`law.base`); `available: false` when the site does not hold it. A unit a
+    bill of `law.includes` rewrote shows the change from its text as that bill
+    left it; that bill's other changes are not in the text."""
     b = db.execute("SELECT id, period_number FROM bill WHERE id = ?", (bill_id,)).fetchone()
     if not b or not period_in_scope(b["period_number"]):
         raise HTTPException(404, "Bill not found")
@@ -1756,6 +1762,8 @@ def bill_law_full(bill_id: str,
         return {"available": False, "law": item}
     changes = [{"jh": r["jh"], "before_text": r["before_text"], "after_text": r["after_text"],
                 "after_units": json.loads(r["after_units"]) if r["after_units"] else None,
+                "before_units": json.loads(r["before_units"])
+                if "before_units" in r.keys() and r["before_units"] else None,
                 "anchor": r["anchor"]} for r in rows]
     blocks = lawtext.merge(json.loads(zlib.decompress(text["units"])), changes)
     return {"available": True, "law": item,

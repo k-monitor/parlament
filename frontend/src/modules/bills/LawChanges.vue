@@ -15,6 +15,7 @@ import { useI18n } from 'vue-i18n'
 import { api } from '../../api.js'
 import DiffText from '../../components/DiffText.vue'
 import { byLine, stateLine } from './lawChangeText.js'
+import LawIncludes from './LawIncludes.vue'
 
 const LawFullDialog = defineAsyncComponent(() => import('./LawFullDialog.vue'))
 
@@ -112,6 +113,7 @@ const sourceLabel = computed(() => {
         <div v-if="isOpen(law)" class="lawbody">
           <p class="muted small statebar">
             {{ stateLine(t, law) }}
+            <LawIncludes :includes="law.includes" />
             <a :href="law.url" target="_blank" rel="noopener">↗ {{ $t('lawChanges.openNjt') }}</a>
             <button v-if="law.full_text" type="button" class="linkish"
                     @click="openFull(law)">⤢ {{ $t('lawFull.open') }}</button>

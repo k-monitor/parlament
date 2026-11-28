@@ -555,11 +555,11 @@ def test_a_new_subtitle_is_read_as_the_sections_it_brings():
     assert ref["TA~27A"] == "„Átmeneti szabályok” alcím"
 
 
-def test_an_annex_target_is_reported_as_an_annex():
+def test_a_missing_annex_point_is_named():
     ins = {"at": "1. §", "op": "replace_text", "doc": "D", "refs": ["MEL3@PO25"],
            "part": None, "old": "x", "new": "y", "src": ""}
     _, log = novella.apply(njt.parse(PAGE)["units"], [ins], "D")
-    assert log[0]["why"] == "melléklet"
+    assert log[0]["why"] == "nem található: 3. melléklet 25. pont"
 
 
 def test_an_enumerated_item_quotes_only_itself():
@@ -643,16 +643,16 @@ def test_the_bills_own_annex_is_not_part_of_its_last_section():
     ins = novella.parse_bill(ANNEXED)["instructions"]
     assert [(i["at"], i["op"], i.get("why"), i["doc"]) for i in ins] == [
         ("1. §", "unparsed", "hatálybalépés elmarad", "2025-111-00-00"),
-        ("1. melléklet 1. pont", "unparsed", "melléklet", "2012-190-00-00"),
-        ("1. melléklet 2. pont", "unparsed", "melléklet", "2007-127-00-00")]
+        ("1. melléklet 1. pont", "unparsed", "melléklet (táblázat)", "2012-190-00-00"),
+        ("1. melléklet 2. pont", "unparsed", "melléklet (táblázat)", "2007-127-00-00")]
     assert "melléklet" not in ins[0]["src"]
 
     units = njt.parse(PAGE)["units"]
     docs = _Docs({"https://x/00438.pdf": {"scan": False, "lines": ANNEXED}})
     rec = stage.build_record(_registry_record(), docs, _Store(units, units), None)
     assert [(u["provision"], u["reason"]) for u in rec["unresolved"]] == [
-        ("1. §", "hatálybalépés elmarad"), ("1. melléklet 1. pont", "melléklet"),
-        ("1. melléklet 2. pont", "melléklet")]
+        ("1. §", "hatálybalépés elmarad"), ("1. melléklet 1. pont", "melléklet (táblázat)"),
+        ("1. melléklet 2. pont", "melléklet (táblázat)")]
 
 
 # --- found by checking the applier against njt's own states (2026-10-15) --------------
@@ -702,7 +702,8 @@ def test_more_reference_shapes():
     # nor the law's own chapter or preamble
     assert novella.parse_refs("33. § (2) bekezdés 61. pontja, és b) melléklete XXII. "
                               "fejezet 1. pontjának a) alpontja") == [
-        ("SZ33@BE2@PO61", None), ("MEL@PO1@APA", None)]
+        ("SZ33@BE2@PO61", None), ("MEL@FEXXII@PO1@APA", None)]
+    assert novella.annex_id("MEL@FEXXII@PO1@APA") == "ME@REXXII@MP1@MPA"
     assert novella.parse_refs("3. melléklet I. Fejezet 4. pontjában") == [("MEL3@FEI@PO4", None)]
     assert novella.parse_refs("2. melléklet és 5. §-a") == [("MEL2", None), ("SZ5", None)]
     # words that name something else cut a list: no point of the wrong provision
@@ -1148,3 +1149,325 @@ def test_a_bills_fingerprint_moves_when_an_amended_law_gains_a_state(tmp_path):
                                    {"version": 34, "comingIntoForce": "2027-01-01"}])
     (p,) = stage._plan(store, parsed, None)
     assert p["ids"] == [33, 34]
+
+
+# --- bill typos, annexes, inline sub-points (the 2026-11-27 review) --------------------
+
+def _u(jh, cls, label, text):
+    return {"jh": jh, "cls": cls, "label": label, "text": text, "fn": []}
+
+
+def test_bill_typos_do_not_stop_an_instruction():
+    """T/1162: "helyében" for "helyébe", a § without its sign ("27/C. (2)
+    bekezdés"), the plural "Hatályukat vesztik" with the law named per item
+    and "§(1b)" without a space."""
+    ab = {"Cstv.": "D"}
+    (rep,) = novella.parse_instruction(
+        "A Cstv. 27/D. § (1) bekezdése helyében a következő rendelkezés lép: ⟦0⟧", ["(1) Új."], ab, "6. §")
+    assert (rep["op"], rep["refs"]) == ("replace", ["SZ27D@BE1"])
+    (txt,) = novella.parse_instruction(
+        "A Cstv. f) 27/C. (2) bekezdés b) pontjában az ⟦0⟧ szövegrészek helyébe az ⟦1⟧ szöveg,",
+        ["a Hatóság elnökének", "a miniszter"], ab, "17. §")
+    assert txt["refs"] == ["SZ27C@BE2@POB"]
+    a, b = novella.parse_instruction(
+        "Hatályukat vesztik a) a Cstv. 27/A. § (5a) bekezdésében a ⟦0⟧ szövegrészek, "
+        "b) a Cstv. 27/D. §(1b) bekezdésében az ⟦1⟧ szövegrészek.", ["vagy x", "elnöke"], ab, "18. § (2)")
+    assert [(i["op"], i["refs"], i["old"], i["at"]) for i in (a, b)] == [
+        ("delete_text", ["SZ27A@BE5A"], "vagy x", "18. § (2) a)"),
+        ("delete_text", ["SZ27D@BE1B"], "elnöke", "18. § (2) b)")]
+
+
+def test_insert_then_replace_in_one_sentence():
+    """T/1162 4. § (3): "… a következő (8a) bekezdéssel egészül ki, és a §
+    (9)–(10) bekezdése helyébe a következő rendelkezések lépnek"."""
+    ins, rep = novella.parse_instruction(
+        "A Cstv. 27/B. §-a a következő (8a) bekezdéssel egészül ki, és a § (9)-(10) bekezdése "
+        "helyébe a következő rendelkezések lépnek: ⟦0⟧", ["(8a) Új.\n(9) Kilenc.\n(10) Tíz."],
+        {"Cstv.": "D"}, "4. § (3)")
+    assert (ins["op"], ins["parent"], ins["newrefs"], ins["new"]) == ("insert", "SZ27B", ["BE8A"], "(8a) Új.\n")
+    assert (rep["op"], rep["refs"], rep["ranges"]) == ("replace", ["SZ27B@BE9", "SZ27B@BE10"], [[0, 1]])
+    units = _sec("27/B", "a", "b", "c", "d", "e", "f", "g", "h", "régi kilenc", "régi tíz")
+    after, log = novella.apply(units, [ins, rep], "D")
+    assert all(r["ok"] for r in log)
+    assert [njt.flatten(after, j) for j in ("SZ27B@BE8A", "SZ27B@BE9", "SZ27B@BE10")] == [
+        "(8a) Új.", "(9) Kilenc.", "(10) Tíz."]
+
+
+def test_numbered_sub_points_and_points_under_numbered_ones():
+    assert novella.parse_ref("5.7. és 5.8 alponttal")[0] == ["AP5.7", "AP5.8"]
+    (ins,) = novella.parse_instruction("Az MNBtv. 140. § (4) bekezdés 5. pontja a következő 5.7. és 5.8 "
+                                       "alponttal egészül ki: ⟦0⟧", ["5.7. hét,\n5.8. nyolc."],
+                                       {"MNBtv.": "D"}, "113. § (3)")
+    assert (ins["parent"], ins["newrefs"]) == ("SZ140@BE4@PO5", ["AP5.7", "AP5.8"])
+    assert novella.parse_refs("3. § (1) bekezdés 19. pont a) pont ah) alpontja")[0][0] == \
+        "SZ3@BE1@PO19@APA@APAH"
+    assert novella.parse_refs("9. melléklet 2.2 pontja")[0][0] == "MEL9@PO2.2"
+    assert novella.parse_refs("253/ZA. § (1) bekezdésében")[0][0] == "SZ253ZA@BE1"
+    assert novella.ref_label("SZ140@BE4@PO5@AP5.8") == "5.8."
+    assert njt.unit_label("SZ140@BE4@PO5@AP5.8") == "140. § (4) bekezdés 5. pont 5.8. alpont"
+
+
+def test_fragments_are_dash_blind_and_take_the_laws_dash():
+    """T/1161: the bill types „(1)-(1a)” for njt's "(1)–(1a)"."""
+    units = [_u("SZ19@POC", "betusPontNyito", "c)", "17. § (1)–(1a) bekezdése és a 76/A–78. §")]
+    found = novella._edit_texts(units, [0], [{"old": "(1)-(1a)", "new": "(1)-(1b)"},
+                                             {"old": "76/A– 78.", "new": "76/E-78."}])
+    assert found == [True, True]
+    assert units[0]["text"] == "17. § (1)–(1b) bekezdése és a 76/E–78. §"
+    # a hyphen inside a word is not a range
+    assert novella._like_found("HUN-REN", "(1)-(1a)", "(1)–(1a)") == "HUN-REN"
+
+
+def test_a_sub_point_set_inside_its_parents_text():
+    """T/1161 18. § a): "19. pont a) pont ah) alpontja" — njt keeps aa)–ai)
+    inside the text of a)."""
+    text = ("az állam vagyona tekintetében: aa) költségvetési szerv, ab) önkormányzat, "
+            "ac) az ab) alpontban felsoroltak intézménye, ah) vasúti társaság, ai) egyetem.")
+    units = _sec("3", "x") + [_u("SZ3@BE1@PO19", "szamosPontNyito", "19.", "vagyonkezelő:"),
+                              _u("SZ3@BE1@PO19@APA", "betusAlPont", "a)", text)]
+    rep = {"at": "18. §", "op": "repeal", "doc": "D", "refs": ["SZ3@BE1@PO19@APA@APAH"], "part": None}
+    edit = {"at": "17. §", "op": "replace_text", "doc": "D", "refs": ["SZ3@BE1@PO19@APA@APAC"],
+            "part": None, "old": "intézménye", "new": "intézményei", "src": ""}
+    after, log = novella.apply(units, [edit, rep], "D")
+    assert [r["ok"] for r in log] == [True, True]
+    assert after[-1]["text"] == ("az állam vagyona tekintetében: aa) költségvetési szerv, ab) önkormányzat, "
+                                 "ac) az ab) alpontban felsoroltak intézményei, ai) egyetem.")
+    # the cross-reference "az ab) alpontban" is not taken for the label
+    assert novella._inline_span(text, "ab)")[0] == text.index("ab) önk")
+
+
+def test_a_fragment_the_bill_rewrote_first():
+    """T/1162: 6. § (4) replaces 27/D. § (8) whole, already with the new
+    wording; 17. § k) then swaps a phrase of the old (8) for it — taken as made.
+    T/1118: a phrase another provision of the bill rewrote first is named so."""
+    units = _sec("27/D", "a", "b", "c", "d", "e", "f", "g", "A Hatóság elnökének rendelete.")
+    rep = {"at": "6. § (4)", "op": "replace", "doc": "D", "refs": ["SZ27D@BE8"], "part": None,
+           "new": "(8) A miniszternek a rendelete."}
+    k = {"at": "17. § k)", "op": "replace_text", "doc": "D", "refs": ["SZ27D@BE8"], "part": None,
+         "old": "A Hatóság elnökének", "new": "A miniszternek", "src": "k"}
+    gone = {"at": "18. §", "op": "delete_text", "doc": "D", "refs": ["SZ27D@BE8"], "part": None,
+            "old": "Hatóság elnökének rendelete", "src": "x"}
+    _, log = novella.apply(units, [rep, k, gone], "D")
+    assert [r["ok"] for r in log] == [True, True, False]
+    assert log[2]["why"].startswith("a szövegrészt a javaslat egy másik rendelkezése már módosítja")
+
+
+def test_a_pending_bill_is_read_against_a_scheduled_state():
+    versions = [{"comingIntoForce": "3000-01-01T00:00:00+01:00", "expiresOn": None, "version": 111},
+                {"comingIntoForce": "2027-01-01T00:00:00+01:00", "expiresOn": "3000-01-01T00:00:00+01:00",
+                 "version": 117},
+                {"comingIntoForce": "2026-10-01T00:00:00+02:00", "expiresOn": "2027-01-01T00:00:00+01:00",
+                 "version": 137}]
+    assert njt.latest_version(versions)["version"] == 111
+    assert njt.newest_scheduled(versions)["version"] == 117
+    assert njt.newest_scheduled(versions[:1])["version"] == 111     # nothing scheduled: as it is
+
+
+ANNEX_PAGE = """<html><body><main>
+<span class="jhId" id="PB2"></span><div id="sc1" class="preambulumbekezdes"><p><span class="jel"> [2]</span> A cél.</p></div>
+<span class="jhId" id="TA9"></span><div id="sc2" class="tagoloCim"><p>Záró rendelkezések</p></div>
+<span class="jhId" id="SZ9"></span><div id="sc3" class="szakasz"><p><span class="szakasz-jel">9. §</span></p></div>
+<span class="jhId" id="SZ9@BE0"></span><div id="sc4" class="bekezdesNyito"><p>Hatályba lép.</p></div>
+<span class="jhId" id="ME16"></span><div id="sc5" class="mellekletCimke"><p><i>16. melléklet a 2022. évi XXI. törvényhez</i></p></div>
+<span class="jhId" id="ME16@CI"></span><div id="sc6" class="mellekletTitle"><span>Kezelt adatok</span></div>
+<span class="jhId" id="ME16@MP1"></span><div id="sc7" class="mellekletPont"><p><span class="jel"> 1.</span> név,</p></div>
+<span class="jhId" id="ME16@MP3"></span><div id="sc8" class="mellekletPont"><p><span class="jel"> 3.</span> díjak:</p></div>
+<span class="jhId" id="ME16@MP3.1"></span><div id="sc9" class="mellekletPont"><p><span class="jel"> 3.1.</span> bérlő neve,</p></div>
+<span class="jhId" id="ME16@MP14"></span><div id="sc10" class="mellekletPont"><p><span class="jel"> 14.</span> kérelem.</p></div>
+<span class="jhId" id="ME1/A"></span><div id="sc11" class="mellekletCimke"><p><i>1/A. számú melléklet a 2022. évi XXI. törvényhez</i></p></div>
+<span class="jhId" id="80"></span><div id="sc12" class="szelet"><div>I. Nyilatkozat</div></div>
+<span class="jhId" id="81"></span><div id="sc13" class="szelet"><div>7.25. a dízeltámogatás;</div></div>
+<span class="jhId" id="82"></span><div id="sc14" class="szelet"><div>a) első,</div></div>
+<span class="jhId" id="83"></span><div id="sc15" class="szelet"><div>azzal, hogy ez a záró szöveg.</div></div>
+</main></body></html>"""
+
+
+def test_annexes_and_preamble_paragraphs_are_units():
+    units = njt.parse(ANNEX_PAGE)["units"]
+    got = {u["jh"]: (u["label"], u["text"]) for u in units if (u["jh"] or "").startswith(("ME", "PB"))}
+    assert got == {
+        "PB2": ("[2]", "A cél."),
+        "ME16": ("", "16. melléklet a 2022. évi XXI. törvényhez"), "ME16@CIM": ("", "Kezelt adatok"),
+        "ME16@MP1": ("1.", "név,"), "ME16@MP3": ("3.", "díjak:"),
+        "ME16@MP3@MP3.1": ("3.1.", "bérlő neve,"),         # njt files it flat as ME16@MP3.1
+        "ME16@MP14": ("14.", "kérelem."),
+        "ME1A": ("", "1/A. számú melléklet a 2022. évi XXI. törvényhez"),
+        "ME1A@REI": ("I.", "Nyilatkozat"),                 # an annex's free text, labelled
+        "ME1A@REI@MP7.25": ("7.25.", "a dízeltámogatás;"),
+        "ME1A@REI@MP7.25@MPA": ("a)", "első,"),
+        # closing words after a lettered point belong to the numbered one
+        "ME1A@REI@MP7.25@SZL1": ("", "azzal, hogy ez a záró szöveg.")}
+    assert njt.unit_label("ME16@MP3@MP3.1") == "16. melléklet 3. pont 3.1. alpont"
+    assert njt.unit_label("ME1A@CIM") == "1/A. melléklet címe"
+    assert njt.unit_label("PB2") == "[2] preambulumbekezdés"
+    # a repealed annex keeps its label on njt, and reads as gone
+    gone = [dict(u, text="") if (u["jh"] or "").startswith("ME16@") else u for u in units]
+    assert njt.flatten(gone, "ME16") == ""
+
+
+def test_annex_points_are_amended_and_tables_are_not():
+    """T/1110: "A Haktv. 16. melléklete a következő 15. ponttal egészül ki"; a
+    table's cells and rows are not units, so an edit of one is not applied."""
+    units = njt.parse(ANNEX_PAGE)["units"]
+    ab = {"Haktv.": "D"}
+    (ins,) = novella.parse_instruction("A Haktv. 16. melléklete a következő 15. ponttal egészül ki: ⟦0⟧",
+                                       ["15. tagság ténye."], ab, "1. melléklet 1. pont")
+    (rep,) = novella.parse_instruction("A Haktv. 16. melléklet 3. pont 3.1. alpontja helyébe a következő "
+                                       "rendelkezés lép: ⟦0⟧", ["3.1. bérbeadó neve,"], ab, "2. §")
+    (pre,) = novella.parse_instruction("A Haktv. [2] preambulumbekezdése helyébe a következő "
+                                       "preambulumbekezdés lép: ⟦0⟧", ["[2] Az új cél."], ab, "3. §")
+    after, log = novella.apply(units, [ins, rep, pre], "D")
+    assert all(r["ok"] for r in log)
+    assert [njt.flatten(after, j) for j in ("ME16@MP15", "ME16@MP3@MP3.1", "PB2")] == [
+        "15. tagság ténye.", "3.1. bérbeadó neve,", "[2] Az új cél."]
+    assert [u["jh"] for u in after if (u["jh"] or "").startswith("ME16@MP1")] == [
+        "ME16@MP1", "ME16@MP14", "ME16@MP15"]
+    (cell,) = novella.parse_instruction("A Haktv. 16. mellékletében foglalt táblázat C:3 mezőjében a ⟦0⟧ "
+                                        "szövegrész helyébe a ⟦1⟧ szöveg lép.", ["név", "nevek"], ab, "4. §")
+    assert (cell["op"], cell["why"]) == ("unparsed", "melléklet (táblázat)")
+    # "… 2.2 pontja" whose number was not read must not replace the whole annex
+    (whole,) = novella.parse_instruction("A Haktv. 16. melléklet ⟦1⟧ pontja helyébe a következő "
+                                         "rendelkezés lép: ⟦0⟧", ["2.2. Új."], ab, "5. §")
+    assert whole["op"] == "unparsed"
+    # a law's last subtitle repealed whole stops before its annexes
+    rp = {"at": "6. §", "op": "repeal", "doc": "D", "refs": ["AC=Záró rendelkezések"], "part": None}
+    after, _ = novella.apply(units, [rp], "D")
+    assert njt.flatten(after, "SZ9") == "" and njt.flatten(after, "ME16@MP1") == "1. név,"
+
+
+def test_a_subtitle_replaced_with_its_sections_and_a_heading_alone():
+    """T/929 4. §: „Tevékenységi kedvezmények” alcíme helyébe a következő alcím
+    lép; T/931 9. §: a heading added before a § the bill adds itself later."""
+    units = [_u("TA5", "tagoloCim", "", "Tevékenységi kedvezmények")] + _sec("39", "régi") + \
+        _sec("40", "régi negyven") + [_u("TA6", "tagoloCim", "", "Más")] + _sec("41", "marad")
+    (blk,) = novella.parse_instruction("Az Szja tv. ⟦0⟧ alcíme helyébe a következő alcím lép: ⟦1⟧",
+                                       ["Tevékenységi kedvezmények", "Anyák kedvezménye\n39. § (1) Új."],
+                                       {"Szja tv.": "D"}, "4. §")
+    assert (blk["op"], blk["refs"], blk["title"], blk["newrefs"]) == (
+        "replace_block", ["AC=Tevékenységi kedvezmények"], "Anyák kedvezménye", ["SZ39"])
+    (hd,) = novella.parse_instruction("Az Szja tv. a 42. §-át megelőzően a 41. §-t követően a következő "
+                                      "fejezetcímmel egészül ki: ⟦0⟧", ["II/B. Fejezet\nKÜLÖNÖS SZABÁLYOK"],
+                                      {"Szja tv.": "D"}, "9. §")
+    after, log = novella.apply(units, [blk, hd], "D")
+    assert all(r["ok"] for r in log)
+    assert [(u["jh"], u["text"]) for u in after if u["text"] or u["jh"] == "SZ40@BE1"] == [
+        ("TA5", "Anyák kedvezménye"), ("SZ39", "39. § (1) Új."), ("SZ40@BE1", ""), ("TA6", "Más"),
+        ("SZ41@BE1", "marad"), ("FEIIB", "II/B. Fejezet"), ("FEIIB@CIM", "KÜLÖNÖS SZABÁLYOK")]
+    assert njt.unit_label("FEIIB") == "II/B. Fejezet"
+
+
+def test_repeals_of_whole_laws_and_a_repeal_after_other_sentences():
+    """T/929 21. §: several whole laws in one list; T/1128: a repeal glued after
+    sentences that amend nothing; T/928: an abbreviation ending the sentence."""
+    a, b = novella.parse_instruction(
+        "Hatályát veszti a) a kedvezményről szóló 2025. évi XIII. törvény, b) a másik kedvezményről "
+        "szóló 2025. évi XIV. törvény.", [], {}, "21. §")
+    assert [(i["op"], i["doc"]) for i in (a, b)] == [("repeal_law", "2025-13-00-00"),
+                                                     ("repeal_law", "2025-14-00-00")]
+    (c,) = novella.parse_instruction(
+        "A miniszter gondoskodik róla. Hatályát veszti a Megállapodás kihirdetéséről szóló 1995. évi "
+        "XXIII. törvény.", [], {}, "1. § (3)")
+    assert (c["op"], c["doc"]) == ("repeal_law", "1995-23-00-00")
+    (d,) = novella.parse_instruction("Hatályát veszti a Kata tv.", [], {"Kata tv.": "K"}, "30. §")
+    assert (d["op"], d["doc"]) == ("repeal_law", "K")
+
+
+def test_a_skipped_paragraph_is_a_hint_not_an_amendment():
+    """T/305: "1. § d) pontja" where d) is under 1. § (1) — njt does not carry
+    such an amendment out ("… nem vezethető át"); the reason says what it meant."""
+    units = _sec("17", "x", "y") + [_u("SZ17@BE1@POP", "betusPontNyito", "p)", "pont")]
+    rp = {"at": "66. § g)", "op": "repeal", "doc": "D", "refs": ["SZ17@POP"], "part": None}
+    _, log = novella.apply(units, [rp], "D")
+    assert not log[0]["ok"]
+    assert log[0]["why"] == "nem található: 17. § p) pont (talán: 17. § (1) bekezdés p) pont)"
+
+
+def _bill_lines(number, *body):
+    return _lines((f"Iromány száma: {number}.", 312), ("2026. évi ..... törvény", 244),
+                  ("a szakképzésről szóló 2019. évi LXXX. törvény módosításáról", 141),
+                  *body, ("9. §", 289),
+                  ("Ez a törvény a kihirdetését követő napon lép hatályba.", 57))
+
+
+PASSED_BILL = _bill_lines(
+    "T/400",
+    ("1. §", 289),
+    ("A szakképzésről szóló 2019. évi LXXX. törvény (a továbbiakban: Szkt.) 26. § (3) bekezdésében "
+     "az „és a kancellár” szövegrész helyébe az „és a gazdasági igazgató” szöveg lép.", 57),
+    ("2. §", 289),
+    ("Az Szkt. a következő 26/A. §-sal egészül ki:", 57),
+    ("„26/A. § Az első javaslat szövege.”", 57))
+LATER_BILL = _bill_lines(
+    "T/450",
+    ("1. §", 289),
+    ("A szakképzésről szóló 2019. évi LXXX. törvény (a továbbiakban: Szkt.) 26. § (3) bekezdésében "
+     "az „és a gazdasági igazgató” szövegrész helyébe az „és a műszaki igazgató” szöveg lép.", 57),
+    ("2. §", 289),
+    ("Az Szkt. a következő 26/A. §-sal egészül ki:", 57),
+    ("„26/A. § A második javaslat szövege.”", 57))
+
+
+def _passed_record(status="köztársasági elnök aláírására vár", header=None):
+    return {"billId": "b-400", "billNumber": "T/400", "mainType": "T", "status": status,
+            "submittedDate": "2026-10-22T12:20:00Z", "textUrl": "https://x/00400.pdf",
+            "stages": [{"key": "ZAROSZAVAZAS", "done": True}, {"key": "KIHIRDETVE", "done": False}],
+            "detail": {"header": header or {}, "motions": [],
+                       "votes": [{"date": "2026-11-24T09:08:29Z"}]}}
+
+
+def test_a_bill_reads_against_the_bills_passed_before_it():
+    """T/1127 rewrites the Ogytv. 146. § (2) as T/914 left it — passed, awaiting
+    the President's signature, so not in njt's text yet. A pending bill is
+    applied on top of the passed bills njt does not carry; a number both
+    insert is this bill's own, as new; once njt carries the act, it is not
+    applied again."""
+    units = njt.parse(PAGE)["units"]
+    store = _Store(units, units)
+    docs = _Docs({"https://x/00400.pdf": {"scan": False, "lines": PASSED_BILL},
+                  "https://x/00450.pdf": {"scan": False, "lines": LATER_BILL}})
+    later = {"billId": "b-450", "billNumber": "T/450", "mainType": "T",
+             "status": "részletesvita-szakasz megnyitására vár",
+             "submittedDate": "2026-11-10T10:00:00Z", "textUrl": "https://x/00450.pdf",
+             "detail": {"header": {}, "motions": []}}
+    registry = {"data": [_passed_record(), later]}
+
+    alone = stage.build_record(later, docs, store, None)
+    assert [u["provision"] for u in alone["unresolved"]] == ["1. §"]
+
+    passed = stage.PassedBills(registry, docs, today="2026-11-28")
+    rec = stage.build_record(later, docs, store, None, passed=passed)
+    assert rec["unresolved"] == []
+    (law,) = rec["laws"]
+    assert law["includes"] == [{"billId": "b-400", "number": "T/400", "act": None}]
+    by = {c["jh"]: c for c in law["changes"]}
+    para = by["SZ26@BE3"]
+    assert "gazdasági igazgató" in para["before"] and "műszaki igazgató" in para["after"]
+    # the full-law view shows njt's text: the change says what it changed
+    assert "gazdasági igazgató" in para["beforeUnits"][0][3]
+    # both insert a 26/A. §: this bill's own, new — not the two run together
+    new = by["SZ26A"]
+    assert new["before"] == "" and "második" in new["after"] and "első" not in new["after"]
+    assert "beforeUnits" not in new and new["anchor"]
+    # nothing moved: reused
+    assert stage.build_record(later, docs, store, rec, passed=passed) is rec
+    # the passed bill itself has none before it
+    first = stage.build_record(_passed_record(), docs, store, None, passed=passed)
+    assert "includes" not in first["laws"][0]
+
+    # promulgated, and njt's state carries it: applied once, by njt
+    header = {"promulgationNumber": "XC", "promulgationDate": "2026-11-26T18:00:00Z"}
+    act = _passed_record("kihirdetve", header)
+    carried = [dict(u) for u in units]
+    for u in carried:
+        if u["jh"] == "SZ26@BE3":
+            u["text"] = u["text"].replace("és a kancellár", "és a gazdasági igazgató")
+            u["fn"] = [{"text": "…", "links": [{"doc": "2026-90-00-00", "jh": "SZ1"}]}]
+    passed = stage.PassedBills({"data": [act, later]}, docs, today="2026-11-28")
+    rec = stage.build_record(later, docs, _Store(carried, carried), rec, passed=passed)
+    assert rec["unresolved"] == [] and "includes" not in rec["laws"][0]
+    # long promulgated: njt either carries it or never will
+    assert stage.PassedBills({"data": [act, later]}, docs, today="2027-02-01").bills == []
+    # promulgated, its header without the act: the final vote's date stands in
+    bare = _passed_record("kihirdetve")
+    assert stage.PassedBills({"data": [bare]}, docs, today="2026-11-28").bills == [bare]
+    assert stage.PassedBills({"data": [bare]}, docs, today="2027-01-10").bills == []

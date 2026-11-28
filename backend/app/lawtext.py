@@ -12,6 +12,12 @@ under the unit's id (``SZ26@BE4`` → ``SZ26@BE4@POA`` …) — with the same su
 as it would read, unit by unit, so a replaced § keeps its paragraphs and points
 apart rather than reading as one run-on line. A unit new to the law goes after
 the unit of the current text the scraper found it following (``anchor``).
+
+A pending bill is applied to njt's state with the bills already passed but not
+in njt yet applied first (the law's ``includes``). Where one of those rewrote a
+unit this bill changes, the change carries that unit as it left it
+(``before_units``) and the block is the change from there; their other
+changes are not in the text, which stays njt's.
 """
 
 from __future__ import annotations
@@ -51,6 +57,8 @@ def _align(before: list[list], after: list[list]) -> list[dict]:
 
 
 def _block(i: int, c: dict, before: list[list]) -> dict:
+    if c.get("before_units") is not None:
+        before = c["before_units"]      # as a passed bill not in njt yet left it
     after = c.get("after_units")
     if after is None:
         # Loaded before the scraper kept the units: the change's flattened
@@ -68,7 +76,7 @@ def merge(units: list[list], changes: list[dict]) -> list[dict]:
     (``i`` counts the ``changes`` as given).
 
     ``changes`` carry ``jh``, ``before_text``, ``after_text``, ``after_units``
-    (parsed, or None) and ``anchor``."""
+    (parsed, or None), ``anchor`` and optionally ``before_units``."""
     whole = [i for i, c in enumerate(changes) if not c["jh"]]
     if whole:
         # The whole law is repealed: every unit of it goes.

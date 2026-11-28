@@ -1371,6 +1371,7 @@ export default {
     count: '{n} rendelkezés',
     statesNjt: 'Összevetve: a {from} napjától és a {to} napjától hatályos szöveg.',
     stateComputed: 'Összevetve a {from} napjától hatályos szöveggel.',
+    includes: 'Előbb az Országgyűlés által már elfogadott, de a jogszabálytárban még nem szereplő javaslatokat vezettük rá:',
     openNjt: 'A törvény a Nemzeti Jogszabálytárban',
     openUnit: 'A rendelkezés a Nemzeti Jogszabálytárban',
     byAct: 'módosította: {act} {provisions}',

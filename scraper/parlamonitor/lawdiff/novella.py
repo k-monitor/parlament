@@ -43,7 +43,13 @@ from . import njt
 #     whole/fragment repeals told apart by case, subtitle and chapter titles,
 #     ranges read off the law, mistyped quote marks, wrapped bill headings,
 #     one sentence's text edits made at once.
-PARSER_VERSION = 12
+# 13: annex points, preamble paragraphs and sub-chapters as units; numbered
+#     sub-points ("5.7.") and points under numbered ones; sub-points set
+#     inside their parent's text; subtitles replaced or added with their §s;
+#     a heading added alone; insert + replace in one sentence; repeals naming
+#     a law per item (several whole laws at once); dash-blind fragments;
+#     bill typos ("helyében", "27/C. (2)", "Hatályukat vesztik").
+PARSER_VERSION = 13
 
 _ROMAN = {"I": 1, "V": 5, "X": 10, "L": 50, "C": 100, "D": 500, "M": 1000}
 
@@ -66,7 +72,7 @@ def norm(s: str) -> str:
 _TITLE_LINE = re.compile(r"^\d{4}\. évi [.…]+ ?törvény")
 _END_LINE = re.compile(r"^(Általános indokolás|Indokolás|INDOKOLÁS|Részletes indokolás|"
                        r"ÁLTALÁNOS INDOKOLÁS|RÉSZLETES INDOKOLÁS)$")
-_OWN_SECTION_LINE = re.compile(r"^\d+(?:/[A-Z])?\. §$")
+_OWN_SECTION_LINE = re.compile(r"^\d+(?:/[A-Z]{1,2})?\. §$")
 # The bill's own annex ("1. melléklet a 2026. évi ….. törvényhez" — the act has
 # no number yet); an annex of an amended law names a real one, in a quote.
 _OWN_ANNEX = r"(\d+)\. (?:számú )?melléklet a \d{4}\. évi [.…]+ ?törvényhez"
@@ -269,35 +275,44 @@ def own_provisions(tmpl: str) -> list[tuple[str, str]]:
 
 _LIST = r"(?:\s*(?:,|és|–|-)\s*{0})*"
 # a § number, with its book in a code divided into books ("6:105. §", the Ptk.)
-_SZ_NUM = r"(?:\d+:)?\d+(?:/[A-Z])?\.?"
+_SZ_NUM = r"(?:\d+:)?\d+(?:/[A-Z]{1,2})?\.?"
 # A point is a letter, or a Hungarian digraph past z ("zs)", "dzs)"), or a
-# number ("23.", "1a.", "23/f."); a sub-point is lettered ("aa)", "zsa)", or
-# "a)" under a numbered point). The first number of a range may go without
-# its dot ("24–28. pont").
-_PO_LAB = r"(?:[a-z]{1,3}\)|\d+(?:/?[a-z])?\.)"
-_PO_FROM = r"(?:\d+(?:/?[a-z])?\.?\s*[–-]\s*)?"
-_AP_LAB = r"(?:[a-z]{1,4}\)|\d+\.)"
+# number ("23.", "1a.", "23/f.", "5.8." — a point numbered under another),
+# or in an annex a part ("II. pont"); a sub-point is lettered ("aa)", "zsa)",
+# or "a)" under a numbered point) or numbered ("3.", "5.7." — whose closing
+# dot a bill now and then leaves off: "5.7. és 5.8 alponttal"). The first
+# number of a range may go without its dot ("24–28. pont").
+_PO_LAB = r"(?:[a-z]{1,3}\)|\d+(?:\.\d+)+\.?(?=\s)|\d+(?:/?[a-z]|/[A-Z])?\.|\d+(?:\.\d+)+[a-z]?\.|[IVXLCDM]+\.)"
+_PO_FROM = r"(?:\d+(?:\.\d+)*(?:/?[a-z])?\.?\s*[–-]\s*)?"
+_AP_LAB = r"(?:[a-z]{1,4}\)|\d+(?:\.\d+)+\.?|\d+/[A-Z]\.|\d+\.)"
 _TOKEN_RE = re.compile(
-    r"(?P<fe>[IVXLCDM]+(?:/[A-Z])?)\. Fejezet|"
+    r"(?P<fe>[IVXLCDM]+(?:/[A-Z])?)\. [Ff]ejezet|"
     r"(?P<re>[A-ZÁÉÍÓÖŐÚÜŰ]{4,}) (?:Rész|RÉSZ)|"
+    r"(?P<pb>\[\d+\])\s*preambulumbekezdés|"
+    r"(?P<rr>[IVXLCDM]+)\. rész|"
     r"(?P<pr>preambulum)|"
-    r"(?P<acq>⟦\d+⟧) alcím|"
+    r"(?P<acq>⟦\d+⟧) (?:című )?alcím|"
     r"(?P<act>^[A-ZÁÉÍÓÖŐÚÜŰ][^⟦§()\d,;]{2,120}?) alcím|"
+    r"(?P<alf>\d+[a-z]?)\. alfejezet|"
     rf"(?P<ac>{_SZ_NUM}{_LIST.format(_SZ_NUM)}) ?alcím|"
-    r"(?P<mel>\d+(?:/[A-Z])?)\. (?:számú )?melléklet|(?P<mel0>(?<!\w)melléklet)|"
+    r"(?P<mel>\d+(?:/[A-Z])?)\. (?:számú )?melléklet|(?P<mel0>(?<!\w)[Mm]elléklet)|"
     rf"(?P<sz>{_SZ_NUM}{_LIST.format(_SZ_NUM)}) ?§|"
+    # a § whose sign the bill left out ("27/C. (2) bekezdés"): a number with a
+    # letter is never a point or a list item's label
+    r"(?P<szx>\d+/[A-Z])\.(?=\s*\(\d+[a-z]?\)\s*bekezdés)|"
     r"(?P<be>\(\d+[a-z]?\)(?:\s*(?:,|és|–|-)\s*\(\d+[a-z]?\))*)\s*bekezdés|"
     rf"(?P<ap>{_PO_FROM}{_AP_LAB}{_LIST.format(_AP_LAB)})\s*alpont|"
     rf"(?P<po>{_PO_FROM}{_PO_LAB}{_LIST.format(_PO_LAB)})\s*pont|"
     r"(?P<ny>nyitó szövegrész)|(?P<za>záró szövegrész)")
 # How deep each kind of unit sits in an njt id. A §, a subtitle, a chapter, a
 # part or an annex is addressed on its own (njt does not nest a § under its
-# chapter).
-_LEVEL = {"fe": 0, "re": 0, "pr": 0, "ac": 0, "acq": 0, "act": 0, "mel": 0, "mel0": 0, "sz": 0,
-          "be": 1, "po": 2, "ap": 3}
+# chapter); a sub-chapter ("2a. alfejezet", the Áfa tv.'s) is named within
+# its chapter.
+_LEVEL = {"fe": 0, "re": 0, "rr": 0, "pr": 0, "pb": 0, "ac": 0, "acq": 0, "act": 0, "mel": 0, "mel0": 0,
+          "sz": 0, "szx": 0, "alf": 1, "be": 1, "po": 2, "ap": 3}
 # What an annex reference takes in after it ("1. melléklet I. Fejezet 4. pontja",
 # "melléklete preambulumának 2. pontja") is inside the annex, not the law's own.
-_IN_ANNEX = {"fe", "re", "pr", "be", "po", "ap"}
+_IN_ANNEX = {"fe", "re", "rr", "pr", "be", "po", "ap"}
 
 
 def _is_range(spec: str) -> bool:
@@ -310,15 +325,22 @@ def _expand(spec: str, kind: str) -> list[str]:
         items = re.findall(r"\((\d+[a-z]?)\)", spec)
     elif kind == "po":
         items = [x.replace("/", "") for x in
-                 re.findall(r"([a-z]{1,3}|\d+(?:/?[a-z])?)(?=[\).]|\s*[–-])", spec)]
+                 re.findall(r"([a-z]{1,3}(?=\)|\s*[–-])|[IVXLCDM]+(?=\.)|\d+(?:\.\d+)+[a-z]?(?=[.\s–-]|$)"
+                            r"|\d+(?:/?[a-z]|/[A-Z])?(?=[\).]|\s*[–-]))",
+                            spec)]
     else:
-        items = re.findall(r"([a-z]{1,4}|\d+)(?=[\).]|\s*[–-])", spec)
+        items = [x.replace("/", "") for x in
+                 re.findall(r"([a-z]{1,4}(?=\)|\s*[–-])|\d+/[A-Z](?=\.)|\d+(?:\.\d+)*(?=[\).]|\s*[–-]|\s|$))",
+                            spec)]
     if len(items) == 2 and _is_range(spec):
         a, b = items
+        da, db = re.fullmatch(r"(\d+(?:\.\d+)*)\.(\d+)", a), re.fullmatch(r"(\d+(?:\.\d+)*)\.(\d+)", b)
         if len(a) == len(b) == 1 and a.isalpha() and b.isalpha():
             items = [chr(c) for c in range(ord(a), ord(b) + 1)]
         elif a.isdigit() and b.isdigit():
             items = [str(i) for i in range(int(a), int(b) + 1)]
+        elif da and db and da.group(1) == db.group(1):     # 5.1.–5.3.
+            items = [f"{da.group(1)}.{i}" for i in range(int(da.group(2)), int(db.group(2)) + 1)]
         elif len(a) == len(b) == 2 and a[0] == b[0] and a.isalpha():
             items = [a[0] + chr(c) for c in range(ord(a[1]), ord(b[1]) + 1)]
         else:
@@ -337,7 +359,7 @@ def _sections(spec: str) -> list[str]:
     ``6:105.`` → ``['6:105']``. A range across numbers with letters at an end
     (``17/A–19.``) cannot be enumerated without the law, so it keeps its ends
     and the plain numbers (and the applier reads the law between its ends)."""
-    items = re.findall(r"(\d+:)?(\d+)(?:/([A-Z]))?", spec)
+    items = re.findall(r"(\d+:)?(\d+)(?:/([A-Z]{1,2}))?", spec)
     if len(items) == 2 and _is_range(spec):
         (ba, a, la), (bb, b, lb) = items
         book = ba or bb
@@ -359,6 +381,14 @@ def _token_ids(m: re.Match) -> list[str]:
         return [f"RE{m.group('re').upper()}"]
     if k == "pr":
         return ["PR"]
+    if k == "pb":
+        return [f"PB{m.group('pb')[1:-1]}"]
+    if k == "rr":       # an annex's part (a law's own parts are named in words)
+        return [f"RM{m.group('rr')}"]
+    if k == "alf":
+        return [f"ALF{m.group('alf').upper()}"]
+    if k == "szx":
+        return [f"SZ{m.group('szx').replace('/', '')}"]
     if k == "ac":
         return [f"AC{n}" for n in _sections(m.group("ac"))]
     if k == "acq":      # a subtitle named by its title: resolved once quotes are known
@@ -372,7 +402,9 @@ def _token_ids(m: re.Match) -> list[str]:
     if k == "sz":
         return [f"SZ{n}" for n in _sections(m.group("sz"))]
     prefix = {"be": "BE", "po": "PO", "ap": "AP"}[k]
-    return [f"{prefix}{x.upper()}" for x in _expand(m.group(k), k)]
+    # an annex's part ("II. pont") is told from a lettered point ("i) pont")
+    return [f"RM{x}" if k == "po" and re.fullmatch(r"[IVXLCDM]+", x) else f"{prefix}{x.upper()}"
+            for x in _expand(m.group(k), k)]
 
 
 _WORD_END = re.compile(r"[\w-]*")
@@ -434,10 +466,18 @@ def ref_groups(text: str) -> list[dict]:
         ids = _token_ids(m)
         lvl = _LEVEL[k]
         spans = len(ids) > 1 and _is_range(m.group(k))
+        if (k == "po" and cur and cur[-1][-1][0] == 2
+                and re.fullmatch(r"PO\d[\d.]*[A-Z]?", cur[-1][-1][1])
+                and all(re.fullmatch(r"PO[A-Z]{1,3}", x) for x in ids)
+                and re.fullmatch(r"\s*", text[end:m.start()])):
+            # "19. pont a) pont ah) alpontja": a lettered point under a
+            # numbered one (njt's betusAlPont), with sub-points of its own
+            ids = ["AP" + x[2:] for x in ids]
+            lvl = 2.5
         if cur and cur[-1][0][1].startswith("MEL") and k in _IN_ANNEX:
             cur = [p + [(len(p), x)] for p in cur for x in ids]
             rng = False
-        elif (k != "fe" and len(cur) == 1 and cur[0][-1][1].startswith("FE")
+        elif (k not in ("fe", "alf") and len(cur) == 1 and cur[0][-1][1].startswith("FE")
                 and re.fullmatch(r"\s*", text[end:m.start()])):
             cur = [[(lvl, x)] for x in ids]   # "XIII. Fejezet 47. alcíme": context only
             rng = spans
@@ -505,7 +545,7 @@ def _part_of(ins: dict, k: int) -> str | None:
 def ref_label(jh: str) -> str | None:
     """The label a unit is introduced with in a quoted block: ``BE14`` → ``(14)``."""
     last = jh.split("@")[-1]
-    m = re.match(r"^(SZ|BE|PO|AP)((?:\d+:)?\d*)([A-Z]*)$", last)
+    m = re.match(r"^(SZ|BE|PO|AP|PB|MP|RE)((?:\d+:)?\d*(?:\.\d+)*)([A-Z]*)$", last)
     if not m:
         return None
     kind, num, let = m.groups()
@@ -513,9 +553,11 @@ def ref_label(jh: str) -> str | None:
         return f"{num}{'/' + let if let else ''}. §"
     if kind == "BE":
         return f"({num}{let.lower()})"
-    if kind == "PO":
-        return f"{num}{let.lower()}." if num else f"{let.lower()})"
-    return f"{let.lower()})"
+    if kind == "PB":
+        return f"[{num}]"
+    if kind == "RE":
+        return f"{let}." if let and not num else None
+    return f"{num}{let.lower()}." if num else f"{let.lower()})"
 
 
 def _split_raw(text: str, jhs: list[str]) -> list[str]:
@@ -554,7 +596,10 @@ _AMEND_HINT = re.compile(r"helyébe|egészül ki|[Hh]atályát veszti|szövegré
 # pontjában …, b) g) pontja") or a quote ("c) az „X” szövegrész helyébe …").
 _ITEM_RE = re.compile(r"(?<![^\s,])(?:([a-z]{1,2})\)|(\d{1,3})\.) "
                       r"(?=\d|[IVXLCDM]+\. |(?:az? )?⟦|\(\d|[a-z]{1,3}\) |[A-ZÁÉÍÓÖŐÚÜŰ]{3,}\b"
-                      r"|[A-ZÁÉÍÓÖŐÚÜŰ][^,;⟦§\d]{0,120}? alcím)")
+                      r"|[A-ZÁÉÍÓÖŐÚÜŰ][^,;⟦§\d]{0,120}? alcím"
+                      # … or the article before one of those, or before a law
+                      # ("a) a 19. § …", "b) a Cstv. …", "a) az … szóló … törvény")
+                      r"|az? (?:\d|[A-ZÁÉÍÓÖŐÚÜŰ]|[^;⟦§]{0,400}?\bszóló\b))")
 # A law named inside another act's title is not the one amended: "a … szóló
 # 2011. évi CLXX. törvény módosításáról szóló 2013. évi CXVIII. törvény
 # 10/A. §-a" is about the 2013 act. The title runs on from the inner mention
@@ -600,7 +645,7 @@ def _law_of(text: str, abbr: dict[str, str]) -> tuple[str | None, int | None]:
 # A new § in a quoted block: its number at a line start, then its first
 # paragraph, its title or its text — not a reference that a wrapped line happens
 # to start with ("79. § (2) bekezdése szerint", "79. §-a", "79. § rendelkezéseit").
-_NEW_SECTION = re.compile(r"(?m)^\s*((?:\d+:)?\d+(?:/[A-Z])?)\. §"
+_NEW_SECTION = re.compile(r"(?m)^\s*((?:\d+:)?\d+(?:/[A-Z]{1,2})?)\. §"
                           r"(?=[ \t]*(?:$|\(1\)|\[|[A-ZÁÉÍÓÖŐÚÜŰ]))")
 
 
@@ -613,13 +658,13 @@ def _new_heading(new: str, what: str) -> list[list]:
     if not lines:
         return []
     m = re.match(r"^([IVXLCDM]+(?:/[A-Z])?)\. Fejezet\s*(.*)$", lines[0])
-    if m and re.search(r"fejezett", what, re.I):
+    if m and re.search(r"fejezet(?:t|ekk)", what, re.I):
         fe = "FE" + m.group(1).replace("/", "")
         # the chapter's title is in capitals; a subtitle of its own may follow
         title = [m.group(2)] + [ln for ln in lines[1:] if ln == ln.upper()]
         return [[fe, "fejezet", "", f"{m.group(1)}. Fejezet"],
                 [f"{fe}@CIM", "fejezetCim", "", norm(" ".join(title))]]
-    if re.search(r"alcímm", what, re.I):
+    if re.search(r"alcím(?:m|ekk)", what, re.I):
         first = _NEW_SECTION.search(new)
         return _heading_units(lines, first.group(1) if first else "")
     return []
@@ -695,6 +740,15 @@ def _items(text: str) -> list[tuple[str | None, str, str]]:
 _FRAG_RE = re.compile(r"(?:(?:az?|a) )?⟦\d+⟧(?:(?:,\s*|\s+(?:és|valamint|illetve)\s+)(?:(?:az?|a) )?⟦\d+⟧)*"
                       r"\s+szövegrész\w*")
 _INESSIVE = re.compile(r"(?:ban|ben)$")
+# A table and its parts: "táblázat", "C:23 mezője", "14. sora", "B oszlopa".
+_TABLE = re.compile(r"táblázat|\bmező\w*|\d\.?\s+sor(?:a|ában|ába|ával|ral|át|ok|okkal|ai|aiban)?\b"
+                    r"|\boszlop\w*")
+
+
+def _refpart(text: str) -> str:
+    """The part of an instruction that names what it amends: up to its first
+    quote or the verb, not the law's own words quoted as context."""
+    return re.split(r"⟦|\bhelyébe\b|\ba következő\b|\[", text, maxsplit=1)[0]
 
 
 def parse_instruction(tmpl: str, quotes: list[str], abbr: dict[str, str],
@@ -717,9 +771,38 @@ def parse_instruction(tmpl: str, quotes: list[str], abbr: dict[str, str],
     return out
 
 
+_REPEAL_AT = re.compile(r"^Hatály(?:át|ukat) veszt?ik?\b\s*")
+_REPEAL_END = re.compile(r"\s*hatály(?:át|ukat) veszt?ik?\.?$")
+# What may follow an amended unit's name to say a new one replaces it: the
+# bill's own word for the unit ("a következő alcím lép", "… preambulumbekezdés
+# lép"); "helyében" is a typo bills make.
+_REPLACE_RE = re.compile(
+    r"^(?P<ref>.+?) helyébe(?:n)? a következő (?P<noun>rendelkezések|rendelkezés|szöveg|alcímek|alcím"
+    r"|preambulumbekezdések|preambulumbekezdés|alfejezetcím|fejezetcím|fejezet|cím"
+    r"|bekezdések|bekezdés|pontok|pont|alpontok|alpont)"
+    r"\s+(?:lép|lépnek)\s*:?\s*(?P<tail>.*)$")
+
+
+def _relative_refs(text: str, parent: str) -> dict:
+    """References written relative to a unit named just before ("… 27/B. §-a
+    … egészül ki, és a § (9)–(10) bekezdése helyébe …"): ``a §`` / ``e
+    bekezdés`` is that unit, so what follows hangs under it."""
+    text = re.sub(r"^(?:az?|e|ezen)\s+(?:§|bekezdés|pont)\w*\s*", "", text.strip())
+    tg = _with_groups(ref_groups(text))
+    if tg["refs"] and not tg["refs"][0].startswith("SZ"):
+        tg["refs"] = [f"{_parent_for(parent, r)}@{r}" if _parent_for(parent, r) else r
+                      for r in tg["refs"]]
+    return tg
+
+
 def _instructions(tmpl: str, quotes: list[str], abbr: dict[str, str],
                   at: str) -> list[dict]:
     t = norm(tmpl)
+    # A repeal after sentences that amend nothing (a treaty's entry into force,
+    # who carries the act out) — the bill glued into one provision.
+    mrep = re.search(r"(?<=[.;] )Hatály(?:át|ukat) veszt?ik?\b", t)
+    if mrep and not _AMEND_HINT.search(t[:mrep.start()]):
+        t = t[mrep.start():]
     base = {"at": at, "src": t}
     # "E törvény …" / "Ez a törvény …" is the bill speaking of itself (entry
     # into force, cardinality, EU conformity) — never an amendment of a law.
@@ -760,16 +843,38 @@ def _instructions(tmpl: str, quotes: list[str], abbr: dict[str, str],
     # nominative ("… (2) bekezdése", "… §-a") is repealed whole; one in the
     # inessive ("… (2) bekezdésében", "… pontjában") is where a fragment named
     # after it is repealed — one list mixes both.
-    if re.match(r"^Hatályát vesz(?:t)?i", t) or re.search(r"hatályát vesz(?:t)?i\.?$", rest):
-        body_ = re.sub(r"\s*hatályát vesz(?:t)?i\.?$", "", rest).rstrip(".")
-        if not body_.strip():
-            return [{**base, "op": "repeal_law", "doc": doc}]
-        for label, lead, it in _items(body_):
-            ctx = f"{lead} {it}" if lead else it
+    if _REPEAL_AT.match(t) or _REPEAL_END.search(t):
+        # Each item of an enumeration may name its own law ("Hatályukat
+        # vesztik a) a Cstv. …, b) a Cstv. …"; "a) a … szóló 2025. évi XIII.
+        # törvény, b) …" repeals several whole laws) or the one named before
+        # the list.
+        verb_at, verb_end = _REPEAL_AT.match(t), _REPEAL_END.search(t)
+        whole = t[verb_at.end() if verb_at else 0: verb_end.start() if verb_end else len(t)].strip()
+        for label, lead, it in _items(whole):
+            ldoc, lend_ = _law_of(lead, abbr) if lead else (None, None)
+            idoc, iend = _law_of(it, abbr)
+            # the item's own law: named before any reference of the item
+            own = bool(idoc) and not ref_groups(it[:iend])
+            item_doc = idoc if own else (ldoc or doc)
+            ctx_lead = lead[lend_:].strip() if ldoc else lead
+            ctx_it = it[iend:] if own else it
+            ctx = f"{ctx_lead} {ctx_it}".strip() if ctx_lead else ctx_it.strip()
+            src = t if not label else norm(" ".join(
+                [verb_at.group(0) if verb_at else "", lead,
+                 f"{label}{'.' if label.isdigit() else ')'}", re.sub(r"\.\s*$", "", it),
+                 verb_end.group(0) if verb_end else ""]))
+            item = {**base, "at": at_item(label), "src": src, "doc": item_doc}
+            ctx = re.sub(r"\.$", "", ctx.strip())
+            if _TABLE.search(_refpart(ctx)):
+                out.append({**item, "op": "unparsed",
+                            "why": "melléklet (táblázat)" if "mellékle" in ctx else "táblázat"})
+                continue
+            if re.fullmatch(r"[\s,.;]*(?:(?:és|valamint|továbbá)[\s,.;]*)?", ctx):
+                out.append({**item, "op": "repeal_law"})      # the law itself
+                continue
             frags = list(_FRAG_RE.finditer(ctx))
             found: list[tuple[int, dict]] = []
             pending: dict[int, list] = {}
-            item = {**base, "at": at_item(label), "src": quote_of(label, it, lead), "doc": doc}
             groups = [g for g in ref_groups(ctx) if not g["locator"]]
             for gi, g in enumerate(groups):
                 if _INESSIVE.search(g["word"]):
@@ -802,12 +907,58 @@ def _instructions(tmpl: str, quotes: list[str], abbr: dict[str, str],
             or re.search(r"melléklettel egészül ki", rest):
         return [{**base, "op": "unparsed", "why": "melléklet", "doc": doc}]
 
+    # A table (an annex's, now and then a §'s) is a table on njt, not units:
+    # its rows and cells ("táblázat C:23 mezője", "… 14. sorral") are not
+    # read, and an edit of a cell must not land on the first like text
+    # elsewhere in the annex.
+    if len(_items(rest)) < 2 and _TABLE.search(_refpart(rest)):
+        return [{**base, "op": "unparsed", "doc": doc,
+                 "why": "melléklet (táblázat)" if "mellékle" in rest else "táblázat"}]
+
+    # new unit(s) and a replacement in one sentence: "A Cstv. 27/B. §-a a
+    # következő (8a) bekezdéssel egészül ki, és a § (9)–(10) bekezdése helyébe
+    # a következő rendelkezések lépnek: „(8a) … (9) … (10) …”"
+    m = re.match(r"^(?P<ref>[^⟦]+?)\s*a következő (?P<what>[^⟦]+?)\s+egészül ki,?\s+"
+                 r"(?:és|valamint)\s+(?P<ref2>[^⟦]+?) helyébe(?:n)? a következő "
+                 r"(?:rendelkezések|rendelkezés|szöveg)\s+(?:lép|lépnek)\s*:?\s*(?P<tail>.*)$", rest)
+    if m:
+        parent, _ = parse_ref(m.group("ref"))
+        newrefs, _ = parse_ref(m.group("what"))
+        qs = re.findall(r"⟦(\d+)⟧", m.group("tail"))
+        if len(parent) == 1 and newrefs and qs:
+            tg = _relative_refs(m.group("ref2"), parent[0])
+            full = [nr if nr.startswith("SZ") else f"{parent[0]}@{nr}" for nr in newrefs]
+            chunks = _split_raw("\n".join(q(n) for n in qs), full + tg["refs"])
+            if tg["refs"] and all(c.strip() for c in chunks):
+                n = len(full)
+                return [{**base, "op": "insert", "doc": doc, "parent": parent[0],
+                         "newrefs": newrefs, "new": "\n".join(chunks[:n])},
+                        {**base, "op": "replace", "doc": doc, **tg, "new": "\n".join(chunks[n:])}]
+
     # replace whole provision(s)
-    m = re.match(r"^(?P<ref>.+?) helyébe a következő (?:rendelkezés|rendelkezések|szöveg)"
-                 r"\s+(?:lép|lépnek)\s*:?\s*(?P<tail>.*)$", rest)
+    m = _REPLACE_RE.match(rest)
     if m:
         tg = _with_groups(ref_groups(m.group("ref")))
         qs = re.findall(r"⟦(\d+)⟧", m.group("tail"))
+        if tg["refs"] and qs and len(tg["refs"]) == 1 and not tg["part"] \
+                and tg["refs"][0].startswith(("AC", "TA", "FE")) \
+                and _NEW_SECTION.search(q(qs[0])):
+            # a subtitle replaced whole, with the §s it heads
+            new = "\n".join(q(n) for n in qs)
+            first = _NEW_SECTION.search(new)
+            head = [ln.strip() for ln in new[:first.start()].split("\n") if ln.strip()]
+            title = norm(" ".join(head))
+            mt = re.match(r"^(?:[IVXLCDM]+(?:/[A-Z])?\. Fejezet|\d+(?:/[A-Z])?\.)\s+(.+)$", title)
+            body_new = new[first.start():]
+            secs = list(dict.fromkeys(f"SZ{n.replace('/', '')}" for n in _NEW_SECTION.findall(body_new)))
+            return [{**base, "op": "replace_block", "doc": doc, **tg, "title": mt.group(1) if mt else title,
+                     "newrefs": secs, "new": body_new}]
+        if tg["refs"] and qs and any(re.fullmatch(r"MEL[0-9A-Z]*", r) for r in tg["refs"]) \
+                and not tg["part"] and not re.match(r"\s*(?:\d+(?:/[A-Z])?\.\s*(?:számú\s+)?)?[Mm]elléklet",
+                                                    q(qs[0])):
+            # a whole annex replaced by quoted text that is not an annex: the
+            # point it means was not read ("9. melléklet 2.2 pontja")
+            return [{**base, "op": "unparsed", "why": "melléklet", "doc": doc}]
         if tg["refs"] and qs:
             new = "\n".join(q(n) for n in qs)
             # "… f) pontja helyébe a következő rendelkezés lép, és e bekezdés a
@@ -839,18 +990,40 @@ def _instructions(tmpl: str, quotes: list[str], abbr: dict[str, str],
             if re.search(r"mondattal|mondatokkal", what):
                 return [{**base, "op": "append_sentence", "doc": doc, "refs": parent,
                          "part": part, "new": new}]
-            if any("MEL" in p for p in parent):
-                # an annex is a table on njt, not read as units (yet)
-                return [{**base, "op": "unparsed", "why": "melléklet", "doc": doc}]
+            if any("MEL" in p for p in parent) and re.search(r"táblázat|\bsor\w*\b|mező", what):
+                # an annex's table: njt sets it as a table, not as units
+                return [{**base, "op": "unparsed", "why": "melléklet (táblázat)", "doc": doc}]
             newrefs, _ = parse_ref(what)
+            if not newrefs and len(parent) == 1 and parent[0].startswith("MEL"):
+                # "… 1. melléklete a következő szöveggel egészül ki: „7.51. …”"
+                lab = re.match(r"\s*(\d+(?:\.\d+)*[a-z]?)\.\s", new)
+                newrefs = [f"PO{lab.group(1).upper()}"] if lab else []
             quoted = list(dict.fromkeys(f"SZ{n.replace('/', '')}" for n in _NEW_SECTION.findall(new)))
             if newrefs and all(r.startswith("SZ") for r in newrefs) and quoted \
                     and (quoted[0], quoted[-1]) == (newrefs[0], newrefs[-1]):
                 # "17/A–19. §": the §s between are the ones the quote brings
                 newrefs = quoted
             heading: list[list] = []
+            if not quoted and not newrefs and re.search(r"fejezetcím|alcím|címmel", what, re.I):
+                # a heading alone, placed by a § ("a 18/E. §-át megelőzően a
+                # 18/D. §-t követően a következő fejezetcímmel egészül ki")
+                ref_txt = m.group("ref")
+                anchors = []
+                for g in ref_groups(ref_txt):
+                    side = re.match(r"\s*(megelőzően|előtt|követően|után)\b", ref_txt[g["end"]:])
+                    if side and g["refs"] and g["refs"][0][0].startswith("SZ"):
+                        anchors.append([g["refs"][0][0], "before" if side.group(1) in ("megelőzően", "előtt")
+                                        else "after"])
+                lines = [ln.strip() for ln in new.split("\n") if ln.strip()]
+                if anchors and lines:
+                    rows = (_new_heading(new, "fejezett")
+                            if re.match(r"[IVXLCDM]+(?:/[A-Z])?\. Fejezet", lines[0])
+                            else _heading_units(lines, anchors[0][0][2:]))
+                    if rows:
+                        return [{**base, "op": "insert_heading", "doc": doc,
+                                 "anchors": anchors, "heading": rows}]
             if all(r.startswith(("FE", "AC", "RE")) for r in newrefs) \
-                    and re.search(r"alcímm|fejezett|címmel|résszel", what, re.I):
+                    and re.search(r"alcím(?:m|ekk)|fejezet(?:t|ekk)|címmel|résszel", what, re.I):
                 # A new subtitle or chapter: what enters the law is its
                 # heading and the sections it contains, each under its own
                 # number.
@@ -877,6 +1050,11 @@ def _instructions(tmpl: str, quotes: list[str], abbr: dict[str, str],
     last = None
     for label, lead, it in _items(rest):
         prev_end = 0
+        if label and _TABLE.search(_refpart(it)):
+            out.append({**base, "at": at_item(label), "src": quote_of(label, it, lead),
+                        "op": "unparsed", "doc": doc,
+                        "why": "melléklet (táblázat)" if "mellékle" in it + lead else "táblázat"})
+            continue
         for mm in re.finditer(r"(?:(?:az?|a) )?⟦(\d+)⟧ szövegrész(?:ek)? helyébe (?:az? |a )?⟦(\d+)⟧ "
                               r"szöveg(?:ek)?", it):
             # the references since the last replacement, read with what came
@@ -895,10 +1073,17 @@ def _instructions(tmpl: str, quotes: list[str], abbr: dict[str, str],
             prev_end = mm.end()
     if out:
         return out
+    head = rest.split("⟦", 1)[0]
     if "helyett" in rest and "szöveggel" in rest:
         why = "módosított szöveggel hatályba lépés"
-    elif re.search(r"\d+(?:/[A-Z])?\. (?:számú )?mellékle", rest.split("⟦", 1)[0]):
+    elif re.search(r"(?:egészül ki|lépnek?)\s*:\s*$", rest):
+        # the new text is not in quote marks (the bill's typo): it reads as
+        # the bill's own provision, so nothing is applied
+        why = "az új szöveg nincs idézőjelek között"
+    elif re.search(r"\d+(?:/[A-Z])?\. (?:számú )?mellékle", head) and re.search(r"táblázat|mező", head):
         # "… 1. mellékletében foglalt táblázat a következő 14. sorral egészül ki"
+        why = "melléklet (táblázat)"
+    elif re.search(r"\d+(?:/[A-Z])?\. (?:számú )?mellékle", head):
         why = "melléklet"
     else:
         why = "ismeretlen szerkezet"
@@ -946,6 +1131,10 @@ def resolve(units: list[dict], ref: str) -> str | None:
         return next((u["jh"] for u in units if u["cls"] in ("alcim", "tagoloCim", "tagolo")
                      and u["jh"] and re.sub(r"^[IVXLCDM\d]+\.\s*", "", norm(u["text"])).casefold()
                      == title), None)
+    if ref.startswith("MEL"):
+        return _resolve_annex(units, annex_id(ref))
+    if "ALF" in ref:
+        return _resolve_subchapter(units, ref)
     ids = {u["jh"] for u in units}
     if ref in ids:
         return ref
@@ -957,14 +1146,79 @@ def resolve(units: list[dict], ref: str) -> str | None:
     return _by_label(units, alt)
 
 
+def annex_id(ref: str) -> str:
+    """A bill's reference into an annex as njt's annex units are addressed
+    (:func:`.njt._annex_ids`): ``MEL16@PO3@AP3.1`` → ``ME16@MP3@MP3.1``,
+    ``MEL1@RMII@AP3`` → ``ME1@REII@MP3``. Anything else is left as it is."""
+    if not ref.startswith("MEL"):
+        return ref
+    parts = ref.split("@")
+    out = ["ME" + parts[0][3:]]
+    for p in parts[1:]:
+        if p[:2] in ("PO", "AP"):
+            out.append("MP" + p[2:])
+        elif p.startswith("RM") or p.startswith("FE"):
+            out.append("RE" + p[2:])
+        else:
+            out.append(p)
+    return "@".join(out)
+
+
+def _resolve_annex(units: list[dict], ref: str) -> str | None:
+    """An annex unit: by its address, else — when the bill skips a level
+    ("1. számú melléklet 4.51. pontja" for 4. pont 4.51. alpont) — the one unit
+    of that annex so labelled. A law's only annex ("melléklete") may be
+    numbered on njt."""
+    ids = {u["jh"] for u in units if u["jh"]}
+    if ref in ids:
+        return ref
+    parts = ref.split("@")
+    annex = parts[0]
+    if annex not in ids:
+        numbered = sorted({j.split("@")[0] for j in ids if re.fullmatch(r"ME[0-9A-Z]+", j.split("@")[0])})
+        if annex != "ME" or len(numbered) != 1:
+            return None
+        annex = numbered[0]
+        ref = "@".join([annex] + parts[1:])
+        if ref in ids:
+            return ref
+    if len(parts) < 2:
+        return annex
+    tail = "@" + parts[-1]
+    hits = [j for j in ids if j.startswith(annex + "@") and j.endswith(tail)]
+    return hits[0] if len(hits) == 1 else None
+
+
+def _resolve_subchapter(units: list[dict], ref: str) -> str | None:
+    """A sub-chapter ("II. Fejezet 2a. alfejezet", the Áfa tv.'s): njt sets it
+    as an unnumbered subtitle reading "2a. alfejezet", its title the subtitle
+    after it. Looked for within its chapter, or in the whole law."""
+    fe = next((p for p in ref.split("@") if p.startswith("FE")), None)
+    num = next(p for p in ref.split("@") if p.startswith("ALF"))[3:].lower()
+    lo, hi = 0, len(units)
+    if fe:
+        lo = next((i for i, u in enumerate(units) if u["jh"] == fe), None)
+        if lo is None:
+            return None
+        hi = next((i for i in range(lo + 1, len(units)) if units[i]["cls"] == "fejezet"), len(units))
+    want = re.compile(rf"{re.escape(num)}\.\s*alfejezet", re.I)
+    hits = [units[i]["jh"] for i in range(lo, hi)
+            if units[i]["cls"] in _HEADING_CLASSES and units[i]["jh"]
+            and want.fullmatch(norm(units[i]["text"]))]
+    return hits[0] if len(hits) == 1 else None
+
+
 def _label_norm(label: str) -> str:
     return re.sub(r"[\s/]", "", label or "").lower()
 
 
-def _by_label(units: list[dict], ref: str) -> str | None:
+def _by_label(units: list[dict], ref: str, skip: bool = False) -> str | None:
     """A unit found by its labels, step by step under the §: njt's ids do not
     always follow them ("cb)" filed as ``APBB``, "28." and "28/a." both as
-    ``PO28``) — the labels are what the bill cites."""
+    ``PO28``) — the labels are what the bill cites. ``skip``: also through a
+    level the bill leaves out ("17. § p) pontja" for 17. § (1) p)), when one
+    unit a level down is so labelled — only ever a hint: njt does not carry
+    out such an amendment ("… elrendelt módosítás … nem vezethető át")."""
     parts = ref.split("@")
     if len(parts) < 2 or not parts[0].startswith("SZ"):
         return None
@@ -978,9 +1232,16 @@ def _by_label(units: list[dict], ref: str) -> str | None:
     for part in parts[1:]:
         want = _label_norm(ref_label(part) or "")
         depth = cur.count("@") + 1
-        hit = next((i for i in range(lo, hi) if (units[i]["jh"] or "").count("@") == depth
+
+        def labelled(d: int) -> list[int]:
+            return [i for i in range(lo, hi) if (units[i]["jh"] or "").count("@") == d
                     and (units[i]["jh"] or "").startswith(cur + "@")
-                    and _label_norm(units[i]["label"]) == want), None)
+                    and _label_norm(units[i]["label"]) == want]
+
+        hit = next(iter(labelled(depth)), None)
+        if hit is None and skip and want and part[:2] in ("PO", "AP"):
+            deeper = labelled(depth + 1)
+            hit = deeper[0] if len(deeper) == 1 else None
         if hit is None or not want:
             return None
         cur = units[hit]["jh"]
@@ -988,6 +1249,78 @@ def _by_label(units: list[dict], ref: str) -> str | None:
         while hi < len(units) and (units[hi]["jh"] or "").startswith(cur + "@"):
             hi += 1
     return cur
+
+
+# A label that only cites a sub-point in running text ("az ab) alpontban", "a
+# 22.1. pont szerinti", "a törvény 3. számú mellékletében") is not one.
+_INLINE_LABEL_END = r"(?=\s)(?!\s+(?:(?:al)?pont|bekezdés|§|számú|melléklet|évi|cikk)\w*)"
+
+
+def _series(label: str) -> list[str]:
+    """The labels of an inline list up to ``label``: ``ah)`` → ``aa)`` …
+    ``ah)``; ``22.5.`` → ``22.1.`` … ``22.5.``; ``3.`` → ``1.`` … ``3.``."""
+    m = re.fullmatch(r"([a-z]*)([a-z])\)", label)
+    if m:
+        return [f"{m.group(1)}{chr(c)})" for c in range(ord("a"), ord(m.group(2)) + 1)]
+    m = re.fullmatch(r"((?:\d+\.)*)(\d+)\.", label)
+    if m:
+        return [f"{m.group(1)}{k}." for k in range(1, int(m.group(2)) + 1)]
+    return [label]
+
+
+def _inline_span(text: str, label: str) -> tuple[int, int] | None:
+    """Where an inline sub-point labelled ``label`` stands in its parent's
+    text: from its label to the next one's (or the end). Its label is the
+    occurrence that follows the ones before it in the list — the first item
+    is the one after the lead's colon, when there is one."""
+    def starts(lab: str) -> list[int]:
+        pat = re.compile(r"(?<![\w.(§/–-])" + re.escape(lab) + _INLINE_LABEL_END)
+        return [m.start() for m in pat.finditer(text)]
+
+    pos = -1
+    for k, lab in enumerate(_series(label)):
+        cands = [s for s in starts(lab) if s > pos]
+        if k == 0 and cands:
+            lead = [s for s in cands if s == 0 or text[:s].rstrip().endswith(":")]
+            cands = lead or cands
+        if cands:
+            pos = cands[0]
+        elif lab == label:
+            return None
+    if pos < 0:
+        return None
+    nxt = _next_label(re.sub(r"[.)]$", "", label).split(".")[-1])
+    prefix = label[:label.rfind(".", 0, len(label) - 1) + 1] if label.endswith(".") else ""
+    after = [s for n in nxt for s in starts(f"{prefix}{n}{label[-1]}") if s > pos]
+    return pos, min(after) if after else len(text)
+
+
+def _inline(units: list[dict], ref: str) -> tuple[int, int, int] | None:
+    """A sub-point the law sets inside its parent's text rather than as a unit
+    of its own ("a) … tekintetében: aa) …, ab) …"; "22. … 22.1. …, 22.2. …"):
+    ``(index of the parent, start, end)`` of it in the parent's text."""
+    if "@" not in ref:
+        return None
+    parent_ref, last = ref.rsplit("@", 1)
+    label = ref_label(last)
+    pj = resolve(units, parent_ref)
+    if not pj or not label:
+        return None
+    i = next((k for k, u in enumerate(units) if u["jh"] == pj), None)
+    if i is None:
+        return None
+    span = _inline_span(units[i]["text"], label)
+    return (i, *span) if span else None
+
+
+def _inline_repeal(text: str, s: int, e: int) -> str:
+    """The parent's text with an inline sub-point taken out; the last one takes
+    the list's closing mark with it ("…, ag) X, ah) Y." → "…, ag) X.")."""
+    if e < len(text):
+        return norm(text[:s] + text[e:])
+    end = re.search(r"[.;:]\s*$", text[s:e])
+    head = re.sub(r"[,;]?\s*(?:és|vagy|valamint|illetve)?\s*$", "", text[:s])
+    return norm(head + (end.group(0).strip() if end else ""))
 
 
 def _targets(units: list[dict], jh: str, part: str | None) -> list[int]:
@@ -1004,9 +1337,16 @@ def _targets(units: list[dict], jh: str, part: str | None) -> list[int]:
     if part == "za":
         return [i for i in idx if units[i]["jh"] == jh + "@ZARO"]
     if part == "cim":
-        # a § or a subtitle holds its title itself; a chapter's is its @CIM
+        # a § or a subtitle holds its title itself; a chapter's (and an
+        # annex's) is its @CIM; a sub-chapter's is the subtitle after it
         own = [i for i in idx if units[i]["jh"] == jh]
-        return [i for i in idx if units[i]["jh"] == jh + "@CIM"] or own
+        cim = [i for i in idx if units[i]["jh"] == jh + "@CIM"]
+        if cim:
+            return cim
+        if own and re.fullmatch(r"\d+[a-z]?\.\s*alfejezet", norm(units[own[0]]["text"]), re.I) \
+                and own[0] + 1 < len(units) and units[own[0] + 1]["cls"] in _HEADING_CLASSES:
+            return [own[0] + 1]
+        return own
     if not part and jh.startswith(("AC", "FE", "TA")) and "@" not in jh and idx:
         return _heading_span(units, idx[0])
     return idx
@@ -1022,11 +1362,13 @@ _HEADS = {"alcim": {"alcim", "fejezet", "resz", "focim", "konyv"},
 
 
 def _heading_span(units: list[dict], i: int) -> list[int]:
+    """A heading and what it heads — never into the annexes after the law's
+    last subtitle or chapter."""
     stop = _HEADS.get(units[i]["cls"])
     if not stop:
         return [i]
     j = i + 1
-    while j < len(units) and units[j]["cls"] not in stop:
+    while j < len(units) and units[j]["cls"] not in stop and units[j]["cls"] not in njt.ANNEX_CLASSES:
         j += 1
     return list(range(i, j))
 
@@ -1034,8 +1376,10 @@ def _heading_span(units: list[dict], i: int) -> list[int]:
 def _label_key(jh: str) -> tuple:
     """Sibling order: 4 < 4a < 5; ``SZ14D`` → (14, 'D')."""
     last = jh.split("@")[-1]
-    m = re.match(r"([A-Z]+?)(?:\d+:)?(\d*)([A-Z]*)$", last)
-    return (int(m.group(2) or 0), m.group(3)) if m else (0, last)
+    m = re.match(r"([A-Z]+?)(?:\d+:)?(\d*(?:\.\d+)*)([A-Z]*)$", last)
+    if not m:
+        return ((0,), last)
+    return (tuple(int(n) for n in m.group(2).split(".")) if m.group(2) else (0,), m.group(3))
 
 
 def _unlabelled(text: str, label: str) -> str:
@@ -1117,15 +1461,48 @@ def _siblings_between(units: list[dict], a: str, b: str) -> list[str]:
 _TEXT_OPS = ("replace_text", "delete_text", "insert_text")
 
 
+_DASH = r"\s*[-–—]\s*"
+
+
 def _fragment(old: str, whole: bool) -> str:
     """A fragment to find; ``whole``: not as part of a longer word — "főispán"
-    is not in "főispánt", which a bill lists apart when it means it too."""
-    pat = re.escape(old)
+    is not in "főispánt", which a bill lists apart when it means it too.
+    A hyphen and a dash are one character here, with or without a space
+    around it: bills type „(1)-(1a)” and „76/A– 78.” for njt's "(1)–(1a)"
+    and "76/A–78."."""
+    if not re.search(r"\w", old):       # a bare dash or mark: as it stands
+        pat = re.escape(old)
+    else:
+        pat = "".join(r"\s?[-–—]\s?" if re.fullmatch(_DASH, p) else r"\s+" if p.isspace()
+                      else re.escape(p) for p in re.split(rf"({_DASH}|\s+)", old) if p)
     if whole and re.match(r"\w", old):
         pat = r"(?<!\w)" + pat
     if whole and re.search(r"\w$", old):
         pat += r"(?!\w)"
     return pat
+
+
+def _first_caseless(pat: str, old: str) -> str:
+    """A fragment pattern whose first letter matches in either case."""
+    ch = old[:1]
+    if not ch.isalpha():
+        return pat
+    lead = r"(?<!\w)"
+    i = pat.find(re.escape(ch), len(lead) if pat.startswith(lead) else 0)
+    return pat[:i] + f"[{ch.lower()}{ch.upper()}]" + pat[i + len(re.escape(ch)):] if i >= 0 else pat
+
+
+# A hyphen typed where the law sets a range with a dash: "(1)-(1b)", "a)-c)",
+# "76/E-78." — not one inside a word ("HUN-REN", "1-jétől").
+_RANGE_HYPHEN = re.compile(r"(?<=[)\.\dA-Z])\s?-\s?(?=[(\d]|[a-z]{1,3}\))")
+
+
+def _like_found(new: str, old: str, found: str) -> str:
+    """The new wording set the way the law sets the old one: where the law
+    sets a range with a dash, the bill's hyphenated ranges take one too."""
+    if "–" in found:
+        return _RANGE_HYPHEN.sub("–", new)
+    return new
 
 
 def _edit_texts(units: list[dict], idx: list[int], edits: list[dict]) -> list[bool]:
@@ -1141,12 +1518,15 @@ def _edit_texts(units: list[dict], idx: list[int], edits: list[dict]) -> list[bo
     whether each edit found its fragment."""
     found = [False] * len(edits)
     left = [None if e.get("all") else 1 for e in edits]   # None: no limit
-    for whole in (True, False):
+    for whole, caseless in ((True, False), (False, False), (True, True)):
         todo = sorted((k for k, e in enumerate(edits) if e["old"] and not found[k]),
                       key=lambda k: -len(edits[k]["old"]))
         if not todo:
             break
-        pat = re.compile("|".join(f"(?P<e{k}>{_fragment(edits[k]['old'], whole)})" for k in todo))
+        # last, the first letter in either case: a bill quotes "az új …"
+        # from a title that reads "Az új …"
+        frag = (lambda o, w: _first_caseless(_fragment(o, w), o)) if caseless else _fragment
+        pat = re.compile("|".join(f"(?P<e{k}>{frag(edits[k]['old'], whole)})" for k in todo))
 
         def sub(m: re.Match) -> str:
             k = int(m.lastgroup[1:])
@@ -1155,7 +1535,10 @@ def _edit_texts(units: list[dict], idx: list[int], edits: list[dict]) -> list[bo
             if left[k]:
                 left[k] -= 1
             found[k] = True
-            return edits[k]["new"]
+            new = _like_found(edits[k]["new"], edits[k]["old"], m.group(0))
+            if m.group(0)[:1].isupper() and edits[k]["old"][:1].islower():
+                new = new[:1].upper() + new[1:]
+            return new
 
         for i in idx:
             t = units[i]["text"]
@@ -1181,27 +1564,129 @@ def _steps(instrs: list[dict], doc: str) -> list[list[dict]]:
     return steps
 
 
+def _annex_place(units: list[dict], parent: str, part: str) -> str:
+    """Where a new annex point goes: a numbered one under the point its
+    number continues ("7.51." under "7.", where the annex has one)."""
+    lab = part[2:]
+    if part.startswith("MP") and "." in lab:
+        up = "@MP" + lab.rsplit(".", 1)[0]
+        hits = [u["jh"] for u in units if (u["jh"] or "").startswith(parent + "@")
+                and u["jh"].endswith(up)]
+        if len(hits) == 1:
+            return f"{hits[0]}@{part}"
+    return f"{parent}@{part}"
+
+
+def _heading_row(row: list) -> dict:
+    return {"jh": row[0], "cls": row[1], "label": row[2], "text": row[3], "fn": []}
+
+
+def _insert_sections(units: list[dict], full: list[str], new: str, res: dict) -> None:
+    """New units from a quoted block, one per target; new §s bring the
+    subtitles that stand between them ("… révén.\\n155/B. Különös szabályok")."""
+    chunks = _split_raw(new, full)
+    between: dict[str, list[list]] = {}
+    if all(jh.startswith("SZ") for jh in full):
+        for k in range(len(full) - 1):
+            chunks[k], head = _section_heading(chunks[k])
+            if head:
+                between[full[k + 1]] = _heading_units(head, full[k + 1][2:])
+    for jh, chunk in zip(full, chunks):
+        _insert_one(units, jh, norm(chunk))
+        res["touched"].append(jh)
+    for jh, rows in between.items():
+        # the subtitle a new § opens, before it
+        at = next((i for i, u in enumerate(units) if u["jh"] == jh), None)
+        if at is not None:
+            for row in reversed(rows):
+                units.insert(at, _heading_row(row))
+            res["touched"] += [row[0] for row in rows]
+
+
+def _replace_block(units: list[dict], ins: dict, res: dict) -> None:
+    """A subtitle (or chapter) replaced whole: "Az Szja tv. „Tevékenységi
+    kedvezmények” alcíme helyébe a következő alcím lép: „A három vagy több
+    gyermeket nevelő anyák kedvezménye 39. § …”". The heading keeps its place
+    and takes the new title; the §s it headed give way to the quoted ones,
+    which take their numbers' places (a § of the old block not quoted again is
+    gone)."""
+    jh = resolve(units, ins["refs"][0])
+    if not jh:
+        res["why"] = _not_found(ins["refs"][0], units)
+        return
+    at = next(i for i, u in enumerate(units) if u["jh"] == jh)
+    span = _heading_span(units, at)
+    title_at = next((i for i in span if units[i]["jh"] == f"{jh}@CIM"), at)
+    units[title_at] = {**units[title_at], "text": ins["title"]}
+    gone = []
+    for i in span:
+        if i != at and i != title_at:
+            if units[i]["cls"] == "szakasz" and units[i]["jh"]:
+                gone.append(units[i]["jh"])
+            units[i] = {**units[i], "text": "", "repealed": True}
+    res["touched"] += [jh] + gone
+    _insert_sections(units, ins["newrefs"], ins["new"], res)
+    res["ok"] = True
+
+
+def _insert_heading(units: list[dict], ins: dict, res: dict) -> None:
+    """A heading alone, placed by a §: "a 18/E. §-át megelőzően a következő
+    fejezetcímmel egészül ki: „II/B. Fejezet …”"."""
+    # "a 18/E. §-át megelőzően a 18/D. §-t követően": by whichever the law has
+    # (the 18/E. § may be one the bill itself adds later)
+    found = next(((jh, side) for ref, side in ins["anchors"]
+                  for jh in [resolve(units, ref)] if jh), None)
+    if not found:
+        res["why"] = _not_found(ins["anchors"][0][0], units)
+        return
+    idx = _subtree_idx(units, found[0])
+    at = idx[0] if found[1] == "before" else idx[-1] + 1
+    for row in reversed(ins["heading"]):
+        units.insert(at, _heading_row(row))
+    res["touched"] += [row[0] for row in ins["heading"]]
+    res["ok"] = True
+
+
 def apply(units: list[dict], instrs: list[dict], doc: str) -> tuple[list[dict], list[dict]]:
     """Apply a bill's instructions for one law. Returns the edited units and a
     log entry per instruction: ``{ins, ok, touched, why}``."""
+    base = units
     units = [dict(u) for u in units]
     log: list[dict] = []
     for step in _steps(instrs, doc):
         ins = step[0]
         op = ins["op"]
         if op in _TEXT_OPS:
-            _apply_text(units, step, log)
+            _apply_text(units, step, log, base)
             continue
         res = {"ins": ins, "ok": False, "touched": [], "why": None}
         log.append(res)
-        if op in ("replace", "repeal", "append_sentence"):
+        if op == "replace_block":
+            _replace_block(units, ins, res)
+        elif op == "insert_heading":
+            _insert_heading(units, ins, res)
+        elif op in ("replace", "repeal", "append_sentence"):
             hits = 0
             refs, parts = _spread(units, ins)
             for k, ref in enumerate(refs):
                 part = parts[k]
                 jh = resolve(units, ref)
+                if not jh and op != "append_sentence" and not part:
+                    inl = _inline(units, ref)
+                    if inl:
+                        # a sub-point set inside its parent's text
+                        i, s, e = inl
+                        t = units[i]["text"]
+                        if op == "repeal":
+                            units[i] = {**units[i], "text": _inline_repeal(t, s, e)}
+                        else:
+                            chunk = split_units(ins["new"], refs)[k]
+                            units[i] = {**units[i], "text": norm(t[:s] + chunk + " " + t[e:])}
+                        res["touched"].append(units[i]["jh"])
+                        hits += 1
+                        continue
                 if not jh:
-                    res["why"] = _not_found(ref)
+                    res["why"] = _not_found(ref, units)
                     continue
                 if op == "replace":
                     chunk = split_units(ins["new"], refs)[k]
@@ -1220,6 +1705,8 @@ def apply(units: list[dict], instrs: list[dict], doc: str) -> tuple[list[dict], 
                                 and text.casefold().startswith(head.casefold()):
                             text = text[len(head):].strip()
                         units[idx[0]] = {**u, "text": text}
+                        if u["jh"] and u["jh"] != jh and not u["jh"].startswith(jh + "@"):
+                            jh = u["jh"]    # a sub-chapter's title: the subtitle after it
                     elif idx:
                         units[idx[0]] = _new_unit(jh, chunk)
                         for i in reversed(idx[1:]):
@@ -1243,33 +1730,24 @@ def apply(units: list[dict], instrs: list[dict], doc: str) -> tuple[list[dict], 
             res["ok"] = hits > 0 and hits == len(refs)
         elif op == "insert":
             parent = ins["parent"]
-            full = [nr if nr.startswith("SZ") or not parent or parent[:2] in ("FE", "AC")
-                    else f"{parent}@{nr}" for nr in ins["newrefs"]]
-            chunks = _split_raw(ins["new"], full)
-            between: dict[str, list[list]] = {}
-            if all(jh.startswith("SZ") for jh in full):
-                for k in range(len(full) - 1):
-                    chunks[k], head = _section_heading(chunks[k])
-                    if head:
-                        between[full[k + 1]] = _heading_units(head, full[k + 1][2:])
-            for jh, chunk in zip(full, chunks):
-                _insert_one(units, jh, norm(chunk))
-                res["touched"].append(jh)
-            for jh, rows in between.items():
-                # the subtitle a new § opens, before it
-                at = next((i for i, u in enumerate(units) if u["jh"] == jh), None)
-                if at is not None:
-                    for row in reversed(rows):
-                        units.insert(at, {"jh": row[0], "cls": row[1], "label": row[2],
-                                          "text": row[3], "fn": []})
-                    res["touched"] += [row[0] for row in rows]
+            if parent.startswith("MEL"):
+                # into an annex: its points as njt's annex units are addressed
+                parent = _resolve_annex(units, annex_id(parent))
+                if not parent:
+                    res["why"] = _not_found(ins["parent"])
+                    continue
+                full = [_annex_place(units, parent, annex_id("MEL@" + nr).split("@", 1)[1])
+                        for nr in ins["newrefs"]]
+            else:
+                full = [nr if nr.startswith("SZ") or not parent or parent[:2] in ("FE", "AC")
+                        else f"{parent}@{nr}" for nr in ins["newrefs"]]
+            _insert_sections(units, full, ins["new"], res)
             if ins.get("heading"):
                 # a new subtitle or chapter: its heading before its first §
                 at = next((i for i, u in enumerate(units) if u["jh"] == full[0]), None)
                 if at is not None:
                     for row in reversed(ins["heading"]):
-                        units.insert(at, {"jh": row[0], "cls": row[1], "label": row[2],
-                                          "text": row[3], "fn": []})
+                        units.insert(at, _heading_row(row))
                     res["touched"] += [row[0] for row in ins["heading"]]
             res["ok"] = True
         else:
@@ -1277,15 +1755,24 @@ def apply(units: list[dict], instrs: list[dict], doc: str) -> tuple[list[dict], 
     return units, log
 
 
-def _not_found(ref: str) -> str:
-    # Annexes are tables on njt and are not read as units (yet).
-    return "melléklet" if "MEL" in ref else f"nem található: {njt.unit_label(ref) or ref}"
+def _not_found(ref: str, units: list[dict] | None = None) -> str:
+    why = f"nem található: {njt.unit_label(annex_id(ref)) or ref}"
+    meant = _by_label(units, re.sub(r"^([^@]+)@BE0@", r"\1@", ref), skip=True) if units else None
+    return f"{why} (talán: {njt.unit_label(meant)})" if meant else why
 
 
-def _apply_text(units: list[dict], step: list[dict], log: list[dict]) -> None:
-    """One sentence's text edits (:func:`_steps`), on each of its targets."""
+def _apply_text(units: list[dict], step: list[dict], log: list[dict],
+                base: list[dict] | None = None) -> None:
+    """One sentence's text edits (:func:`_steps`), on each of its targets.
+
+    A fragment no longer there because an earlier provision of the same bill
+    rewrote the unit with the new wording already in it ("6. § (4)" replaces
+    27/D. § (8) whole, "17. § k)" then swaps a phrase of the old (8) for what
+    the new one says) is taken as made: the bill says it twice."""
     results = [{"ins": ins, "ok": False, "touched": [], "why": None} for ins in step]
+    rewritten = {jh for res in log for jh in res["touched"]}
     log += results
+    base = base or []
     edits = []
     for ins in step:
         if ins["op"] == "insert_text":
@@ -1297,16 +1784,38 @@ def _apply_text(units: list[dict], step: list[dict], log: list[dict]) -> None:
     hits = [0] * len(step)
     for k, ref in enumerate(refs):
         jh = resolve(units, ref)
-        if not jh:
+        inl = _inline(units, ref) if not jh and not parts[k] else None
+        if inl:
+            # a sub-point set inside its parent's text: the edit is made there
+            i, s, e = inl
+            t = units[i]["text"]
+            seg = [{"text": t[s:e]}]
+            found = _edit_texts(seg, [0], edits)
+            units[i] = {**units[i], "text": norm(t[:s] + seg[0]["text"] + " " + t[e:])}
+            jh, label = units[i]["jh"], njt.unit_label(annex_id(ref))
+        elif not jh:
             for res in results:
-                res["why"] = _not_found(ref)
+                res["why"] = _not_found(ref, units)
             continue
-        found = _edit_texts(units, _targets(units, jh, parts[k]), edits)
-        for res, ok in zip(results, found):
+        else:
+            tg = _targets(units, jh, parts[k])
+            found = _edit_texts(units, tg, edits)
+            label = njt.unit_label(jh)
+            again = jh in rewritten or _ancestor_in(jh, rewritten)
+            if again:
+                found = [ok or bool(e["new"] and e["old"] and any(
+                    norm(e["new"]) in units[i]["text"] for i in tg)) for ok, e in zip(found, edits)]
+        for res, ok, e in zip(results, found, edits):
             if ok:
                 res["touched"].append(jh)
+            elif not inl and again and e["old"] and any(
+                    re.search(_fragment(e["old"], False), u["text"])
+                    for u in base if u["jh"] == jh or (u["jh"] or "").startswith(jh + "@")):
+                # in the law as it stands, but another provision of the bill
+                # rewrites it first (each starting on its own day, as a rule)
+                res["why"] = f"a szövegrészt a javaslat egy másik rendelkezése már módosítja: {label}"
             else:
-                res["why"] = f"a szövegrész nem található: {njt.unit_label(jh)}"
+                res["why"] = f"a szövegrész nem található: {label}"
         hits = [h + ok for h, ok in zip(hits, found)]
     for res, h in zip(results, hits):
         res["ok"] = h > 0 and h == len(refs)

@@ -7,6 +7,7 @@ dependencies = ["playwright>=1.45,<2"]
 
 [project.optional-dependencies]
 video = ["yt-dlp>=2024.10.22"]
+ssh = ["paramiko>=3,<4"]
 test = ["pytest>=7"]
 
 [project.scripts]

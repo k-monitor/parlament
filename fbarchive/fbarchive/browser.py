@@ -28,11 +28,13 @@ import sqlite3
 import threading
 import time
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Callable
 from urllib.parse import parse_qs
 
 from .config import BrowserConfig
+from .ssh_proxy import SSHProxy, SSHProxyError
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +103,33 @@ def _urllib_get(url: str, proxy: str | None, user_agent: str | None) -> tuple[in
             return r.status, r.headers.get("Content-Type"), r.read()
     except urllib.error.HTTPError as e:
         return e.code, e.headers.get("Content-Type") if e.headers else None, b""
+
+
+@contextmanager
+def egress(cfg: BrowserConfig):
+    """The browser config to launch with, for as long as the block runs: ``cfg``
+    itself, or — when the SSH tunnel is configured (``PARLAMONITOR_SSH_HOST``) — a
+    copy whose ``proxy`` is the tunnel's local end, so the browser, the media
+    downloads and yt-dlp all leave from the SSH host. The tunnel wins over
+    ``FBARCHIVE_PROXY``.
+
+    It fails closed (:class:`SSHProxyError`): a half-configured or unreachable
+    tunnel never falls back to the direct route, since the logged-in session
+    suddenly coming from another IP is exactly what the tunnel is there to avoid."""
+    if cfg.ssh_host and not cfg.ssh_key:
+        raise SSHProxyError("PARLAMONITOR_SSH_HOST is set but PARLAMONITOR_SSH_KEY is not")
+    tunnel = SSHProxy.from_config(cfg)
+    if tunnel is None:
+        yield cfg
+        return
+    if cfg.proxy:
+        logger.warning("FBARCHIVE_PROXY is ignored: the SSH tunnel (PARLAMONITOR_SSH_HOST) "
+                       "takes its place")
+    tunnel.start()
+    try:
+        yield replace(cfg, proxy=tunnel.requests_proxies()["https"])
+    finally:
+        tunnel.close()
 
 
 class Capture:
@@ -329,6 +358,12 @@ class BrowserSession:
         except OSError:
             pass
         w, h = self.cfg.viewport
+        args = ["--disable-blink-features=AutomationControlled",
+                "--disable-features=Translate,MediaRouter"]
+        if self.cfg.proxy:
+            # WebRTC's UDP does not go through an HTTP proxy, and would show Facebook
+            # the real address the proxy (or the SSH tunnel) is there to hide
+            args.append("--force-webrtc-ip-handling-policy=disable_non_proxied_udp")
         self.context = chromium.launch_persistent_context(
             user_data_dir=str(self.profile_dir),
             executable_path=exe,
@@ -338,8 +373,7 @@ class BrowserSession:
             timezone_id=self.cfg.timezone,
             viewport={"width": w, "height": h},
             proxy=_proxy(self.cfg.proxy),
-            args=["--disable-blink-features=AutomationControlled",
-                  "--disable-features=Translate,MediaRouter"],
+            args=args,
             ignore_default_args=["--enable-automation"],
         )
         self.user_agent = ua

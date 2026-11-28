@@ -3,3 +3,6 @@
 playwright>=1.45,<2
 # Optional: only for `--media all` (video download; also needs ffmpeg).
 yt-dlp>=2024.10.22
+# Optional: only for the SSH tunnel (PARLAMONITOR_SSH_HOST); imported lazily.
+# Same pin as Parlamonitor's scraper, whose ssh_proxy.py this copies.
+paramiko>=3,<4

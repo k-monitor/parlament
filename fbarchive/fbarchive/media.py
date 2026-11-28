@@ -82,8 +82,11 @@ def ytdlp_available() -> bool:
 
 
 def download_videos(store, cookies: list[dict], videos_root: Path, fetch: Fetcher | None, *,
-                    page_url: str | None = None, limit: int = 10, max_mb: int = 500) -> int:
-    """Download the videos of archived posts (``--media all``)."""
+                    page_url: str | None = None, limit: int = 10, max_mb: int = 500,
+                    proxy: str | None = None) -> int:
+    """Download the videos of archived posts (``--media all``). ``proxy`` is the
+    browser's (``FBARCHIVE_PROXY`` or the SSH tunnel): yt-dlp sends the account's
+    cookies, so it must leave from the same address as the browser."""
     rows = store.pending_videos(page_url, limit=limit)
     if not rows:
         return 0
@@ -98,7 +101,8 @@ def download_videos(store, cookies: list[dict], videos_root: Path, fetch: Fetche
             src = row["fb_page_url"] or row["post_url"]
             try:
                 if ytdlp_available() and src:
-                    path = _ytdlp(src, target_dir, row["fb_id"] or row["media_key"], cookie_file, max_mb)
+                    path = _ytdlp(src, target_dir, row["fb_id"] or row["media_key"], cookie_file,
+                                  max_mb, proxy)
                 elif fetch and row["source_url"] and ".mp4" in row["source_url"]:
                     status, ctype, body = fetch(row["source_url"])
                     if status != 200 or not body:
@@ -116,11 +120,14 @@ def download_videos(store, cookies: list[dict], videos_root: Path, fetch: Fetche
     return done
 
 
-def _ytdlp(url: str, target_dir: Path, name: str, cookie_file: Path, max_mb: int) -> Path:
+def _ytdlp(url: str, target_dir: Path, name: str, cookie_file: Path, max_mb: int,
+           proxy: str | None = None) -> Path:
     out_tmpl = str(target_dir / f"{name}.%(ext)s")
     cmd = ["yt-dlp", "--no-progress", "--no-playlist", "--cookies", str(cookie_file),
            "--max-filesize", f"{max_mb}M", "--write-info-json", "--no-write-comments",
            "-f", "bv*+ba/b", "--merge-output-format", "mp4", "-o", out_tmpl, url]
+    if proxy:
+        cmd[1:1] = ["--proxy", proxy]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
     if proc.returncode != 0:
         raise RuntimeError((proc.stderr or proc.stdout or "yt-dlp failed").strip().splitlines()[-1])

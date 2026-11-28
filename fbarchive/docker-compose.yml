@@ -31,11 +31,29 @@ services:
       FBARCHIVE_INTERVAL: ${FBARCHIVE_INTERVAL:-6h}
       FBARCHIVE_COMMENTS: ${FBARCHIVE_COMMENTS:-dialog}
       FBARCHIVE_PROXY: ${FBARCHIVE_PROXY:-}
+      # Optional SSH tunnel, configured exactly like Parlamonitor's sync service
+      # (the PARLAMONITOR_SSH_* lines of its .env can be pasted here unchanged):
+      # the browser, media downloads and yt-dlp then all leave from the SSH host,
+      # so the logged-in session always comes from that one IP. Active once
+      # SSH_HOST is set; the key is bind-mounted read-only below. Fails closed: a
+      # tunnel that will not come up stops the run (retried within the hour), it
+      # never falls back to the direct route. Legacy `ssh-rsa` servers are handled.
+      PARLAMONITOR_SSH_HOST: ${PARLAMONITOR_SSH_HOST:-}
+      PARLAMONITOR_SSH_PORT: ${PARLAMONITOR_SSH_PORT:-22}
+      PARLAMONITOR_SSH_USER: ${PARLAMONITOR_SSH_USER:-}
+      # Fixed in-container path of the key mounted below (a plain literal, as in the
+      # main compose file). Harmless when SSH is off: only read once SSH_HOST is set.
+      PARLAMONITOR_SSH_KEY: /run/secrets/ssh_key
+      PARLAMONITOR_SSH_KEY_PASSPHRASE: ${PARLAMONITOR_SSH_KEY_PASSPHRASE:-}
+      PARLAMONITOR_SSH_KNOWN_HOSTS: ${PARLAMONITOR_SSH_KNOWN_HOSTS:-}
       TZ: Europe/Budapest
     volumes:
       - ./fbdata:/data:z
       - ${FBARCHIVE_PAGES_CSV:-./hungarian_mps_2026-2030_facebook.csv}:/config/pages.csv:ro,z
       - ./cookies.txt:/config/cookies.txt:ro,z
+      # SSH tunnel private key (host path: PARLAMONITOR_SSH_KEY_FILE in .env). No `z`
+      # here: with SSH off it falls back to /dev/null, which must not be relabelled.
+      - ${PARLAMONITOR_SSH_KEY_FILE:-/dev/null}:/run/secrets/ssh_key:ro
     # Chromium needs more shared memory than Docker's 64 MB default
     shm_size: 1gb
     command: ["daemon"]

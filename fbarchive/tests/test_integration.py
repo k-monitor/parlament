@@ -352,3 +352,57 @@ def test_before_auto_resumes_the_timeline_by_query(env):
     assert store.post("1006")["text"] == "Poszt 1006 szövege #parlament"
     assert store.post("1006")["reactions"] == 42                # its deferred feedback patch
     store.close()
+
+
+def test_a_run_through_the_ssh_tunnel(env, monkeypatch):
+    """With PARLAMONITOR_SSH_* set, everything the run fetches — pages, GraphQL,
+    media — goes through the tunnel: a real Chromium and the tunnel's real local
+    proxy, over a stand-in SSH transport that connects wherever each
+    ``direct-tcpip`` channel asks, as the SSH host would (loopback only: Chromium's
+    own background calls to Google get refused rather than leave the machine)."""
+    import socket
+    from dataclasses import replace
+
+    from fbarchive.ssh_proxy import SSHProxy
+
+    from .test_ssh_proxy import _SockChannel
+
+    fb, paths, opts, bcfg = env
+    channels = []
+
+    class _Direct:
+        def is_active(self):
+            return True
+
+        def close(self):
+            pass
+
+        def open_channel(self, kind, dest, src):
+            channels.append(dest)
+            if dest[0] != "127.0.0.1":
+                raise OSError(f"test: no network ({dest[0]})")
+            return _SockChannel(socket.create_connection(dest, timeout=10))
+
+    def connect(self):
+        self._transport = self._client = _Direct()
+
+    accepted = []
+    get_request = fb._server.get_request
+
+    def counting_get_request():
+        conn = get_request()
+        accepted.append(conn[1])
+        return conn
+
+    monkeypatch.setattr(fb._server, "get_request", counting_get_request)
+    monkeypatch.setattr(SSHProxy, "_connect_transport", connect)
+    bcfg = replace(bcfg, ssh_host="tunnel.example", ssh_user="u", ssh_key="/k")
+    res = run_once(paths, opts, bcfg, _fast(comments="dialog"))
+    assert res["status"] == "ok", res
+    assert res["posts_new"] == 10 and res["media_downloaded"] > 0
+    port = int(fb.base.rsplit(":", 1)[1])
+    to_mock = [d for d in channels if d[0] == "127.0.0.1"]
+    assert to_mock and {d[1] for d in to_mock} == {port}
+    # every connection the mock accepted was one of the tunnel's channels: the
+    # browser, its GraphQL queries and the media downloads all went through it
+    assert len(accepted) == len(to_mock)

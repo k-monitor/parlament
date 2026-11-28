@@ -284,7 +284,7 @@ class Crawler:
         if cfg.media == "all":
             res.media_downloaded += download_videos(
                 self.store, self.session.current_cookies(), self.paths.videos, self.session.fetch,
-                page_url=url, max_mb=cfg.video_max_mb)
+                page_url=url, max_mb=cfg.video_max_mb, proxy=self.session.cfg.proxy)
         self.store.commit()
         logger.info("%s: %d posts seen, %d new, %d changed, %d comments, %d files (%s)%s",
                     url, res.posts_seen, res.posts_new, res.posts_changed, res.comments_new,

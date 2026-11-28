@@ -12,6 +12,19 @@ Environment variables (flags override them):
     FBARCHIVE_TIMEZONE     browser time zone, also the daemon's clock   (Europe/Budapest)
     FBARCHIVE_AT           daemon: one run a day at this time (HH:MM)   (unset: every --interval)
     FBARCHIVE_COMMENTS     how comments are read: off|feed|permalink|dialog  (permalink)
+
+SSH tunnel — the same variables as Parlamonitor's scraper, so its .env lines can
+be pasted unchanged. On once PARLAMONITOR_SSH_HOST is set; then everything the
+archiver fetches (browser, media, yt-dlp) leaves from the SSH host, and wins over
+FBARCHIVE_PROXY. It fails closed: no tunnel, no run.
+
+    PARLAMONITOR_SSH_HOST            the SSH host                        (unset: off)
+    PARLAMONITOR_SSH_PORT                                                (22)
+    PARLAMONITOR_SSH_USER
+    PARLAMONITOR_SSH_KEY             path of the private key
+    PARLAMONITOR_SSH_KEY_PASSPHRASE  if the key is encrypted
+    PARLAMONITOR_SSH_KNOWN_HOSTS     known_hosts path to check the host key against
+                                     (unset: any host key is accepted)
 """
 
 from __future__ import annotations
@@ -131,6 +144,13 @@ class BrowserConfig:
     user_agent: str | None = None
     viewport: tuple[int, int] = (1280, 1800)
     nav_timeout_s: float = 60.0
+    # SSH tunnel (fbarchive/ssh_proxy.py), from Parlamonitor's PARLAMONITOR_SSH_* variables
+    ssh_host: str | None = None
+    ssh_port: int = 22
+    ssh_user: str | None = None
+    ssh_key: str | None = None              # path to the private key file
+    ssh_key_passphrase: str | None = None
+    ssh_known_hosts: str | None = None      # path; None -> any host key is accepted
 
     @classmethod
     def from_env(cls) -> "BrowserConfig":
@@ -141,6 +161,12 @@ class BrowserConfig:
             locale=env("FBARCHIVE_LOCALE", "hu-HU") or "hu-HU",
             timezone=env("FBARCHIVE_TIMEZONE", "Europe/Budapest") or "Europe/Budapest",
             user_agent=env("FBARCHIVE_USER_AGENT"),
+            ssh_host=env("PARLAMONITOR_SSH_HOST"),
+            ssh_port=int(env("PARLAMONITOR_SSH_PORT", "22") or 22),
+            ssh_user=env("PARLAMONITOR_SSH_USER"),
+            ssh_key=env("PARLAMONITOR_SSH_KEY"),
+            ssh_key_passphrase=env("PARLAMONITOR_SSH_KEY_PASSPHRASE"),
+            ssh_known_hosts=env("PARLAMONITOR_SSH_KNOWN_HOSTS"),
         )
 
 

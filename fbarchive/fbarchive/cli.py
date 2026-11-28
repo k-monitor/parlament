@@ -390,7 +390,11 @@ def main(argv: list[str] | None = None) -> int:
         return 130
     except Exception as e:  # noqa: BLE001
         from .runner import LockBusy
+        from .ssh_proxy import SSHProxyError
         if isinstance(e, LockBusy):
             logger.error("%s", e)
             return 3
+        if isinstance(e, SSHProxyError):
+            logger.error("SSH tunnel: %s", e)
+            return 4
         raise

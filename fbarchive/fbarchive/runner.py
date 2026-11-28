@@ -23,12 +23,13 @@ from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .browser import (BrowserSession, LoginRequired, TemporarilyBlocked, Watchdog,
-                      check_landing, tab)
+                      check_landing, egress, tab)
 from .config import BrowserConfig, CrawlConfig, Paths
 from .cookies import CookieError, account_id, expired, load_cookies, missing_required
 from .crawler import Crawler
 from .media import download_pending
 from .pages import read_pages_csv
+from .ssh_proxy import SSHProxyError
 from .store import Store
 
 try:
@@ -129,57 +130,59 @@ def run_once(paths: Paths, opts: RunOptions, bcfg: BrowserConfig, ccfg: CrawlCon
             totals = dict(pages_ok=0, pages_failed=0, posts_new=0, posts_changed=0,
                           comments_new=0, media_downloaded=0)
             status, error = "ok", None
-            def open_session() -> BrowserSession:
-                sess = BrowserSession(bcfg, paths.profile, cookies,
-                                      str(opts.cookies) if opts.cookies else None)
-                sess.__enter__()
-                if cookies and not sess.current_cookie("c_user"):
-                    logger.warning("the browser has no c_user cookie after import — "
-                                   "not logged in")
-                return sess
-
             watchdog = Watchdog(ccfg.page_timeout_s, paths.db)
             sess = None
             try:
-                sess = open_session()
-                try:
-                    crawler = Crawler(sess, store, paths, ccfg)
-                    for i, p in enumerate(pages):
-                        if i:
-                            sess.pause(ccfg.page_delay)
-                        logger.info("[%d/%d] %s (%s)", i + 1, len(pages), p["page_url"],
-                                    p["rep_names"] or "?")
-                        watchdog.arm(sess, p["page_url"])
-                        try:
-                            if opts.mode == "verify":
-                                res = crawler.verify_page(p, days=opts.verify_days,
-                                                          limit=opts.verify_limit, run_id=run_id)
-                            else:
-                                res = crawler.crawl_page(p, run_id)
-                        finally:
-                            hung = watchdog.disarm()
-                        if hung:
-                            # whatever it was waiting on, the browser is gone: note why,
-                            # start a fresh one and carry on with the next page
-                            res.status = "error"
-                            store.update_page(p["page_url"], status="error", last_error=(
-                                f"timed out after {ccfg.page_timeout_s / 60:.0f} min; "
-                                f"browser restarted ({res.error or 'no error'})"))
-                            store.commit()
-                            sess.close_quietly()
-                            sess = open_session()
-                            crawler = Crawler(sess, store, paths, ccfg)
-                        totals["pages_ok" if res.status == "ok" else "pages_failed"] += 1
-                        for k in ("posts_new", "posts_changed", "comments_new", "media_downloaded"):
-                            totals[k] += getattr(res, k)
-                    # images of earlier runs that failed transiently
-                    if ccfg.media != "off":
-                        totals["media_downloaded"] += download_pending(
-                            store, sess.fetch, paths.media, limit=200)
-                finally:
-                    watchdog.disarm()
-                    if sess is not None:
-                        sess.__exit__(None, None, None)
+                # one tunnel for the whole run, browser restarts included
+                with egress(bcfg) as launch_cfg:
+                    def open_session() -> BrowserSession:
+                        sess = BrowserSession(launch_cfg, paths.profile, cookies,
+                                              str(opts.cookies) if opts.cookies else None)
+                        sess.__enter__()
+                        if cookies and not sess.current_cookie("c_user"):
+                            logger.warning("the browser has no c_user cookie after import — "
+                                           "not logged in")
+                        return sess
+
+                    sess = open_session()
+                    try:
+                        crawler = Crawler(sess, store, paths, ccfg)
+                        for i, p in enumerate(pages):
+                            if i:
+                                sess.pause(ccfg.page_delay)
+                            logger.info("[%d/%d] %s (%s)", i + 1, len(pages), p["page_url"],
+                                        p["rep_names"] or "?")
+                            watchdog.arm(sess, p["page_url"])
+                            try:
+                                if opts.mode == "verify":
+                                    res = crawler.verify_page(p, days=opts.verify_days,
+                                                              limit=opts.verify_limit, run_id=run_id)
+                                else:
+                                    res = crawler.crawl_page(p, run_id)
+                            finally:
+                                hung = watchdog.disarm()
+                            if hung:
+                                # whatever it was waiting on, the browser is gone: note why,
+                                # start a fresh one and carry on with the next page
+                                res.status = "error"
+                                store.update_page(p["page_url"], status="error", last_error=(
+                                    f"timed out after {ccfg.page_timeout_s / 60:.0f} min; "
+                                    f"browser restarted ({res.error or 'no error'})"))
+                                store.commit()
+                                sess.close_quietly()
+                                sess = open_session()
+                                crawler = Crawler(sess, store, paths, ccfg)
+                            totals["pages_ok" if res.status == "ok" else "pages_failed"] += 1
+                            for k in ("posts_new", "posts_changed", "comments_new", "media_downloaded"):
+                                totals[k] += getattr(res, k)
+                        # images of earlier runs that failed transiently
+                        if ccfg.media != "off":
+                            totals["media_downloaded"] += download_pending(
+                                store, sess.fetch, paths.media, limit=200)
+                    finally:
+                        watchdog.disarm()
+                        if sess is not None:
+                            sess.__exit__(None, None, None)
             except LoginRequired as e:
                 status, error = "login_required", str(e)
                 logger.error("Facebook wants a login/checkpoint (%s). Log in with the account "
@@ -188,6 +191,10 @@ def run_once(paths: Paths, opts: RunOptions, bcfg: BrowserConfig, ccfg: CrawlCon
             except TemporarilyBlocked as e:
                 status, error = "blocked", str(e)
                 logger.error("Facebook rate-limited the account (%s). Stopping this run.", e)
+            except SSHProxyError as e:
+                status, error = "tunnel_down", str(e)
+                logger.error("SSH tunnel: %s. Not crawling without it (the session would come "
+                             "from another IP). Stopping this run.", e)
             except KeyboardInterrupt:
                 status, error = "interrupted", "KeyboardInterrupt"
                 raise
@@ -279,6 +286,9 @@ def daemon(paths: Paths, opts: RunOptions, bcfg: BrowserConfig, ccfg: CrawlConfi
         elif status == "blocked":
             blocked_backoff = min(blocked_backoff * 2, 86400)
             wait = blocked_backoff
+        elif status == "tunnel_down":
+            # nothing was crawled: try again within the hour rather than lose a day
+            wait = min(3600.0, interval_s if at is None else until_next_slot())
         else:
             blocked_backoff = interval_s
             wait = interval_s if at is None else until_next_slot()
@@ -289,8 +299,8 @@ def check_login(paths: Paths, cookies_path: Path | None, bcfg: BrowserConfig) ->
     """Open facebook.com with the cookies and report whether it is logged in."""
     paths.ensure()
     cookies = _load_cookies(cookies_path)
-    with run_lock(paths.lock):
-        with BrowserSession(bcfg, paths.profile, cookies,
+    with run_lock(paths.lock), egress(bcfg) as launch_cfg:
+        with BrowserSession(launch_cfg, paths.profile, cookies,
                             str(cookies_path) if cookies_path else None) as sess:
             with tab(sess) as page:
                 page.goto("https://www.facebook.com/", wait_until="domcontentloaded")

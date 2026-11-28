@@ -121,3 +121,8 @@ def test_a_login_problem_backs_off_instead_of_waiting_a_day(monkeypatch, tmp_pat
 def test_without_at_it_keeps_the_interval(monkeypatch, tmp_path):
     paths = _paths(tmp_path, [(NOW - timedelta(hours=1), 2, "ok")])
     assert _drive(monkeypatch, paths, NOW, at=None) == ["run", 6 * 3600, "run", 6 * 3600]
+
+
+def test_a_down_ssh_tunnel_is_retried_within_the_hour(monkeypatch, tmp_path):
+    did = _drive(monkeypatch, Paths(tmp_path), NOW, statuses=("tunnel_down", "ok"))
+    assert did == ["run", 3600, "run", TO_4AM]   # (the clock is frozen)

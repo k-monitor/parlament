@@ -263,6 +263,34 @@ Environment: `FBARCHIVE_DATA_DIR`, `FBARCHIVE_PAGES`, `FBARCHIVE_COOKIES`,
 `FBARCHIVE_LOCALE` (hu-HU), `FBARCHIVE_TIMEZONE` (Europe/Budapest; also the clock
 `--at` follows).
 
+### Through an SSH host
+
+To make the logged-in session always come from one known IP, whatever machine
+the archiver runs on, it can send everything through an SSH host: the browser,
+the media downloads and yt-dlp. It is the same tunnel as Parlamonitor's
+scraper (`fbarchive/ssh_proxy.py` is a copy of `scraper/parlamonitor/ssh_proxy.py`),
+configured by the same variables, so the lines of Parlamonitor's `.env` can be
+pasted into this directory's `.env` as they are:
+
+```bash
+PARLAMONITOR_SSH_HOST=ssh.example.org
+PARLAMONITOR_SSH_PORT=22
+PARLAMONITOR_SSH_USER=someuser
+PARLAMONITOR_SSH_KEY_FILE=/home/me/.ssh/tunnel_key   # Docker: host path, mounted read-only
+# PARLAMONITOR_SSH_KEY=/home/me/.ssh/tunnel_key      # without Docker: the key's path
+# PARLAMONITOR_SSH_KEY_PASSPHRASE=…                  # if the key is encrypted
+# PARLAMONITOR_SSH_KNOWN_HOSTS=/path/known_hosts     # else any host key is accepted
+```
+
+It needs `paramiko` (in `requirements.txt` and the image). It is on once
+`PARLAMONITOR_SSH_HOST` is set, and then takes the place of `FBARCHIVE_PROXY`.
+It fails closed: if the tunnel will not come up, the run stops with status
+`tunnel_down` (`status` shows the SSH error) and the daemon tries again within
+the hour; it never falls back to the direct route. A tunnel that drops during a
+run is re-dialled. With any proxy, Chromium's WebRTC is kept off non-proxied UDP,
+which would otherwise reveal the real address. `check-login` goes through the
+tunnel as well, so it also checks that the tunnel works.
+
 ## Web UI
 
 ```bash

@@ -52,8 +52,10 @@ def _common(p: argparse.ArgumentParser) -> None:
 
 def _browser(p: argparse.ArgumentParser) -> None:
     p.add_argument("--cookies", default=env("FBARCHIVE_COOKIES"),
-                   help="cookie export of the Facebook account: cookies.txt, Cookie-Editor JSON, "
-                        "Playwright storage state, or a one-line Cookie header [FBARCHIVE_COOKIES]")
+                   help="cookie export of a Facebook account: cookies.txt, Cookie-Editor JSON, "
+                        "Playwright storage state, or a one-line Cookie header. Without it the "
+                        "crawl is logged out: posts are found in each page's Page Plugin feed "
+                        "and read from their own pages [FBARCHIVE_COOKIES]")
     p.add_argument("--headful", action="store_true", help="show the browser window")
     p.add_argument("--chromium", default=env("FBARCHIVE_CHROMIUM"),
                    help="path of a Chromium binary to use [FBARCHIVE_CHROMIUM]")
@@ -81,7 +83,9 @@ def _crawl(p: argparse.ArgumentParser) -> None:
                    help="start the timeline at this date (YYYY-MM-DD) instead of the newest post, "
                         "paging it with the timeline's own query rather than scrolling; 'auto' = "
                         "just before the oldest post archived so far, i.e. resume a backfill. "
-                        "Implies --backfill; --max-scrolls counts query pages (3 posts each)")
+                        "Implies --backfill; --max-scrolls counts query pages (3 posts each). "
+                        "Logged out: a backfill through the plugin feed from the top, posts "
+                        "newer than DATE skipped")
     g = p.add_argument_group("comments")
     g.add_argument("--comments", choices=COMMENT_MODES,
                    default=env("FBARCHIVE_COMMENTS", "permalink"),
@@ -91,7 +95,8 @@ def _crawl(p: argparse.ArgumentParser) -> None:
                         "too, unless it has no comments yet or the timeline already showed the "
                         "page's own); dialog = the same posts, read with the one query the site "
                         "sends for a post's dialog (~1 s instead of ~20 s per post; a post's page "
-                        "is still opened when the query does not answer)")
+                        "is still opened when the query does not answer). Logged out, dialog "
+                        "means permalink")
     g.add_argument("--comments-max-age", default="7d",
                    help="do not read the comments of posts older than this (default 7d; 0 = no "
                         "limit, e.g. to read a backfill's history)")
@@ -109,6 +114,11 @@ def _crawl(p: argparse.ArgumentParser) -> None:
     g = p.add_argument_group("politeness")
     g.add_argument("--page-delay", default="10-30", help="pause between pages, seconds (default 10-30)")
     g.add_argument("--scroll-delay", default="2.5-5", help="pause between scrolls (default 2.5-5)")
+    g.add_argument("--loads-per-hour", type=float,
+                   default=float(env("FBARCHIVE_LOADS_PER_HOUR", "60") or 60),
+                   help="logged out: load at most this many Facebook pages / feed requests an "
+                        "hour, on average (default 60, FBARCHIVE_LOADS_PER_HOUR; 0 = no cap). "
+                        "Facebook walls off an IP that loads much faster, for hours")
     g.add_argument("--page-timeout", default="30m",
                    help="restart the browser and move on when one page takes longer than this "
                         "(default 30m; 0 = never)")
@@ -140,7 +150,7 @@ def _crawl_config(a) -> CrawlConfig:
         media=a.media, video_max_mb=a.video_max_mb,
         screenshots=a.screenshots, page_delay=parse_range(a.page_delay),
         scroll_delay=parse_range(a.scroll_delay), max_pages=a.max_pages, debug=a.debug,
-        page_timeout_s=parse_duration(a.page_timeout))
+        page_timeout_s=parse_duration(a.page_timeout), loads_per_hour=a.loads_per_hour)
 
 
 def _browser_config(a) -> BrowserConfig:

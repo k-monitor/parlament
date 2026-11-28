@@ -13,9 +13,9 @@ RUN pip install --no-cache-dir -r requirements.txt \
 
 COPY fbarchive ./fbarchive
 
+# no FBARCHIVE_COOKIES: logged out unless docker-compose.yml / .env says otherwise
 ENV FBARCHIVE_DATA_DIR=/data \
     FBARCHIVE_PAGES=/config/pages.csv \
-    FBARCHIVE_COOKIES=/config/cookies.txt \
     PYTHONUNBUFFERED=1
 
 VOLUME ["/data"]

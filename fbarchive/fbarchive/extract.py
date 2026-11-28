@@ -247,6 +247,14 @@ def post_id_from_story_id(story_id: str) -> str | None:
     return parts[1] if len(parts) >= 2 else (parts[0] if parts else None)
 
 
+def comment_post_id(comment_id: str) -> str | None:
+    """``"Y29tbWVudDo…"`` = base64(``comment:<post>_<comment>``) → ``<post>``."""
+    decoded = _b64(comment_id or "")
+    if not decoded or not decoded.startswith("comment:") or "_" not in decoded:
+        return None
+    return decoded[len("comment:"):].split("_")[0] or None
+
+
 def comment_fbid_from_id(comment_id: str) -> str | None:
     """``"Y29tbWVudDo…"`` = base64(``comment:<post>_<comment>``) → ``<comment>``."""
     decoded = _b64(comment_id or "")

@@ -259,3 +259,40 @@ def html_page(payloads: list[dict], body: str = "", script: str = "") -> str:
         for p in payloads)
     return (f"<!DOCTYPE html><html><head><meta charset='utf-8'><title>Facebook</title></head>"
             f"<body style='min-height:4000px'>{body}{blocks}<script>{script}</script></body></html>")
+
+
+def plugin_feed_item(href: str, ts: int, *, name: str = PAGE_NAME, page_href: str = "",
+                     shared: tuple[str, int] | None = None) -> str:
+    """One post of the Page Plugin's timeline, in the plugin's "classic" markup:
+    the post's time (``data-utime``) inside its permalink. A shared post carries
+    the original's link and time deeper inside the same post."""
+    inner = ""
+    if shared:
+        inner = (f'<div class="mtm"><div class="_5r69"><span class="fcg">'
+                 f'<a href="{shared[0]}"><abbr data-utime="{shared[1]}">régebben</abbr></a>'
+                 f'</span><div class="_5pbx userContent">Megosztott eredeti</div></div></div>')
+    return (f'<div class="_4-u2 mbm _4mrt _5jmm _5pat" data-ft="&#123;&quot;fbfeed_location&quot;:50&#125;">'
+            f'<div class="_5pcr"><div class="clearfix"><a href="{page_href}?ref=embed_page">'
+            f'<img src="/img/avatar.jpg" alt=""></a><h5><a href="{page_href}?ref=embed_page">{name}</a>'
+            f'</h5><div class="_5pcp"><span class="_39g5"><a href="{href}" target="_blank">'
+            f'<abbr data-utime="{ts}" class="timestamp"><span>3 órája</span></abbr></a></span></div>'
+            f'</div><div class="_5pbx userContent"><p>Szöveg<br/>második sor</p></div>{inner}'
+            f'<div class="_3x-2"><a href="{href}">82</a> <a href="{href}">6 hozzászólás</a></div></div></div>')
+
+
+def plugin_renderer_body(items: list[str], *, cursor: str | None = None, no_more: bool = False,
+                         module: str = "PluginTabLoadMore") -> str:
+    """``/platform/plugin/tab/renderer/``'s answer: ``for (;;);`` + JSON holding the
+    feed's markup, and the cursor of the next page (or "no more") as a jsmods call.
+    Facebook names the module with a ``@<hash>`` suffix on later pages."""
+    markup = ('<div class="_2ph-"><div class="_10b6"><div class="_5pcb" data-testid="newsFeedStream">'
+              '<div role="feed">' + "".join(items) + '</div></div></div></div>')
+    require = []
+    if cursor:
+        require.append([module, "setCursor", [], [cursor]])
+    if no_more:
+        require.append([module, "noMoreContent", [], []])
+    require.append(["FeedTrackingAsync", "init", [], []])
+    body = {"__ar": 1, "rid": "x", "payload": {"content": {"context": {}, "markup": {"__html": markup}}},
+            "jsmods": {"require": require}}
+    return "for (;;);" + json.dumps(body, ensure_ascii=False).replace("<", "\\u003C")

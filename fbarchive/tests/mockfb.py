@@ -5,7 +5,9 @@ stories as ``<script type="application/json">``, whose JavaScript fetches more
 stories from ``POST /api/graphql/`` (ndjson, streamed edges + a deferred patch)
 when scrolled to the bottom — the way the real timeline does — plus permalink
 pages with comments, images, a "content isn't available" page and a login
-redirect."""
+redirect; and the Page Plugin a logged-out crawl reads: ``/plugins/page.php``,
+whose script fetches the feed from ``/platform/plugin/tab/renderer/``, five posts
+at a time, paged by cursor."""
 
 from __future__ import annotations
 
@@ -68,6 +70,17 @@ window.addEventListener('scroll', more, {passive: true});
 
 # A GraphQL request whose response starts but never ends (facebook.com keeps
 # some streaming open; reading such a body blocks until the connection closes).
+PLUGIN_LSD = "LSD-PLUGIN"
+PLUGIN_PAGE_SIZE = 5
+
+# The Page Plugin's own script: asks for the timeline tab, as the real one does
+PLUGIN_JS = """
+const config = {app_id: '776730922422337', href: %s, width: 500, height: 1500, tabs: 'timeline'};
+fetch('/platform/plugin/tab/renderer/?key=timeline&config_json=' +
+      encodeURIComponent(JSON.stringify(config)), {headers: {'x-fb-lsd': '%s'}})
+  .then(r => r.text()).then(t => { document.getElementById('feed').textContent = t.length; });
+"""
+
 HANGING_JS = """
 fetch('/api/graphql/', {method: 'POST',
   headers: {'Content-Type': 'application/x-www-form-urlencoded'},
@@ -93,6 +106,15 @@ class MockFacebook:
         self.dialog_missing: set[str] = set()   # post ids the dialog query answers with no node
         self.deleted: set[str] = set()
         self.edits: dict[str, str] = {}
+        # logged out: the Page Plugin's feed requests (cursor, headers), the pages that
+        # have no plugin (personal profiles), and a login wall for every page
+        self.plugin_requests: list[tuple[str | None, dict]] = []
+        self.no_plugin: set[str] = set()
+        self.login_wall = False
+        # the newer plugin page (posts embedded as JSON, no renderer request of its
+        # own), and pages that show logged-out visitors "content isn't available"
+        self.embedded_plugin: set[str] = set()
+        self.hidden_pages: set[str] = set()
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self.base = f"http://127.0.0.1:{self._server.server_address[1]}"
         self.now = int(time.time())
@@ -192,9 +214,72 @@ class MockFacebook:
                 self.end_headers()
                 self.wfile.write(body)
 
+            def _plugin_page(self):
+                q = parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+                href = (q.get("href") or [""])[0]
+                vanity = href.rstrip("/").rsplit("/", 1)[-1]
+                pg = mock.page(vanity)
+                if vanity in mock.embedded_plugin:
+                    # the newer plugin: five posts as JSON, no links, no request of its own
+                    posts = [{"message": f"Poszt {p}", "createdTime": mock.ts(p), "attachmentType": "none",
+                              "reactionCount": 120, "commentCount": 15, "shareCount": 7}
+                             for p in pg["posts"][:PLUGIN_PAGE_SIZE]]
+                    props = json.dumps({"pageName": pg["name"], "pageURL": href,
+                                        "timelinePosts": posts}, ensure_ascii=False)
+                    html = (f"<!DOCTYPE html><html><body><div id='feed'></div><script>"
+                            f'requireLazy(["PagePlugin"], f => f({props}));'
+                            f'["LSD",[],{{"token":"{PLUGIN_LSD}"}}]</script></body></html>')
+                    return self._send(200, html)
+                script = "" if vanity in mock.no_plugin else PLUGIN_JS % (json.dumps(href), PLUGIN_LSD)
+                html = (f"<!DOCTYPE html><html><body><div>{pg['name']} · Oldal követése · "
+                        f"12 E követő</div><div id='feed'></div><script>{script}</script>"
+                        f"</body></html>")
+                return self._send(200, html)
+
+            def _plugin_feed(self):
+                q = parse_qs(self.path.split("?", 1)[1])
+                config = json.loads(q["config_json"][0])
+                vanity = config["href"].rstrip("/").rsplit("/", 1)[-1]
+                cursor = (q.get("cursor") or [None])[0]
+                mock.plugin_requests.append((cursor, dict(self.headers.items())))
+                if not config.get("app_id") or not config.get("tabs"):
+                    return self._send(500, "<!DOCTYPE html><html><head><title>Error</title></head></html>")
+                if vanity in mock.no_plugin:
+                    return self._send(200, "for (;;);" + json.dumps({
+                        "__ar": 1, "error": 1357031, "errorSummary": "A tartalom nem érhető el"}),
+                        "application/x-javascript; charset=utf-8")
+                pg = mock.page(vanity)
+                n = int(cursor[3:]) if cursor else 0          # "AQH<n>"
+                ids = [p for p in pg["posts"] if p not in mock.deleted]
+                chunk = ids[n * PLUGIN_PAGE_SIZE:(n + 1) * PLUGIN_PAGE_SIZE]
+                page_href = f"{mock.base}/{pg['vanity']}"
+                items = []
+                for pid in chunk:
+                    # a photo-less post links its permalink; the shared post 1003 also
+                    # carries the original's link and time inside it
+                    shared = ((f"{mock.base}/masikoldal/posts/pfbid09003", mock.ts(pid) - 9999)
+                              if pid == "1003" else None)
+                    items.append(F.plugin_feed_item(f"/{pg['vanity']}/posts/pfbid0{pid}?ref=embed_page",
+                                                    mock.ts(pid), name=pg["name"],
+                                                    page_href=page_href, shared=shared))
+                more = (n + 1) * PLUGIN_PAGE_SIZE < len(ids)
+                body = F.plugin_renderer_body(
+                    items, cursor=f"AQH{n + 1}" if more else None, no_more=not more,
+                    module="PluginTabLoadMore" if n == 0 else "PluginTabLoadMore@70d78c439bf3")
+                return self._send(200, body, "application/x-javascript; charset=utf-8")
+
             def do_GET(self):
                 mock.requests.append("GET " + self.path)
                 path = self.path.split("?")[0].rstrip("/")
+                if path == "/plugins/page.php":
+                    return self._plugin_page()
+                if path == "/platform/plugin/tab/renderer":
+                    return self._plugin_feed()
+                if mock.login_wall and (path in (f"/{F.VANITY}", f"/{F.VANITY2}") or "/posts/" in path):
+                    return self._send(302, "", headers={"Location": f"/login/?next={path}"})
+                if path[1:] in mock.hidden_pages:
+                    return self._send(200, "<html><body><h2>Ez a tartalom jelenleg nem érhető el</h2>"
+                                           "</body></html>")
                 if path in (f"/{F.VANITY}", f"/{F.VANITY2}"):
                     pg = mock.page(path[1:])
                     first = [mock.story(p, pg["vanity"]) for p in pg["posts"][:mock.initial]

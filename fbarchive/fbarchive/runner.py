@@ -5,7 +5,8 @@ runs again — or, with ``at``, runs once a day at that time, catching up at onc
 when it starts and no complete run happened in the last 20 hours. When Facebook asks for a login or a checkpoint it does **not** keep
 retrying — that is exactly how an account gets locked — it waits
 ``login_backoff`` and logs, loudly, that the cookies need refreshing. A
-"temporarily blocked" answer doubles the wait, up to a day.
+"temporarily blocked" answer — logged out: a login wall — doubles the wait, up
+to a day.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from datetime import time as dtime
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .browser import (BrowserSession, LoginRequired, TemporarilyBlocked, Watchdog,
+from .browser import (BrowserSession, LoadPacer, LoginRequired, TemporarilyBlocked, Watchdog,
                       check_landing, egress, tab)
 from .config import BrowserConfig, CrawlConfig, Paths
 from .cookies import CookieError, account_id, expired, load_cookies, missing_required
@@ -82,9 +83,9 @@ class RunOptions:
 
 def _load_cookies(path: Path | None) -> list[dict] | None:
     if not path:
-        logger.warning("no cookies given (--cookies / FBARCHIVE_COOKIES): crawling logged out. "
-                       "Facebook shows logged-out visitors only a handful of posts before a "
-                       "login wall, so expect very little.")
+        logger.info("no cookies (--cookies / FBARCHIVE_COOKIES): crawling logged out — posts are "
+                    "found in each page's Page Plugin feed and read from their own pages; no "
+                    "GraphQL, no account")
         return None
     cookies = load_cookies(path)
     missing = missing_required(cookies)
@@ -131,13 +132,19 @@ def run_once(paths: Paths, opts: RunOptions, bcfg: BrowserConfig, ccfg: CrawlCon
                           comments_new=0, media_downloaded=0)
             status, error = "ok", None
             watchdog = Watchdog(ccfg.page_timeout_s, paths.db)
+            # logged out, Facebook walls off an IP that loads too fast; the pacer's waits
+            # are not a hang, so they push the watchdog's deadline back
+            pacer = LoadPacer(0 if cookies else ccfg.loads_per_hour, on_wait=watchdog.extend)
+            if pacer.per_hour:
+                logger.info("logged out: at most %.0f Facebook loads an hour", pacer.per_hour)
             sess = None
             try:
                 # one tunnel for the whole run, browser restarts included
                 with egress(bcfg) as launch_cfg:
                     def open_session() -> BrowserSession:
-                        sess = BrowserSession(launch_cfg, paths.profile, cookies,
-                                              str(opts.cookies) if opts.cookies else None)
+                        sess = BrowserSession(launch_cfg,
+                                              paths.profile if cookies else paths.anon_profile,
+                                              cookies, str(opts.cookies) if opts.cookies else None)
                         sess.__enter__()
                         if cookies and not sess.current_cookie("c_user"):
                             logger.warning("the browser has no c_user cookie after import — "
@@ -146,7 +153,7 @@ def run_once(paths: Paths, opts: RunOptions, bcfg: BrowserConfig, ccfg: CrawlCon
 
                     sess = open_session()
                     try:
-                        crawler = Crawler(sess, store, paths, ccfg)
+                        crawler = Crawler(sess, store, paths, ccfg, pacer)
                         for i, p in enumerate(pages):
                             if i:
                                 sess.pause(ccfg.page_delay)
@@ -171,7 +178,7 @@ def run_once(paths: Paths, opts: RunOptions, bcfg: BrowserConfig, ccfg: CrawlCon
                                 store.commit()
                                 sess.close_quietly()
                                 sess = open_session()
-                                crawler = Crawler(sess, store, paths, ccfg)
+                                crawler = Crawler(sess, store, paths, ccfg, pacer)
                             totals["pages_ok" if res.status == "ok" else "pages_failed"] += 1
                             for k in ("posts_new", "posts_changed", "comments_new", "media_downloaded"):
                                 totals[k] += getattr(res, k)
@@ -190,7 +197,13 @@ def run_once(paths: Paths, opts: RunOptions, bcfg: BrowserConfig, ccfg: CrawlCon
                              "cookies. Stopping this run.", e)
             except TemporarilyBlocked as e:
                 status, error = "blocked", str(e)
-                logger.error("Facebook rate-limited the account (%s). Stopping this run.", e)
+                if cookies:
+                    logger.error("Facebook rate-limited the account (%s). Stopping this run.", e)
+                else:
+                    logger.error("Facebook is turning logged-out visitors from this IP away (%s), "
+                                 "after %s. Stopping this run; the daemon waits before the next. "
+                                 "If this keeps happening, lower FBARCHIVE_LOADS_PER_HOUR.",
+                                 e, pacer.summary())
             except SSHProxyError as e:
                 status, error = "tunnel_down", str(e)
                 logger.error("SSH tunnel: %s. Not crawling without it (the session would come "
@@ -199,6 +212,7 @@ def run_once(paths: Paths, opts: RunOptions, bcfg: BrowserConfig, ccfg: CrawlCon
                 status, error = "interrupted", "KeyboardInterrupt"
                 raise
             finally:
+                totals["loads"] = pacer.loads
                 store.finish_run(run_id, status, error, **totals)
             totals.update(status=status, error=error, run_id=run_id)
             logger.info("run %d finished: %s", run_id, totals)
@@ -299,6 +313,9 @@ def check_login(paths: Paths, cookies_path: Path | None, bcfg: BrowserConfig) ->
     """Open facebook.com with the cookies and report whether it is logged in."""
     paths.ensure()
     cookies = _load_cookies(cookies_path)
+    if not cookies:
+        return {"logged_in": False, "mode": "logged_out",
+                "note": "no cookies given: runs crawl logged out, which needs none"}
     with run_lock(paths.lock), egress(bcfg) as launch_cfg:
         with BrowserSession(launch_cfg, paths.profile, cookies,
                             str(cookies_path) if cookies_path else None) as sess:

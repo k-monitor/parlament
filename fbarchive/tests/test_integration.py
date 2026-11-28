@@ -36,7 +36,7 @@ def _chromium() -> str | None:
 def _fast(**kw) -> CrawlConfig:
     base = dict(page_delay=(0, 0), scroll_delay=(0.3, 0.5), permalink_delay=(0, 0),
                 dialog_delay=(0, 0), settle_delay=(0.3, 0.5), max_idle_scrolls=2,
-                max_scrolls=15, max_posts=50, max_permalinks=50)
+                max_scrolls=15, max_posts=50, max_permalinks=50, loads_per_hour=0)
     base.update(kw)
     return CrawlConfig(**base)
 
@@ -406,3 +406,153 @@ def test_a_run_through_the_ssh_tunnel(env, monkeypatch):
     # every connection the mock accepted was one of the tunnel's channels: the
     # browser, its GraphQL queries and the media downloads all went through it
     assert len(accepted) == len(to_mock)
+
+
+# --- logged out: the Page Plugin feed + the posts' own pages ---------------------
+
+def _no_graphql(fb) -> bool:
+    return not any(r.startswith("POST /api/graphql") for r in fb.requests)
+
+
+def test_logged_out_crawl_through_the_page_plugin(env):
+    """Without cookies: the posts in the page's HTML, then the page's Page Plugin
+    feed, paged by cursor, and each post not archived yet opened once from its
+    own page. Not one GraphQL request, and a browser profile of its own."""
+    fb, paths, opts, bcfg = env
+    opts.cookies = None
+    res = run_once(paths, opts, bcfg, _fast())
+    assert res["status"] == "ok", res
+    assert res["posts_new"] == 10 and res["pages_failed"] == 0
+    assert _no_graphql(fb)
+    assert paths.anon_profile.is_dir() and not paths.profile.exists()
+
+    store = Store(paths.db)
+    db = store.db
+    assert sorted(store.known_posts(f"{fb.base}/{F.VANITY}")) == [str(1001 + i) for i in range(10)]
+    page = db.execute("SELECT * FROM pages").fetchone()
+    assert page["fb_id"] == F.PAGE_ID and page["name"] == F.PAGE_NAME and page["status"] == "ok"
+    assert db.execute("SELECT followers FROM page_snapshots").fetchone()[0] == 12000
+    crawl = db.execute("SELECT * FROM crawls ORDER BY id DESC").fetchone()
+    assert crawl["stop_reason"] == "end_of_timeline" and crawl["scrolls"] == 2   # 2 feed pages
+    # the feed was paged with the plugin's own session header and the cursor it gave
+    assert [c for c, _ in fb.plugin_requests] == [None, "AQH1"]
+    assert all(h.get("x-fb-lsd") == "LSD-PLUGIN" for _, h in fb.plugin_requests)
+    # the 2 posts in the HTML were stored from it, the other 8 opened from the feed;
+    # the shared original inside 1003 was not taken for a post of the page
+    opened = [r for r in fb.requests if "/posts/pfbid0" in r]
+    assert {r.split("pfbid0")[1].split("?")[0] for r in opened} == {str(1001 + i) for i in range(10)}
+    assert not any("9003" in r for r in fb.requests)
+    # every Facebook load was counted (the page, the plugin, its feed requests, the posts)
+    assert crawl["loads"] == res["loads"] == 2 + len(fb.plugin_requests) + len(opened)
+    assert db.execute("SELECT loads FROM runs").fetchone()[0] == res["loads"]
+    p = store.post("1006")
+    assert p["text"] == "Poszt 1006 szövege #parlament" and p["reactions"] == 120
+    assert {r[0] for r in db.execute("SELECT source FROM post_raw WHERE post_key='1006'")} == {"permalink"}
+    # comments as logged in: only the page's own top-level one; each read once
+    kept = {r["comment_key"]: r["keep_reason"] for r in
+            db.execute("SELECT * FROM comments WHERE post_key='1001'")}
+    assert kept == {"7003": "page_author"}
+    counts = {r[0]: r[1] for r in db.execute("SELECT post_key, comments_fetch_count FROM posts")}
+    assert set(counts.values()) == {1}
+    assert db.execute("SELECT count(*) FROM media WHERE downloaded_at IS NOT NULL").fetchone()[0] > 0
+    store.close()
+
+    # --- next run: one new post on top; caught up on the first feed page ---------
+    fb.add_post_on_top("1000")
+    n_req, n_feed = len(fb.requests), len(fb.plugin_requests)
+    res = run_once(paths, opts, bcfg, _fast(refresh_window_s=60, stop_after_known=4))
+    assert res["status"] == "ok" and res["posts_new"] == 1, res
+    assert len(fb.plugin_requests) - n_feed == 1
+    opened = [r for r in fb.requests[n_req:] if "/posts/pfbid0" in r]
+    assert opened == [f"GET /{F.VANITY}/posts/pfbid01000"]
+    store = Store(paths.db)
+    assert store.post("1000")["text"] == "Friss poszt"
+    crawl = store.db.execute("SELECT * FROM crawls ORDER BY id DESC").fetchone()
+    assert crawl["stop_reason"] == "caught_up"
+    store.close()
+    assert _no_graphql(fb)
+
+
+def test_logged_out_a_login_wall_is_a_block_not_a_dead_session(env):
+    """Logged out there is no session to renew: a redirect to the login page is
+    Facebook turning this IP's anonymous visitors away — wait it out (the daemon's
+    "blocked" backoff), don't ask for cookies."""
+    fb, paths, opts, bcfg = env
+    opts.cookies = None
+    fb.login_wall = True
+    res = run_once(paths, opts, bcfg, _fast())
+    assert res["status"] == "blocked", res
+    assert "login wall" in res["error"]
+    store = Store(paths.db)
+    page = store.db.execute("SELECT * FROM pages").fetchone()
+    # it was not crawled: still first in line for the next run
+    assert page["last_crawled_at"] is None and "login wall" in page["last_error"]
+    crawl = store.db.execute("SELECT * FROM crawls").fetchone()
+    assert crawl["status"] == "blocked" and crawl["loads"] == res["loads"] == 1
+    store.close()
+
+
+def test_logged_out_a_profile_without_plugin_keeps_what_its_html_shows(env, tmp_path, monkeypatch):
+    """Personal profiles have no Page Plugin: the crawl keeps the posts the
+    timeline's HTML carries and moves on."""
+    from fbarchive import plugin
+    monkeypatch.setattr(plugin, "RENDERER_WAIT_S", 1.0)
+    fb, paths, opts, bcfg = env
+    pages = tmp_path / "two.csv"
+    pages.write_text(f"név;id;facebook\n{F.PAGE_NAME};v123;{fb.base}/{F.VANITY}\n"
+                     f"{F.PAGE_NAME2};v456;{fb.base}/{F.VANITY2}\n")
+    fb.no_plugin = {F.VANITY2}
+    res = run_once(paths, RunOptions(pages_csv=pages, cookies=None), bcfg,
+                   _fast(comments="dialog"))           # dialog: read from the pages instead
+    assert res["status"] == "ok" and res["pages_ok"] == 2, res
+    store = Store(paths.db)
+    assert set(store.known_posts(f"{fb.base}/{F.VANITY2}")) == {"2001", "1005"}   # initial=2
+    crawl = store.db.execute("SELECT c.* FROM crawls c WHERE c.page_url LIKE ?",
+                             (f"%{F.VANITY2}",)).fetchone()
+    assert crawl["stop_reason"] == "no_plugin" and crawl["status"] == "ok"
+    # the collaborative post was archived once, under both pages
+    assert len(store.known_posts(f"{fb.base}/{F.VANITY}")) == 10
+    assert store.db.execute("SELECT count(*) FROM post_pages WHERE post_key='1005'").fetchone()[0] == 2
+    store.close()
+    assert _no_graphql(fb)
+
+
+def test_logged_out_the_newer_plugin_is_paged_by_the_classic_request(env):
+    """The newer plugin page embeds five posts as JSON, without links and without
+    paging. The crawl sends the classic plugin's renderer request for it instead
+    (its config, the page's LSD token), and pages that as usual."""
+    fb, paths, opts, bcfg = env
+    opts.cookies = None
+    fb.embedded_plugin = {F.VANITY}
+    res = run_once(paths, opts, bcfg, _fast())
+    assert res["status"] == "ok" and res["posts_new"] == 10, res
+    assert [c for c, _ in fb.plugin_requests] == [None, "AQH1"]
+    assert all(h.get("x-fb-lsd") == "LSD-PLUGIN" for _, h in fb.plugin_requests)
+    first = next(r for r in fb.requests if "/platform/plugin/tab/renderer" in r)
+    from urllib.parse import parse_qs, urlparse
+    config = json.loads(parse_qs(urlparse(first.split(" ", 1)[1]).query)["config_json"][0])
+    assert config["href"] == f"{fb.base}/{F.VANITY}" and config["app_id"] and config["tabs"] == "timeline"
+    assert _no_graphql(fb)
+
+
+def test_logged_out_a_page_hidden_from_logged_out_visitors_is_read_through_its_feed(env, tmp_path):
+    """Some pages show logged-out visitors "this content isn't available" while
+    their plugin feed and their posts' pages work: archived from those. A hidden
+    page without a feed is recorded as unavailable."""
+    fb, paths, opts, bcfg = env
+    pages = tmp_path / "two.csv"
+    pages.write_text(f"név;id;facebook\n{F.PAGE_NAME};v123;{fb.base}/{F.VANITY}\n"
+                     f"{F.PAGE_NAME2};v456;{fb.base}/{F.VANITY2}\n")
+    fb.hidden_pages = {F.VANITY, F.VANITY2}
+    fb.embedded_plugin = {F.VANITY2}           # a feed request is sent for it, and refused:
+    fb.no_plugin = {F.VANITY2}
+    res = run_once(paths, RunOptions(pages_csv=pages, cookies=None), bcfg, _fast())
+    assert res["status"] == "ok" and (res["pages_ok"], res["pages_failed"]) == (1, 1), res
+    store = Store(paths.db)
+    assert len(store.known_posts(f"{fb.base}/{F.VANITY}")) == 10
+    assert store.page(f"{fb.base}/{F.VANITY}")["status"] == "ok"
+    p2 = store.page(f"{fb.base}/{F.VANITY2}")
+    assert p2["status"] == "unavailable" and "no plugin feed" in p2["last_error"]
+    # no snapshot of a page that showed nothing
+    assert store.db.execute("SELECT count(*) FROM page_snapshots").fetchone()[0] == 0
+    store.close()

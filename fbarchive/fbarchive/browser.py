@@ -1,4 +1,5 @@
-"""A real Chromium, logged in with the account's cookies, recording what it receives.
+"""A real Chromium — logged in with the account's cookies, or logged out — recording
+what it receives.
 
 Why a browser and not plain HTTP: facebook.com's timeline is fetched by its own
 JavaScript with per-session tokens (``fb_dtsg``, ``lsd``, rotating ``doc_id``s);
@@ -13,6 +14,13 @@ The profile directory is persistent: Facebook rotates some session cookies, and
 a browser that keeps them (and its local storage) looks like the same returning
 browser on every run instead of a fresh login. The cookie export is imported
 into it once, and again only when the export file changes.
+
+Logged out (no cookies) the browser uses a profile of its own — never the
+logged-in one — and sends no GraphQL request at all: Facebook rate limits those
+for anonymous visitors after a handful of page loads, while the server-rendered
+HTML of pages and posts, and the Page Plugin, keep working (see
+:mod:`fbarchive.plugin`). The page's own scripts still run; their GraphQL calls
+are cancelled before they leave the browser.
 """
 
 from __future__ import annotations
@@ -49,11 +57,14 @@ UNAVAILABLE_PATTERNS = re.compile(
     r"(this content isn['’]t available|this page isn['’]t available|"
     r"ez a tartalom jelenleg nem érhető el|ez az oldal nem érhető el|"
     r"the link you followed may be broken)", re.I)
-CONSENT_BUTTONS = re.compile(
+CONSENT_DECLINE = re.compile(
     r"^(decline optional cookies|only allow essential cookies|reject optional cookies|"
-    r"allow all cookies|accept all|"
-    r"az opcionális cookie-k elutasítása|csak a nélkülözhetetlen cookie-k engedélyezése|"
-    r"az összes cookie engedélyezése)$", re.I)
+    r"az opcionális cookie-k elutasítása|a nem kötelező cookie-k elutasítása|"
+    r"csak a nélkülözhetetlen cookie-k engedélyezése)$", re.I)
+CONSENT_ACCEPT = re.compile(r"^(allow all cookies|accept all|az összes cookie engedélyezése)$", re.I)
+GRAPHQL = re.compile(r"/api/graphql")
+# what makes a browser logged in; a logged-out crawl must never send them
+SESSION_COOKIES = ("c_user", "xs")
 
 
 class LoginRequired(RuntimeError):
@@ -266,6 +277,54 @@ def _descendants(pid: int, depth: int | None = None) -> list[int]:
     return out
 
 
+class LoadPacer:
+    """Spaces what a logged-out crawl loads from Facebook — page HTML, post
+    pages, the Page Plugin and its feed requests — to at most ``per_hour`` an
+    hour on average (0: no cap; loads are still counted).
+
+    Facebook walls off an IP that loads too much while logged out: every page,
+    in every browser, redirects to the login page for hours. On 2026-11-28 a
+    residential IP was walled after ~470 loads in 100 minutes (~280 an hour).
+    The pause before a load (``page_delay``, ``permalink_delay``) counts toward
+    the spacing; only what is left of it is waited out, and no credit is
+    saved up for a burst later. ``on_wait`` hears every wait (the watchdog,
+    which must not take it for a hang)."""
+
+    def __init__(self, per_hour: float = 0.0, on_wait: Callable[[float], None] | None = None):
+        self.per_hour = per_hour if per_hour and per_hour > 0 else 0.0
+        self.interval = 3600.0 / self.per_hour if self.per_hour else 0.0
+        self.on_wait = on_wait
+        self.loads = 0
+        self.waited_s = 0.0
+        self.started = time.monotonic()
+        self._next = 0.0
+
+    def wait(self, page=None) -> None:
+        """Before a load: wait until it is due, then count it."""
+        delay = self._next - time.monotonic() if self.interval else 0.0
+        if delay > 0:
+            self.waited_s += delay
+            if self.on_wait is not None:
+                self.on_wait(delay)
+            if page is not None:
+                page.wait_for_timeout(delay * 1000)
+            else:
+                time.sleep(delay)
+        self.note()
+
+    def note(self, n: int = 1) -> None:
+        """Count a load that was not waited for (one the page sent by itself)."""
+        self.loads += n
+        if self.interval:
+            self._next = (max(self._next, time.monotonic())
+                          + n * self.interval * random.uniform(0.6, 1.4))
+
+    def summary(self) -> str:
+        minutes = (time.monotonic() - self.started) / 60
+        rate = self.loads / (minutes / 60) if minutes >= 1 else 0.0
+        return f"{self.loads} Facebook loads in {minutes:.0f} min (~{rate:.0f}/h)"
+
+
 class Watchdog:
     """Per-page deadline for browser work that hangs, whatever the cause.
 
@@ -283,6 +342,8 @@ class Watchdog:
         self.exit_after_s = exit_after_s
         self.fired = False
         self._timer: threading.Timer | None = None
+        self._args: tuple = ()
+        self._deadline = 0.0
         self._returned = threading.Event()
 
     def arm(self, session: "BrowserSession", label: str) -> None:
@@ -290,9 +351,26 @@ class Watchdog:
         self.fired = False
         self._returned.clear()
         if self.timeout_s and self.timeout_s > 0:
-            self._timer = threading.Timer(self.timeout_s, self._fire, args=(session, label))
-            self._timer.daemon = True
-            self._timer.start()
+            self._args = (session, label)
+            self._deadline = time.monotonic() + self.timeout_s
+            self._start()
+
+    def extend(self, seconds: float) -> None:
+        """Push the deadline back: time the run spent waiting on purpose (the
+        :class:`LoadPacer`'s spacing) is not time the browser hung."""
+        if self._timer is None or self.fired or seconds <= 0:
+            return
+        self._timer.cancel()
+        if self.fired:                      # it went off just now
+            return
+        self._deadline += seconds
+        self._start()
+
+    def _start(self) -> None:
+        self._timer = threading.Timer(max(0.0, self._deadline - time.monotonic()), self._fire,
+                                      args=self._args)
+        self._timer.daemon = True
+        self._timer.start()
 
     def disarm(self) -> bool:
         """Stop the clock; True if it had fired (the browser is dead)."""
@@ -339,6 +417,7 @@ class BrowserSession:
         self._pw = None
         self.user_agent = cfg.user_agent
         self.context = None
+        self.anonymous = not self.cookies
 
     # --- lifecycle --------------------------------------------------------
 
@@ -380,8 +459,20 @@ class BrowserSession:
         self.context.set_default_navigation_timeout(self.cfg.nav_timeout_s * 1000)
         self.context.add_init_script(
             "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});")
-        self._import_cookies()
+        if self.anonymous:
+            self._go_anonymous()
+        else:
+            self._import_cookies()
         return self
+
+    def _go_anonymous(self) -> None:
+        """Logged out for sure: no session cookie (should this profile ever have
+        held one), and no GraphQL request leaves the browser."""
+        for name in SESSION_COOKIES:
+            if self.current_cookie(name):
+                logger.warning("the logged-out browser profile had a %s cookie; dropping it", name)
+                self.context.clear_cookies(name=name)
+        self.context.route(GRAPHQL, lambda route: route.abort())
 
     def __exit__(self, *exc) -> None:
         try:
@@ -470,11 +561,16 @@ class BrowserSession:
             time.sleep(delay)
 
 
-def check_landing(page, requested_url: str) -> None:
-    """Raise if the browser ended up on a login/checkpoint page or a block notice."""
+def check_landing(page, requested_url: str, *, anonymous: bool = False) -> None:
+    """Raise if the browser ended up on a login/checkpoint page or a block notice.
+    Logged out, a redirect to the login page is Facebook walling off this IP's
+    anonymous visitors: a block to wait out, not a session to renew."""
     url = page.url
     path = re.sub(r"^https?://[^/]+", "", url)
     if any(path.startswith(p) for p in LOGIN_PATHS):
+        if anonymous:
+            raise TemporarilyBlocked(f"login wall for logged-out visitors: redirected to {url} "
+                                     f"while opening {requested_url}")
         raise LoginRequired(f"redirected to {url} while opening {requested_url}")
     try:
         body = page.inner_text("body", timeout=5_000)[:20_000]
@@ -517,15 +613,20 @@ def dismiss_overlays(page) -> None:
         dialogs = page.locator('div[role="dialog"]')
         if not dialogs.count():
             return
+        decline = accept = None
         for btn in dialogs.locator('div[role="button"], button').all()[:40]:
             try:
                 label = (btn.inner_text(timeout=300) or "").strip()
             except Exception:               # noqa: BLE001
                 continue
-            if CONSENT_BUTTONS.match(label):
-                btn.click(timeout=2_000)
-                page.wait_for_timeout(800)
+            if CONSENT_DECLINE.match(label):
+                decline = btn
                 break
+            if accept is None and CONSENT_ACCEPT.match(label):
+                accept = btn
+        if decline is not None or accept is not None:    # optional cookies declined if possible
+            (decline or accept).click(timeout=2_000)
+            page.wait_for_timeout(800)
         close = page.locator('div[role="dialog"] [aria-label="Close"], '
                              'div[role="dialog"] [aria-label="Bezárás"]')
         if close.count():

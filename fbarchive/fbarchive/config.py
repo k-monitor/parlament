@@ -4,7 +4,7 @@ Environment variables (flags override them):
 
     FBARCHIVE_DATA_DIR     where the DB, media, browser profile live   (./fbdata)
     FBARCHIVE_PAGES        the representatives ↔ pages CSV             (./pages.csv)
-    FBARCHIVE_COOKIES      cookie export of the Facebook account       (unset)
+    FBARCHIVE_COOKIES      cookie export of the Facebook account       (unset: crawl logged out)
     FBARCHIVE_CHROMIUM     a Chromium binary to use instead of Playwright's own
     FBARCHIVE_PROXY        proxy URL for the browser (http://user:pass@host:port)
     FBARCHIVE_HEADLESS     1 (default) / 0 to watch the browser work
@@ -12,6 +12,7 @@ Environment variables (flags override them):
     FBARCHIVE_TIMEZONE     browser time zone, also the daemon's clock   (Europe/Budapest)
     FBARCHIVE_AT           daemon: one run a day at this time (HH:MM)   (unset: every --interval)
     FBARCHIVE_COMMENTS     how comments are read: off|feed|permalink|dialog  (permalink)
+    FBARCHIVE_LOADS_PER_HOUR  logged out: Facebook loads an hour at most  (60; 0 = no cap)
 
 SSH tunnel — the same variables as Parlamonitor's scraper, so its .env lines can
 be pasted unchanged. On once PARLAMONITOR_SSH_HOST is set; then everything the
@@ -121,6 +122,12 @@ class Paths:
         return self.root / "browser-profile"
 
     @property
+    def anon_profile(self) -> Path:
+        """The logged-out crawl's own Chromium profile (its consent choice and the
+        anonymous ``datr``): kept apart, so it never carries the account's session."""
+        return self.root / "browser-profile-anon"
+
+    @property
     def debug(self) -> Path:
         return self.root / "debug"
 
@@ -203,6 +210,7 @@ class CrawlConfig:
     settle_delay: tuple[float, float] = (1.8, 3.5)    # after a page load / comment scroll
     max_pages: int | None = None
     page_timeout_s: float = 30 * 60   # a page still running after this: kill + restart the browser
+    loads_per_hour: float = 60.0      # logged out: Facebook loads an hour at most, on average (0: no cap)
     # --- debugging ---
     debug: bool = False               # dump payloads + screenshots under debug/
     extra: dict = field(default_factory=dict)

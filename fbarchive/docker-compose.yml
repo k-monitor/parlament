@@ -1,6 +1,10 @@
 # fbarchive — the Facebook archiver as a long-running service, plus its web UI.
 #
-#   # export the account's cookies to ./cookies.txt (see README)
+# It crawls logged out: no Facebook account, no cookies. Posts are found in each
+# page's Page Plugin feed and read from their own pages (see README "Logged out").
+# Run it from a residential IP (directly, or through the SSH tunnel below):
+# Facebook sends logged-out visitors from server IPs to its login page.
+#
 #   docker compose up -d --build
 #   docker compose logs -f
 #   docker compose run --rm --no-deps fbarchive status
@@ -10,13 +14,19 @@
 # FBARCHIVE_PAGES_CSV elsewhere to use another one.
 #
 # The archiver updates the data once a day, at FBARCHIVE_AT (default 04:00
-# Europe/Budapest, ± 30 min; a pass over ~170 pages takes about 3 hours). When the
+# Europe/Budapest, ± 30 min). It loads at most FBARCHIVE_LOADS_PER_HOUR (60)
+# Facebook pages / feed requests an hour — an IP that loads much faster is walled
+# off for hours (a login redirect for every page) — so a pass over ~170 pages
+# takes 10–15 hours; a run cut short resumes with the pages it missed. When the
 # container starts and no complete run started in the last 20 h — first start,
 # a reboot over the scheduled time, a run killed halfway — it runs at once.
 # FBARCHIVE_AT= (empty) switches back to a pass every FBARCHIVE_INTERVAL (6h).
-# Comments are read with Facebook's own post-dialog query (FBARCHIVE_COMMENTS=dialog,
-# ~5 s per post instead of ~20 s for opening the post; see README "Faster, opt-in");
-# FBARCHIVE_COMMENTS=permalink only opens post pages.
+# Comments are read from the posts' own pages (FBARCHIVE_COMMENTS=permalink: the
+# page's own comments are among the first ones each page carries).
+#
+# To crawl logged in instead (the old way; the account risks being flagged),
+# put a cookie export at FBARCHIVE_COOKIES_FILE and set
+# FBARCHIVE_COOKIES=/config/cookies.txt in .env.
 #
 # The UI listens on 127.0.0.1:8090 of the host only. Set FBARCHIVE_UI_AUTH=user:password
 # before putting a reverse proxy in front of it: the archive holds personal data.
@@ -29,12 +39,15 @@ services:
     environment:
       FBARCHIVE_AT: ${FBARCHIVE_AT-04:00}
       FBARCHIVE_INTERVAL: ${FBARCHIVE_INTERVAL:-6h}
-      FBARCHIVE_COMMENTS: ${FBARCHIVE_COMMENTS:-dialog}
+      FBARCHIVE_COMMENTS: ${FBARCHIVE_COMMENTS:-permalink}
+      FBARCHIVE_LOADS_PER_HOUR: ${FBARCHIVE_LOADS_PER_HOUR:-60}
+      # empty: logged out. /config/cookies.txt: logged in with the export mounted below
+      FBARCHIVE_COOKIES: ${FBARCHIVE_COOKIES:-}
       FBARCHIVE_PROXY: ${FBARCHIVE_PROXY:-}
       # Optional SSH tunnel, configured exactly like Parlamonitor's sync service
       # (the PARLAMONITOR_SSH_* lines of its .env can be pasted here unchanged):
       # the browser, media downloads and yt-dlp then all leave from the SSH host,
-      # so the logged-in session always comes from that one IP. Active once
+      # so Facebook always sees that one IP (a residential one, ideally). Active once
       # SSH_HOST is set; the key is bind-mounted read-only below. Fails closed: a
       # tunnel that will not come up stops the run (retried within the hour), it
       # never falls back to the direct route. Legacy `ssh-rsa` servers are handled.
@@ -50,7 +63,9 @@ services:
     volumes:
       - ./fbdata:/data:z
       - ${FBARCHIVE_PAGES_CSV:-./hungarian_mps_2026-2030_facebook.csv}:/config/pages.csv:ro,z
-      - ./cookies.txt:/config/cookies.txt:ro,z
+      # cookie export, only for a logged-in crawl (host path: FBARCHIVE_COOKIES_FILE in
+      # .env); /dev/null otherwise, so no `z` here either
+      - ${FBARCHIVE_COOKIES_FILE:-/dev/null}:/config/cookies.txt:ro
       # SSH tunnel private key (host path: PARLAMONITOR_SSH_KEY_FILE in .env). No `z`
       # here: with SSH off it falls back to /dev/null, which must not be relabelled.
       - ${PARLAMONITOR_SSH_KEY_FILE:-/dev/null}:/run/secrets/ssh_key:ro

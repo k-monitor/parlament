@@ -17,9 +17,17 @@ Per page:
    one query (``--comments dialog``), to collect the page's own comments;
 5. download the images those posts show while their CDN links are still valid.
 
+Logged out (no cookies), steps 1–3 work differently, because a logged-out
+timeline stops after one or two posts and its GraphQL is rate limited for
+anonymous visitors: the posts in the page's HTML are stored, then the page's
+Page Plugin feed is read, newest first, until caught up (:mod:`fbarchive.plugin`),
+and each post in it that is not archived yet is opened once — its page's HTML
+carries the whole post and its first comments. No GraphQL request is made at all.
+
 A run walks the pages least-recently-crawled first, with a random pause between
 them, and stops at once — leaving the remaining pages for next time — if
-Facebook asks for a login, a checkpoint, or says the account is rate limited.
+Facebook asks for a login, a checkpoint, or says the account is rate limited
+(logged out: if it puts up a login wall).
 """
 
 from __future__ import annotations
@@ -28,17 +36,18 @@ import itertools
 import json
 import logging
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
 from . import extract as X
-from .browser import (BLOCK_PATTERNS, BrowserSession, Capture, LoginRequired, PageUnavailable,
-                      TemporarilyBlocked, check_landing, check_logged_in, dismiss_overlays, is_payload,
-                      page_unavailable, scroll, tab)
+from .browser import (BLOCK_PATTERNS, BrowserSession, Capture, LoadPacer, LoginRequired,
+                      PageUnavailable, TemporarilyBlocked, check_landing, check_logged_in,
+                      dismiss_overlays, is_payload, page_unavailable, scroll, tab)
 from .config import CrawlConfig, Paths
 from .media import download_pending, download_videos
 from .pages import page_handle
+from .plugin import FeedEntry, PluginFeed, PluginUnavailable, norm_post_url
 from .relay import DIALOG_QUERY, DIALOG_VARIABLES, TIMELINE_QUERY, Relay, RelayUnavailable
 from .store import Store, ts_iso
 
@@ -58,6 +67,7 @@ class PageResult:
     comments_new: int = 0
     permalinks: int = 0         # posts whose comments were read
     dialogs: int = 0            # … of which with the post dialog query (--comments dialog)
+    loads: int = 0              # page / post page / plugin loads (what the LoadPacer counts)
     media_downloaded: int = 0
     error: str | None = None
     page_id: str | None = None
@@ -116,11 +126,44 @@ class _Visit:
                 self.processed[sid] = self.col.story_updated[sid]
 
 
+class _Locator:
+    """Which archived post a plugin-feed entry is. The feed gives a link and a
+    time, not an id: matched by creation time (to the second) first, as the
+    URL of a reel differs between sightings (on a real page, 67 of 95 archived
+    posts matched by URL, all 95 by time), then by permalink."""
+
+    def __init__(self, rows):
+        self.by_ts: dict[int, str] = {}
+        self.by_url: dict[str, str] = {}
+        for key, url, ts in rows:
+            self.add(key, url, ts)
+
+    def add(self, key: str, url: str | None, ts: int | None) -> None:
+        if ts:
+            self.by_ts.setdefault(int(ts), key)
+        n = norm_post_url(url)
+        if n:
+            self.by_url.setdefault(n, key)
+
+    def find(self, entry: FeedEntry) -> str | None:
+        return self.by_ts.get(entry.ts) or self.by_url.get(norm_post_url(entry.url))
+
+
 class Crawler:
-    def __init__(self, session: BrowserSession, store: Store, paths: Paths, cfg: CrawlConfig):
+    def __init__(self, session: BrowserSession, store: Store, paths: Paths, cfg: CrawlConfig,
+                 pacer: LoadPacer | None = None):
         self.session = session
         self.store = store
         self.paths = paths
+        self.anonymous = bool(getattr(session, "anonymous", False))
+        # one for the whole run (it outlives a browser restart); the cap is for logged out
+        self.pacer = pacer or LoadPacer(cfg.loads_per_hour if self.anonymous else 0)
+        self._loads0 = 0
+        if self.anonymous and cfg.comments == "dialog":
+            # the dialog query is GraphQL, which a logged-out crawl does not use; the
+            # post's own page has the same comments
+            logger.info("logged out: comments are read from the posts' pages (not --comments dialog)")
+            cfg = replace(cfg, comments="permalink")
         self.cfg = cfg
 
     # --- public -----------------------------------------------------------------
@@ -130,15 +173,19 @@ class Crawler:
         res = PageResult()
         crawl_id = self.store.start_crawl(run_id, url)
         started = datetime.now(timezone.utc).isoformat()
+        self._loads0 = self.pacer.loads
         try:
             self._crawl(page_row, res)
         except (LoginRequired, TemporarilyBlocked) as e:
             res.status, res.error = "blocked", f"{type(e).__name__}: {e}"
-            self.store.update_page(url, last_crawled_at=started, last_error=res.error)
+            # not crawled: its turn stays where it was, first in line for the next run
+            self.store.update_page(url, last_error=res.error)
+            res.loads = self.pacer.loads - self._loads0
             self._finish(crawl_id, res)
             raise
         except PageUnavailable as e:
             res.status, res.error = "unavailable", str(e)
+            logger.warning("%s", e)
         except Exception as e:                       # noqa: BLE001 — next page still runs
             logger.exception("%s: crawl failed", url)
             res.status, res.error = "error", f"{type(e).__name__}: {e}"
@@ -148,6 +195,7 @@ class Crawler:
         if res.status == "ok":
             fields["last_success_at"] = started
         self.store.update_page(url, **fields)
+        res.loads = self.pacer.loads - self._loads0
         self._finish(crawl_id, res)
         return res
 
@@ -158,7 +206,7 @@ class Crawler:
             crawl_id, status=res.status, stop_reason=res.stop_reason, scrolls=res.scrolls,
             posts_seen=res.posts_seen, posts_new=res.posts_new, posts_changed=res.posts_changed,
             comments_new=res.comments_new, permalinks=res.permalinks,
-            media_downloaded=res.media_downloaded, error=res.error)
+            media_downloaded=res.media_downloaded, loads=res.loads, error=res.error)
 
     def _debug_dir(self, url: str) -> Path | None:
         if not self.cfg.debug:
@@ -168,8 +216,9 @@ class Crawler:
         return d
 
     def _open(self, page, url: str, cap: Capture, visit: _Visit, debug: Path | None, tag: str):
+        self.pacer.wait(page)
         resp = page.goto(url, wait_until="domcontentloaded")
-        check_landing(page, url)
+        check_landing(page, url, anonymous=self.anonymous)
         check_logged_in(self.session, page, url)
         html = ""
         try:
@@ -178,7 +227,8 @@ class Crawler:
             html = page.content()
         visit.add(0, X.parse_html_payloads(html))
         self.session.pause(self.cfg.settle_delay, page)
-        dismiss_overlays(page)
+        if not self.anonymous or tag == "timeline":
+            dismiss_overlays(page)          # logged out, the post pages' HTML is all that is read
         if debug:
             (debug / f"{tag}.html").write_text(html)
             page.screenshot(path=str(debug / f"{tag}-0.png"))
@@ -225,14 +275,24 @@ class Crawler:
         known = self.store.known_posts(url)
         now = time.time()
         floor = self.store.timeline_floor(url)      # read before this crawl stores anything
-        before = self._start_before(url, floor)
-        stop = _StopState(backfill=cfg.backfill or before is not None)
+        if self.anonymous:
+            # no timeline query logged out: --before is a backfill through the plugin feed
+            # from the top, skipping (not opening) what is newer than the date
+            before = None
+            before_ts = cfg.before.timestamp() if cfg.before else None
+            backfill = cfg.backfill or cfg.before is not None or cfg.before_auto
+        else:
+            before = self._start_before(url, floor)
+            before_ts = None
+            backfill = cfg.backfill or before is not None
+        stop = _StopState(backfill=backfill)
         debug = self._debug_dir(url)
         visit = _Visit()
         with tab(self.session) as page:
             cap = Capture(page, is_payload)
             # created before the page opens: it learns the session from the page's own requests
-            relay = Relay(page) if cfg.comments == "dialog" or before is not None else None
+            relay = (Relay(page) if not self.anonymous and (cfg.comments == "dialog" or before is not None)
+                     else None)
             try:
                 html = self._open(page, url, cap, visit, debug, "timeline")
                 page_id, page_ids = self._page_ids(page_row, visit, url)
@@ -242,12 +302,17 @@ class Crawler:
                     if m:
                         info["followers_text"] = m.group(0)
                         info["followers"] = X.parse_count(m.group(1))
-                if not visit.col.story_frags and not info.get("name") and page_unavailable(page):
+                hidden = (not visit.col.story_frags and not info.get("name")
+                          and page_unavailable(page))
+                if hidden and not self.anonymous:
                     raise PageUnavailable(f"{url}: page not available")
+                # logged out, a page can be hidden from logged-out visitors while its
+                # plugin feed and its posts' pages are not: the feed decides (below)
                 res.page_id, res.page_name = page_id, info.get("name")
                 if info.get("delegate_page_id"):
                     page_ids.add(info["delegate_page_id"])
-                self.store.add_page_snapshot(url, info)
+                if not hidden:
+                    self.store.add_page_snapshot(url, info)
                 for kind in ("profile_pic", "cover_photo"):
                     if info.get(f"{kind}_url"):
                         self.store.add_profile_media(url, kind, info[f"{kind}_url"])
@@ -257,7 +322,11 @@ class Crawler:
                 self.store.commit()
 
                 timeline = None
-                if before is not None:
+                if self.anonymous:
+                    self._timeline_logged_out(page, visit, url, known, page_ids, now, stop, res,
+                                              debug, before_ts, hidden=hidden)
+                    timeline = visit
+                elif before is not None:
                     timeline = self._timeline_by_query(page, relay, url, known, page_ids, now,
                                                        stop, res, before, debug)
                 if timeline is None:
@@ -286,9 +355,9 @@ class Crawler:
                 self.store, self.session.current_cookies(), self.paths.videos, self.session.fetch,
                 page_url=url, max_mb=cfg.video_max_mb, proxy=self.session.cfg.proxy)
         self.store.commit()
-        logger.info("%s: %d posts seen, %d new, %d changed, %d comments, %d files (%s)%s",
+        logger.info("%s: %d posts seen, %d new, %d changed, %d comments, %d files, %d loads (%s)%s",
                     url, res.posts_seen, res.posts_new, res.posts_changed, res.comments_new,
-                    res.media_downloaded, res.stop_reason,
+                    res.media_downloaded, self.pacer.loads - self._loads0, res.stop_reason,
                     f"; comments read for {res.permalinks} posts ({res.dialogs} by query)"
                     if res.dialogs else "")
 
@@ -383,6 +452,157 @@ class Crawler:
             stop.reason = "max_scrolls"
         return visit
 
+    def _timeline_logged_out(self, page, visit: _Visit, url: str, known: dict, page_ids: set[str],
+                             now: float, stop: _StopState, res: PageResult, debug: Path | None,
+                             before_ts: float | None, *, hidden: bool = False) -> None:
+        """Logged out: store the post or two the page's HTML carries, then read the
+        page's Page Plugin feed (newest first, five posts a request) until caught
+        up, and open each post in it that is not archived yet. ``hidden``: the page
+        itself said "not available"; it is, unless its feed works."""
+        cfg = self.cfg
+        self._process(visit, visit.col.toplevel_stories(), url, known, page_ids, now, stop, res)
+        if stop.reason:
+            return
+        # the feed lists those posts again, in its own order: it alone decides "caught up"
+        stop.consecutive_known = stop.older_streak = 0
+        locate = _Locator(self.store.post_locators(url))     # with the ones just stored
+        feed = PluginFeed(page, url, pacer=self.pacer)
+        try:
+            fp, text = feed.first()
+        except PluginUnavailable as e:
+            if hidden:
+                raise PageUnavailable(f"{url}: page not available (logged out), no plugin feed "
+                                      f"either ({e})") from None
+            logger.warning("%s: %s; only the posts in the page's HTML are archived", url, e)
+            stop.reason = "no_plugin"
+            return
+        if hidden:
+            logger.info("%s: the page is hidden from logged-out visitors; its plugin feed is not",
+                        url)
+        todo: list[FeedEntry] = []
+        for idx in itertools.count(1):
+            if debug:
+                (debug / f"plugin-{idx:03d}.txt").write_text(text)
+            res.scrolls = idx
+            self._scan_feed(fp.entries, locate, todo, known, now, stop, res, before_ts)
+            if stop.reason:
+                break
+            if not fp.cursor:
+                stop.reason = "end_of_timeline"
+                break
+            if idx >= cfg.max_scrolls:
+                stop.reason = "max_scrolls"
+                break
+            self.session.pause(cfg.scroll_delay, page)
+            try:
+                fp, text = feed.next(fp.cursor)
+            except PluginUnavailable as e:
+                logger.warning("%s: %s; stopping the feed here", url, e)
+                stop.reason = "plugin_failed"
+                break
+        if todo:
+            logger.info("%s: %d new post(s) in the plugin feed (%s, %d request(s))", url,
+                        len(todo), feed.variant, feed.requests)
+        for entry in todo:
+            self.session.pause(cfg.permalink_delay, page)
+            self._fetch_new_post(page, url, entry, locate, page_ids, stop, res, debug)
+
+    def _scan_feed(self, entries: list[FeedEntry], locate: _Locator, todo: list[FeedEntry],
+                   known: dict, now: float, stop: _StopState, res: PageResult,
+                   before_ts: float | None) -> None:
+        """One plugin-feed page: queue the posts not archived yet, and decide —
+        as the timeline crawl does — whether the crawl has caught up."""
+        cfg = self.cfg
+        for e in entries:
+            if before_ts is not None and e.ts >= before_ts:
+                continue
+            if cfg.since and e.ts < cfg.since.timestamp():
+                stop.older_streak += 1
+                if stop.older_streak >= 2:          # 1 may be an old pinned post
+                    stop.reason = "since"
+                    return
+                continue
+            stop.older_streak = 0
+            key = locate.find(e)
+            if key is None:
+                if e not in todo:
+                    todo.append(e)
+                stop.consecutive_known = 0
+                if len(todo) >= cfg.max_posts:
+                    stop.reason = "max_posts"
+                    return
+                continue
+            res.posts_seen += 1
+            if key in known:
+                if e.ts < now - cfg.refresh_window_s:
+                    stop.consecutive_known += 1
+            else:
+                stop.consecutive_known = 0
+            if not stop.backfill and known and stop.consecutive_known >= cfg.stop_after_known:
+                stop.reason = "caught_up"
+                return
+
+    def _fetch_new_post(self, page, url: str, entry: FeedEntry, locate: _Locator,
+                        page_ids: set[str], stop: _StopState, res: PageResult,
+                        debug: Path | None) -> None:
+        """Open a post the plugin feed listed and store it from its page's HTML,
+        with the comments that HTML carries (its first ones, the page's own among
+        them): the post's first comment read."""
+        visit = _Visit()
+        cap = Capture(page, is_payload)
+        try:
+            self._open(page, entry.url, cap, visit, debug, f"post-{entry.ts}")
+        except (LoginRequired, TemporarilyBlocked):
+            raise
+        except Exception as e:                          # noqa: BLE001
+            logger.warning("%s: opening new post %s failed: %s", url, entry.url, e)
+            return
+        finally:
+            cap.close()
+        res.permalinks += 1
+        sid = self._match_entry(visit.col, entry)
+        if sid is None:
+            if page_unavailable(page):
+                logger.info("%s: post %s is no longer available", url, entry.url)
+            else:
+                logger.warning("%s: no post of %s on %s", url, ts_iso(entry.ts), entry.url)
+            return
+        story = X.extract_story(visit.col, sid)
+        if not X.is_substantive(story):
+            return
+        key = story["post_key"]
+        status = self.store.upsert_post(url, story, X.raw_fragments(visit.col, sid),
+                                        source="permalink", page_ids=page_ids, force_raw=True)
+        res.posts_seen += 1
+        if status == "new":
+            res.posts_new += 1
+        elif status == "changed":
+            res.posts_changed += 1
+            logger.info("%s: post %s was edited (new version)", url, key)
+        locate.add(key, story.get("url"), story.get("created_ts"))
+        stop.stored += 1
+        if story.get("created_ts"):
+            stop.last_ts = int(story["created_ts"])
+        if self.cfg.comments != "off":
+            res.comments_new += self._save_comments(visit.col, key, sid, page_ids, permalink=True)
+            self.store.mark_comments_fetched(key)
+        self.store.commit()
+
+    @staticmethod
+    def _match_entry(col: X.Collector, entry: FeedEntry) -> str | None:
+        """The post a feed entry points to, on its page. A logged-out post page
+        can carry other posts too ("more from this page"); the right one has the
+        entry's creation time, or failing that its permalink."""
+        stories = [(sid, X.extract_story(col, sid)) for sid in col.toplevel_stories()]
+        for sid, s in stories:
+            if s.get("created_ts") == entry.ts:
+                return sid
+        want = norm_post_url(entry.url)
+        for sid, s in stories:
+            if want and norm_post_url(s.get("url")) == want:
+                return sid
+        return None
+
     def _process(self, visit: _Visit, sids: list[str], url: str, known: dict, page_ids: set[str],
                  now: float, stop: _StopState, res: PageResult) -> int:
         """Store the given top-level stories (in page order) and update the stop
@@ -460,10 +680,13 @@ class Crawler:
                        page_ids: set[str], *, permalink: bool = False) -> int:
         cids = sorted(col.comment_frags, key=lambda c: col.comment_order.get(c, 0))
         comments, raws = [], {}
+        several = len(col.story_toplevel) > 1
         for cid in cids:
             owner = col.comment_story.get(cid)
             if owner != sid and not (permalink and owner is None):
                 continue
+            if owner is None and several and X.comment_post_id(cid) not in (None, post_key):
+                continue                    # a post page that shows other posts: theirs
             c = X.extract_comment(col, cid)
             if not (c.get("text") or c.get("author")):
                 continue
@@ -565,7 +788,8 @@ class Crawler:
         tag = f"post-{row['post_key']}"
         try:
             self._open(page, row["url"], cap, visit, debug, tag)
-            for i in range(2 if comments else 0):       # let the comment list load
+            # let the comment list load (logged out, only the HTML's comments are read)
+            for i in range(2 if comments and not self.anonymous else 0):
                 scroll(page)
                 self.session.pause(self.cfg.settle_delay, page)
                 self._drain(cap, visit, i + 1, debug, tag)
@@ -605,6 +829,7 @@ class Crawler:
         crawl_id = self.store.start_crawl(run_id, url)
         page_ids = {i for i in (page_row["fb_id"], page_row["delegate_page_id"]) if i}
         rows = self.store.posts_to_verify(url, since_ts=time.time() - days * 86400, limit=limit)
+        loads0 = self.pacer.loads
         try:
             with tab(self.session) as page:
                 for i, row in enumerate(rows):
@@ -620,8 +845,10 @@ class Crawler:
                     self.store.commit()
         except (LoginRequired, TemporarilyBlocked) as e:
             res.status, res.error = "blocked", f"{type(e).__name__}: {e}"
+            res.loads = self.pacer.loads - loads0
             self._finish(crawl_id, res)
             raise
+        res.loads = self.pacer.loads - loads0
         self._finish(crawl_id, res)
         return res
 

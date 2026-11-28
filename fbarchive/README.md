@@ -16,12 +16,23 @@ without name matching.
 
 There is no API for reading public page timelines (the Graph API's "Page Public
 Content Access" needs an app review that a project like this does not get), so
-`fbarchive` drives a **real headless Chromium** (Playwright) logged in with a
-Facebook account's cookies, scrolls each page like a person would, and **listens**
-to what facebook.com's own JavaScript receives: the JSON embedded in the HTML and
-every `/api/graphql/` response. By default it never replays or forges requests, so it
-does not break every time Facebook rotates its query ids. (Two opt-in options do send
-the site's own queries from inside the page, for speed; see
+`fbarchive` drives a **real headless Chromium** (Playwright) and reads what
+facebook.com itself serves.
+
+It does so **logged out** by default: no Facebook account, no cookies (see
+[Logged out](#logged-out-the-default)). Each page's posts are found in the page's
+**Page Plugin** feed — the embeddable timeline news sites show in their sidebars,
+made for logged-out visitors, paged five posts at a time — and every post not
+archived yet is opened once: logged out, a post's own page still carries the
+whole post in the same JSON the logged-in timeline gets, and its first comments.
+No GraphQL request is made.
+
+With a logged-in account's cookies (optional, the way this started) it scrolls
+each page like a person would and **listens** to what facebook.com's own
+JavaScript receives: the JSON embedded in the HTML and every `/api/graphql/`
+response. It never replays or forges requests by default, so it does not break
+every time Facebook rotates its query ids. (Two opt-in options do send the site's
+own queries from inside the page, for speed; see
 [Faster, opt-in: queries from inside the page](#faster-opt-in-queries-from-inside-the-page).)
 
 Parsing (`fbarchive/extract.py`) does not hard-code Facebook's deeply nested,
@@ -32,7 +43,8 @@ that node only (never leaking into a shared post or a comment). The raw JSON of
 every post is stored too, so anything the parser does not understand yet is not
 lost: improve the parser, run `fbarchive reparse`.
 
-Per page and run:
+Per page and run (logged in; logged out, step 1 reads the plugin feed instead of
+scrolling, and opens only the posts it does not have yet):
 
 1. open the page, scroll, store each post: **new** posts, **new versions** of
    edited posts, a **stats snapshot** (reactions by type, comments, shares, views);
@@ -61,11 +73,86 @@ redirects to a login/checkpoint page or says "temporarily blocked", the run stop
 immediately (the daemon then waits hours, not seconds) — retrying is how accounts
 get locked.
 
-## Cookies are required
+## Logged out (the default)
+
+Without `--cookies` / `FBARCHIVE_COOKIES` the archiver crawls logged out. It was
+built after the logged-in account got flagged and rate limited (2026-11-28), and
+checked that day from a residential Hungarian IP on four MP pages: 21 new posts,
+the page's own "link in the comment" comments, no block.
+
+What a logged-out visitor gets, measured that day:
+
+* **The page itself** (`facebook.com/<page>`): the page's facts (id, name,
+  followers, profile and cover picture) and one or two posts in the HTML, then a
+  login dialog. The timeline's own GraphQL query answered "Rate limit exceeded"
+  after about five page loads in ten minutes, so **the logged-out crawl sends no
+  GraphQL at all**: the browser cancels the page scripts' GraphQL calls before they
+  leave it.
+* **The Page Plugin** (`/plugins/page.php?href=<page>&tabs=timeline`, fetched like
+  an embed fetches it): five posts per request, each with its permalink and time,
+  and a cursor for the next five. On a busy page, 26 requests went back a month
+  (130 posts) without a sign of a limit. Its markup is Facebook's old "classic" HTML,
+  so it only *finds* posts; it is not parsed for content. Every post archived
+  earlier from that page was in it, found by its time (exact to the second; reels
+  change URL between sightings).
+* **A post's own page**: its server-rendered HTML holds the full post in the same
+  Relay JSON as the logged-in timeline — same post ids, so the logged-out crawl
+  continues the archive the logged-in one built — plus the first ten "most
+  relevant" comments. Every page-own comment the logged-in crawl had stored on the
+  posts compared (7 of 7) was among them.
+
+So a run, per page: the page's HTML (facts, the one or two posts in it), the plugin
+feed from the newest post until caught up (4 already-archived posts in a row, as
+logged in), then the page of each post not archived yet: stored with its comments,
+which counts as the post's first comment read. The day-old comment read opens the
+post's page again. A daily pass is about as long as a logged-in one: about a minute per
+ordinary page, 9 min for a page with 18 new posts.
+
+Known gaps, logged out:
+
+* **Personal profiles** (2 of the 168 pages: no Page behind the profile) have no
+  plugin, and their logged-out HTML shows no posts: nothing is archived for them.
+* **Reels**: a reel's page has no reaction count logged out (the comment count is
+  there). The plugin shows a like count, but only likes, not all reactions, so it is
+  not recorded.
+* **Comments**: only the first ten per post (the page's own are among them); the
+  logged-out pages load no more.
+* **Engagement over time and edits**: a logged-in run re-reads every recent post's
+  numbers as it scrolls past; logged out, a post's numbers and text are read when
+  it is found and at the day-old comment read (and by `verify`).
+* `--comments dialog` and `--before` need GraphQL. Logged out, `dialog` reads the
+  post pages instead, and `--before DATE|auto` becomes a backfill through the plugin
+  feed from the top, opening only posts not archived yet (and none newer than DATE).
+
+**Pace.** Facebook walls off an IP that loads too much while logged out: every
+page then redirects to the login page, in every browser, fresh ones included, for
+hours. On 2026-11-28 the residential IP the daily pass came from was walled after
+about 470 loads in 100 minutes (~280 an hour: 59 pages, 294 of them post pages, a
+backlog of day-old comment reads). So a logged-out run loads at most
+`--loads-per-hour` (60, `FBARCHIVE_LOADS_PER_HOUR`) things from Facebook an hour,
+on average: page HTML, post pages, the plugin and each of its feed requests. The
+pauses between pages and posts count toward the spacing, and the watchdog
+(`--page-timeout`) does not count the waiting against a page. Each page's loads
+are logged and stored (`crawls.loads`, `runs.loads`), so the cap can be tuned
+against what Facebook tolerates.
+
+When Facebook does turn logged-out visitors from the IP away, the run stops as
+`blocked`, logging how many loads it made in how long, and the daemon waits (12 h
+after the first block, doubling up to a day). The walled page keeps its place, so the
+next run starts with it and the pages after it. Don't run it from a server IP:
+Facebook sends logged-out visitors from those to its login page. A residential IP works; the [SSH tunnel](#through-an-ssh-host) can
+provide one. The logged-out browser has a profile of its own
+(`<data>/browser-profile-anon/`), which declines Facebook's optional cookies and
+never holds a session cookie.
+
+## Logged in (optional): cookies
 
 Facebook redirects logged-out visitors from server IPs straight to `/login`
-(verified while building this), so the archiver needs the cookies of a logged-in
-account.
+(verified while building this). From such an IP, or to read more than the
+logged-out pages show (all comments, reel reactions, numbers at every run), the
+archiver can use the cookies of a logged-in account instead. Expect the account to
+be flagged sooner or later: the one used for the first runs was rate limited
+within two days (2026-11-28).
 
 * **Use a dedicated account**, not anyone's personal one. Automated browsing is
   against Facebook's terms; the account may get checkpoints or be restricted.
@@ -83,6 +170,8 @@ account.
   (`<data>/browser-profile/`) that keeps the session fresh afterwards; they are
   re-imported only when the export file changes. Treat both the export and that
   directory as passwords (they are git-ignored here).
+* Docker: set `FBARCHIVE_COOKIES_FILE=./cookies.txt` and
+  `FBARCHIVE_COOKIES=/config/cookies.txt` in `.env`.
 
 When the session dies (`status: login_required` in the logs), log in again in a
 normal browser, clear any checkpoint, export fresh cookies over the old file.
@@ -182,15 +271,18 @@ cd fbarchive
 pip install -r requirements.txt
 python -m playwright install --with-deps chromium
 
-# one pass over every page
-python -m fbarchive run --pages pages.csv --cookies cookies.txt
+# one pass over every page, logged out
+python -m fbarchive run --pages pages.csv
 
 # the automatic mode: one pass a day at 04:00 Budapest time (± 30 min), forever —
 # what docker-compose.yml runs; a missed or killed day is caught up when it starts
-python -m fbarchive daemon --at 04:00 --comments dialog --pages pages.csv --cookies cookies.txt
+python -m fbarchive daemon --at 04:00 --pages pages.csv
 
 # …or a pass every 6 h (± 30 min)
-python -m fbarchive daemon --interval 6h --pages pages.csv --cookies cookies.txt
+python -m fbarchive daemon --interval 6h --pages pages.csv
+
+# logged in instead (see "Logged in (optional)")
+python -m fbarchive daemon --at 04:00 --comments dialog --pages pages.csv --cookies cookies.txt
 
 # first deep crawl (history), page by page, gently
 python -m fbarchive run --only peldakepviselo --backfill --since 2026-01-01 \
@@ -212,23 +304,26 @@ python -m fbarchive reparse                      # re-derive posts from stored r
 python -m fbarchive prune-comments --dry-run       # what the comment policy no longer keeps
 ```
 
-Or with Docker: put the cookie export at `./cookies.txt`, then
-`docker compose up -d --build` (see `docker-compose.yml`). It crawls the pages in
+Or with Docker: `docker compose up -d --build` (see `docker-compose.yml`), logged
+out unless `.env` gives it cookies. It crawls the pages in
 `hungarian_mps_2026-2030_facebook.csv` (`FBARCHIVE_PAGES_CSV` points elsewhere) and
 starts the web UI on <http://localhost:8090/>.
 
 The container updates the archive **once a day at 04:00** Budapest time (± 30 min),
-reading comments with `--comments dialog`; both are settings in `.env`
+reading comments from the posts' pages (`--comments permalink`); both are settings in `.env`
 (`FBARCHIVE_AT`, `FBARCHIVE_COMMENTS`; an empty `FBARCHIVE_AT=` goes back to a pass
 every `FBARCHIVE_INTERVAL`). When it starts and no complete run (every page, finished
 ok) started in the last 20 hours — the first start, a reboot over 04:00, a run killed
 halfway — it runs at once instead of waiting for the next morning. A post's comments
 are read at most twice: by the first run after it appears (skipped while it has no
 comments, or when the timeline already showed the page's own) and by the first run
-once it is a day old; after a week (`--comments-max-age`) it is left alone. A daily
-pass should take about three hours, estimated from the first dialog-mode pass
+once it is a day old; after a week (`--comments-max-age`) it is left alone. A logged-in
+daily pass should take about three hours, estimated from the first dialog-mode pass
 (2026-11-27: 4 h 43 min, most of it a backlog of 1,885 posts' comments that earlier
-runs had capped).
+runs had capped). A logged-out one takes longer: about three loads per page plus
+one per post page, at most 60 an hour (`FBARCHIVE_LOADS_PER_HOUR`), so roughly
+10–15 hours for ~170 pages. A run that is cut short (a block, a restart) resumes
+with the pages it did not reach.
 
 Don't run the container and a local venv on the same `fbdata/`: the image installs
 the current Playwright, whose newer Chromium upgrades the browser profile, and the
@@ -244,29 +339,32 @@ Every flag has a default; the important ones:
 | `--refresh-window` | 3d | posts younger than this get engagement snapshots |
 | `--since` | – | never go older than this date |
 | `--backfill` | off | ignore "caught up" (history crawl) |
-| `--before` | – | start the timeline at a date (`YYYY-MM-DD`), or `auto`: below the oldest post archived so far; paged by query, implies `--backfill` |
-| `--comments` | permalink | [`FBARCHIVE_COMMENTS`] `off` / `feed` (only what the timeline shows) / `permalink` / `dialog` (one query per post) |
+| `--before` | – | start the timeline at a date (`YYYY-MM-DD`), or `auto`: below the oldest post archived so far; paged by query, implies `--backfill` (logged out: a plugin-feed backfill from the top) |
+| `--comments` | permalink | [`FBARCHIVE_COMMENTS`] `off` / `feed` (only what the timeline shows) / `permalink` / `dialog` (one query per post; logged in only) |
 | `--comments-max-age` | 7d | posts older than this get no comment reads (`0`: no limit) |
 | `--top-comments` | 0 | other people's top-level comments kept per post (0: none) |
 | `--author-replies` | off | also keep the page's replies inside comment threads, and the comment each one answers |
 | `--no-commenter-names` | off | drop names/ids of commenters other than the page (only matters with the two above) |
 | `--media` | images | `off` / `images` / `all` (+ videos via yt-dlp) |
 | `--screenshots` | off | screenshot each post page when opened |
-| `--page-delay` / `--scroll-delay` | 10-30 / 2.5-5 s | politeness |
-| `--page-timeout` | 30m | a page still running after this gets its browser killed and restarted; the run goes on with the next page |
+| `--page-delay` / `--scroll-delay` | 10-30 / 2.5-5 s | politeness (logged out, the scroll delay is the pause between plugin-feed requests) |
+| `--loads-per-hour` | 60 | [`FBARCHIVE_LOADS_PER_HOUR`] logged out: at most this many Facebook loads (page, post page, plugin, feed request) an hour on average; `0`: no cap |
+| `--page-timeout` | 30m | a page still running after this (not counting `--loads-per-hour` waits) gets its browser killed and restarted; the run goes on with the next page |
 | `--debug` | off | dump every payload + screenshots to `<data>/debug/` |
 | `daemon --at` | – | one run a day at `HH:MM` (± `--jitter`, 30m) instead of every `--interval` (6h); catches up at start when no complete run started in the last 20 h |
 
-Environment: `FBARCHIVE_DATA_DIR`, `FBARCHIVE_PAGES`, `FBARCHIVE_COOKIES`,
-`FBARCHIVE_COMMENTS` (`--comments`), `FBARCHIVE_AT` / `FBARCHIVE_INTERVAL` (the daemon's
+Environment: `FBARCHIVE_DATA_DIR`, `FBARCHIVE_PAGES`, `FBARCHIVE_COOKIES` (unset: logged out),
+`FBARCHIVE_COMMENTS` (`--comments`), `FBARCHIVE_LOADS_PER_HOUR` (`--loads-per-hour`),
+`FBARCHIVE_AT` / `FBARCHIVE_INTERVAL` (the daemon's
 `--at` / `--interval`), `FBARCHIVE_PROXY`, `FBARCHIVE_CHROMIUM`, `FBARCHIVE_HEADLESS`,
 `FBARCHIVE_LOCALE` (hu-HU), `FBARCHIVE_TIMEZONE` (Europe/Budapest; also the clock
 `--at` follows).
 
 ### Through an SSH host
 
-To make the logged-in session always come from one known IP, whatever machine
-the archiver runs on, it can send everything through an SSH host: the browser,
+To make Facebook always see one known IP — a residential one for the logged-out
+crawl, the account's usual one for a logged-in session — whatever machine the
+archiver runs on, it can send everything through an SSH host: the browser,
 the media downloads and yt-dlp. It is the same tunnel as Parlamonitor's
 scraper (`fbarchive/ssh_proxy.py` is a copy of `scraper/parlamonitor/ssh_proxy.py`),
 configured by the same variables, so the lines of Parlamonitor's `.env` can be
@@ -383,6 +481,17 @@ full size.
 
 ## Checked against the real facebook.com (November 2026)
 
+Logged out, on 2026-11-28, from a residential Hungarian IP: page facts from the
+page's HTML; the Page Plugin feed (5 posts a request, its cursor, the `@<hash>`
+module name on later pages, 130 posts / a month deep); posts read from their own
+pages (text, time, reactions by type, comments, shares, attachments, the page's
+own comments with their links); a crawl of four MP pages through the archiver
+itself (21 new posts, 2 page-own comments, no block, no GraphQL request). The
+first full daily pass, before the load cap existed, was walled after 59 pages
+(see **Pace** above). Not
+available logged out: anonymous GraphQL (rate limited), reel reactions, more than
+ten comments per post, anything of a personal profile.
+
 With a logged-in account, on a civil-society page and a large politician's page:
 page id, name, follower count, profile/cover pictures; post text, time,
 permalink, privacy, reactions by type, comment and share counts, photos (with
@@ -426,13 +535,17 @@ python -m pytest            # from this directory
 ```
 
 The unit tests run on synthetic payloads shaped like facebook.com's
-(`tests/fbfake.py`). `tests/test_integration.py` drives a real headless Chromium
+(`tests/fbfake.py`; `tests/test_plugin.py` for the Page Plugin feed's markup;
+`tests/test_pacer.py` for the logged-out load cap and the watchdog).
+`tests/test_integration.py` drives a real headless Chromium
 against a mock facebook.com (`tests/mockfb.py`: embedded JSON, infinite-scroll
 GraphQL with streamed and deferred parts, permalinks, images, a login redirect,
-the Relay session fields and module registry the in-page queries use) through first
+the Relay session fields and module registry the in-page queries use, and the Page
+Plugin with its cursor-paged feed) through first
 crawl, incremental re-crawl, edit detection, deletion detection, comment selection,
-media download, export, comments by the dialog query and its fallback, and a
-backfill resumed by query. Set `FBARCHIVE_CHROMIUM` if
+media download, export, comments by the dialog query and its fallback, a
+backfill resumed by query, and the logged-out crawl (plugin feed, caught-up
+re-run, no GraphQL sent, login wall, a profile without plugin). Set `FBARCHIVE_CHROMIUM` if
 Playwright's own browser is not installed. `tests/test_ui.py` runs the web UI's API
 over a real HTTP server on a synthetic archive: search, filters, index freshness,
 auth, and that nothing outside `media/` can be fetched.

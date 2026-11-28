@@ -246,6 +246,7 @@ CREATE TABLE IF NOT EXISTS runs (
     posts_changed INTEGER DEFAULT 0,
     comments_new  INTEGER DEFAULT 0,
     media_downloaded INTEGER DEFAULT 0,
+    loads         INTEGER,            -- Facebook loads (pages, post pages, plugin + feed requests)
     status        TEXT,
     error         TEXT
 );
@@ -265,6 +266,7 @@ CREATE TABLE IF NOT EXISTS crawls (
     comments_new  INTEGER,
     permalinks    INTEGER,
     media_downloaded INTEGER,
+    loads         INTEGER,
     error         TEXT
 );
 CREATE INDEX IF NOT EXISTS crawls_page ON crawls(page_url, started_at);
@@ -375,7 +377,9 @@ class Store:
     # columns added after the first release; CREATE TABLE IF NOT EXISTS does not add them
     _ADDED_COLUMNS = {"posts": {"author_count": "INTEGER", "unavailable_at": "TEXT",
                                 "verified_at": "TEXT"},
-                      "pages": {"oldest_reached_ts": "INTEGER"}}
+                      "pages": {"oldest_reached_ts": "INTEGER"},
+                      "runs": {"loads": "INTEGER"},
+                      "crawls": {"loads": "INTEGER"}}
 
     def _migrate_columns(self) -> None:
         for table, cols in self._ADDED_COLUMNS.items():
@@ -466,6 +470,13 @@ class Store:
         return {r["post_key"]: r["created_ts"] for r in self.db.execute(
             "SELECT p.post_key, p.created_ts FROM posts p JOIN post_pages pp "
             "ON pp.post_key = p.post_key WHERE pp.page_url=?", (page_url,))}
+
+    def post_locators(self, page_url: str) -> list[tuple[str, str | None, int | None]]:
+        """``(post_key, url, created_ts)`` of every post seen on the page: what a
+        logged-out crawl recognises its posts by (it sees links and times, not ids)."""
+        return [(r["post_key"], r["url"], r["created_ts"]) for r in self.db.execute(
+            "SELECT p.post_key, p.url, p.created_ts FROM posts p JOIN post_pages pp "
+            "ON pp.post_key = p.post_key WHERE pp.page_url=?", (page_url,))]
 
     def post(self, post_key: str) -> sqlite3.Row | None:
         return self.db.execute("SELECT * FROM posts WHERE post_key=?", (post_key,)).fetchone()

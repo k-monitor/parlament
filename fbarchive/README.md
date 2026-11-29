@@ -101,12 +101,19 @@ What a logged-out visitor gets, measured that day:
   relevant" comments. Every page-own comment the logged-in crawl had stored on the
   posts compared (7 of 7) was among them.
 
-So a run, per page: the page's HTML (facts, the one or two posts in it), the plugin
-feed from the newest post until caught up (4 already-archived posts in a row, as
-logged in), then the page of each post not archived yet: stored with its comments,
-which counts as the post's first comment read. The day-old comment read opens the
-post's page again. A daily pass is about as long as a logged-in one: about a minute per
-ordinary page, 9 min for a page with 18 new posts.
+So a run, per page: the page's HTML (facts, the one or two posts in it) once a week,
+the plugin feed from the newest post until caught up (4 already-archived posts in a
+row, whatever their age), then the page of each post not archived yet: stored with its
+comments. That is the post's only comment read logged out — no day-old re-read, since
+every read is a post page load (logged in, run 10 found a page-own comment the first
+read had missed in 55 of 1,165 re-reads).
+
+The page's own view — follower count, profile and cover pictures, name — is opened
+once every `--page-view-every` (7 days, `FBARCHIVE_PAGE_VIEW_EVERY`; `0`: every run), on
+a weekday picked by the page (a stable hash of its URL), so ~24 of the 168 pages are
+viewed a day instead of all of them on one; a page whose day was missed is viewed on
+any run once it is 10.5 days old. Never-viewed pages are viewed at once. Its posts
+are read every run either way: they come from the plugin feed.
 
 Known gaps, logged out:
 
@@ -118,8 +125,10 @@ Known gaps, logged out:
 * **Comments**: only the first ten per post (the page's own are among them); the
   logged-out pages load no more.
 * **Engagement over time and edits**: a logged-in run re-reads every recent post's
-  numbers as it scrolls past; logged out, a post's numbers and text are read when
-  it is found and at the day-old comment read (and by `verify`).
+  numbers as it scrolls past; logged out, a post's numbers and text are read once,
+  when it is found (and by `verify`) — and the one or two posts a weekly page view
+  shows.
+* **Page facts** (followers, pictures) weekly, not daily (`--page-view-every`).
 * `--comments dialog` and `--before` need GraphQL. Logged out, `dialog` reads the
   post pages instead, and `--before DATE|auto` becomes a backfill through the plugin
   feed from the top, opening only posts not archived yet (and none newer than DATE).
@@ -135,6 +144,18 @@ pauses between pages and posts count toward the spacing, and the watchdog
 (`--page-timeout`) does not count the waiting against a page. Each page's loads
 are logged and stored (`crawls.loads`, `runs.loads`), so the cap can be tuned
 against what Facebook tolerates.
+
+The cap alone did not keep the wall away: on 2026-11-29 the same IP (walled the
+day before, clear again 15 h later) was walled after 153 loads in 154 minutes at
+the 60-an-hour pace — 13 pages. Both walls were met on a page's **own view**
+(`facebook.com/<page>`), never on a post page, though post pages were most of
+the loads (88 of 153). So a page view that redirects to the login page no longer
+ends a logged-out run: the run notes it, stops asking for page views, and goes on
+reading every page through its plugin feed and its posts' own pages. Those pages
+get no page facts (followers, pictures) in that run, and the run's `error` says
+from which page on. The run stops as `blocked` only when the plugin or a post page
+is walled too (or when the feeds of pages that have one fail three pages in a
+row, which would mean the same without a redirect).
 
 When Facebook does turn logged-out visitors from the IP away, the run stops as
 `blocked`, logging how many loads it made in how long, and the daemon waits (12 h
@@ -317,13 +338,21 @@ ok) started in the last 20 hours — the first start, a reboot over 04:00, a run
 halfway — it runs at once instead of waiting for the next morning. A post's comments
 are read at most twice: by the first run after it appears (skipped while it has no
 comments, or when the timeline already showed the page's own) and by the first run
-once it is a day old; after a week (`--comments-max-age`) it is left alone. A logged-in
+once it is a day old; after a week (`--comments-max-age`) it is left alone. Logged out
+only the first of those. A logged-in
 daily pass should take about three hours, estimated from the first dialog-mode pass
 (2026-11-27: 4 h 43 min, most of it a backlog of 1,885 posts' comments that earlier
 runs had capped). A logged-out one takes longer: about three loads per page plus
-one per post page, at most 60 an hour (`FBARCHIVE_LOADS_PER_HOUR`), so roughly
-10–15 hours for ~170 pages. A run that is cut short (a block, a restart) resumes
-with the pages it did not reach.
+one per post page, at most 60 an hour (`FBARCHIVE_LOADS_PER_HOUR`). Measured on
+2026-11-29: 11.7 loads a page (13 pages: 1 page view, 1 plugin page, 2.9 feed
+requests and 6.8 post pages each, 4.5 of those the day-old comment re-reads), which
+is ~33 hours for 168 pages, more than a day. Since then: the feed is read only until
+the first archived posts (not back through the 3-day refresh window, which the feed
+cannot refresh anyway: ~1.5 requests a page saved), the day-old comment re-read is
+gone, and the page view is weekly. That leaves about 1 plugin page + ~1.5 feed requests
++ one post page per new post (MPs post ~2.2 a day) + 1/7 page view ≈ 5 loads a page,
+~14 hours for 168 pages at 60 an hour (an estimate: not measured yet). A run that is
+cut short (a block, a restart) resumes with the pages it did not reach.
 
 Don't run the container and a local venv on the same `fbdata/`: the image installs
 the current Playwright, whose newer Chromium upgrades the browser profile, and the
@@ -349,12 +378,14 @@ Every flag has a default; the important ones:
 | `--screenshots` | off | screenshot each post page when opened |
 | `--page-delay` / `--scroll-delay` | 10-30 / 2.5-5 s | politeness (logged out, the scroll delay is the pause between plugin-feed requests) |
 | `--loads-per-hour` | 60 | [`FBARCHIVE_LOADS_PER_HOUR`] logged out: at most this many Facebook loads (page, post page, plugin, feed request) an hour on average; `0`: no cap |
+| `--page-view-every` | 7d | [`FBARCHIVE_PAGE_VIEW_EVERY`] logged out: open a page's own view (follower count, pictures, name) this often, on a weekday of its own; its posts are read every run regardless; `0`: every run |
 | `--page-timeout` | 30m | a page still running after this (not counting `--loads-per-hour` waits) gets its browser killed and restarted; the run goes on with the next page |
 | `--debug` | off | dump every payload + screenshots to `<data>/debug/` |
 | `daemon --at` | – | one run a day at `HH:MM` (± `--jitter`, 30m) instead of every `--interval` (6h); catches up at start when no complete run started in the last 20 h |
 
 Environment: `FBARCHIVE_DATA_DIR`, `FBARCHIVE_PAGES`, `FBARCHIVE_COOKIES` (unset: logged out),
 `FBARCHIVE_COMMENTS` (`--comments`), `FBARCHIVE_LOADS_PER_HOUR` (`--loads-per-hour`),
+`FBARCHIVE_PAGE_VIEW_EVERY` (`--page-view-every`),
 `FBARCHIVE_AT` / `FBARCHIVE_INTERVAL` (the daemon's
 `--at` / `--interval`), `FBARCHIVE_PROXY`, `FBARCHIVE_CHROMIUM`, `FBARCHIVE_HEADLESS`,
 `FBARCHIVE_LOCALE` (hu-HU), `FBARCHIVE_TIMEZONE` (Europe/Budapest; also the clock

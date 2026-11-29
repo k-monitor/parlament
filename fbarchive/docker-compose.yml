@@ -17,7 +17,9 @@
 # Europe/Budapest, ± 30 min). It loads at most FBARCHIVE_LOADS_PER_HOUR (60)
 # Facebook pages / feed requests an hour — an IP that loads much faster is walled
 # off for hours (a login redirect for every page) — so a pass over ~170 pages
-# takes 10–15 hours; a run cut short resumes with the pages it missed. When the
+# takes ~14 hours; a run cut short resumes with the pages it missed. A page's own
+# view (followers, pictures) is opened once every FBARCHIVE_PAGE_VIEW_EVERY (7d);
+# its posts are read every run. When the
 # container starts and no complete run started in the last 20 h — first start,
 # a reboot over the scheduled time, a run killed halfway — it runs at once.
 # FBARCHIVE_AT= (empty) switches back to a pass every FBARCHIVE_INTERVAL (6h).
@@ -41,6 +43,7 @@ services:
       FBARCHIVE_INTERVAL: ${FBARCHIVE_INTERVAL:-6h}
       FBARCHIVE_COMMENTS: ${FBARCHIVE_COMMENTS:-permalink}
       FBARCHIVE_LOADS_PER_HOUR: ${FBARCHIVE_LOADS_PER_HOUR:-60}
+      FBARCHIVE_PAGE_VIEW_EVERY: ${FBARCHIVE_PAGE_VIEW_EVERY:-7d}
       # empty: logged out. /config/cookies.txt: logged in with the export mounted below
       FBARCHIVE_COOKIES: ${FBARCHIVE_COOKIES:-}
       FBARCHIVE_PROXY: ${FBARCHIVE_PROXY:-}

@@ -284,7 +284,9 @@ class LoadPacer:
 
     Facebook walls off an IP that loads too much while logged out: every page,
     in every browser, redirects to the login page for hours. On 2026-11-28 a
-    residential IP was walled after ~470 loads in 100 minutes (~280 an hour).
+    residential IP was walled after ~470 loads in 100 minutes (~280 an hour);
+    the next day, at this pacer's 60 an hour, after 153 loads (both times on a
+    page's own view — the crawler goes on without those, see ``RunState``).
     The pause before a load (``page_delay``, ``permalink_delay``) counts toward
     the spacing; only what is left of it is waited out, and no credit is
     saved up for a burst later. ``on_wait`` hears every wait (the watchdog,

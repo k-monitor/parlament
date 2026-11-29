@@ -62,7 +62,8 @@ CREATE TABLE IF NOT EXISTS pages (
     first_crawled_at  TEXT,
     last_crawled_at   TEXT,
     last_success_at   TEXT,
-    oldest_reached_ts INTEGER             -- the oldest post a timeline crawl got down to (--before auto)
+    oldest_reached_ts INTEGER,            -- the oldest post a timeline crawl got down to (--before auto)
+    page_viewed_at    TEXT                -- the page's own view last opened (its facts; weekly logged out)
 );
 
 CREATE TABLE IF NOT EXISTS page_representatives (
@@ -377,7 +378,7 @@ class Store:
     # columns added after the first release; CREATE TABLE IF NOT EXISTS does not add them
     _ADDED_COLUMNS = {"posts": {"author_count": "INTEGER", "unavailable_at": "TEXT",
                                 "verified_at": "TEXT"},
-                      "pages": {"oldest_reached_ts": "INTEGER"},
+                      "pages": {"oldest_reached_ts": "INTEGER", "page_viewed_at": "TEXT"},
                       "runs": {"loads": "INTEGER"},
                       "crawls": {"loads": "INTEGER"}}
 
@@ -389,6 +390,11 @@ class Store:
             for name, typ in cols.items():
                 if name not in have:
                     self.db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {typ}")
+                    if (table, name) == ("pages", "page_viewed_at"):
+                        # every crawl so far opened the page itself: its last snapshot says when
+                        self.db.execute("""UPDATE pages SET page_viewed_at =
+                                             (SELECT max(s.fetched_at) FROM page_snapshots s
+                                              WHERE s.page_url = pages.page_url)""")
 
     def close(self) -> None:
         self.db.close()
@@ -630,7 +636,8 @@ class Store:
                 "VALUES (NULL,?,?,?,?,?)", (page_url, mkey, kind, url, now_iso()))
 
     def posts_needing_comments(self, page_url: str, now_ts: float, recheck_after_s: float,
-                               limit: int, *, max_age_s: float = 0) -> list[sqlite3.Row]:
+                               limit: int, *, max_age_s: float = 0,
+                               reread: bool = True) -> list[sqlite3.Row]:
         """Posts whose comments should be read now, newest first.
 
         A post's comments are read once it is ``recheck_after_s`` old (a day):
@@ -639,7 +646,8 @@ class Store:
         there is nothing to wait for: it has no comments yet, or the timeline
         already showed the page's own comment under it. Posts older than
         ``max_age_s`` (0: no limit) are not read at all: that is history a
-        backfill reached, not something to follow."""
+        backfill reached, not something to follow. ``reread=False`` (logged out,
+        where each read is a post page load): a post read once is not read again."""
         cutoff = now_ts - max_age_s if max_age_s and max_age_s > 0 else None
         rows = self.db.execute(
             """SELECT p.*, EXISTS(SELECT 1 FROM comments c WHERE c.post_key = p.post_key
@@ -658,7 +666,7 @@ class Store:
                 if young and (r["comments_count"] == 0 or r["has_own_comment"]):
                     continue                    # nothing to read before the day-old visit
                 out.append(r)
-            elif created:
+            elif created and reread:
                 fetched = datetime.fromisoformat(r["comments_fetched_at"]).timestamp()
                 if fetched - created < recheck_after_s <= now_ts - created:
                     out.append(r)
@@ -870,6 +878,14 @@ class Store:
                         (path, error[:500] if error else None, media_id))
 
     # --- runs -----------------------------------------------------------------
+
+    def last_ok_stop_reason(self, page_url: str) -> str | None:
+        """Why the page's latest successful crawl stopped (``no_plugin``: it has no
+        plugin feed); None if it never had one."""
+        row = self.db.execute(
+            "SELECT stop_reason FROM crawls WHERE page_url=? AND status='ok' "
+            "ORDER BY id DESC LIMIT 1", (page_url,)).fetchone()
+        return row[0] if row else None
 
     def last_full_run(self) -> sqlite3.Row | None:
         """The latest crawl that covered every active page and finished ok

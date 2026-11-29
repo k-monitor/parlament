@@ -458,9 +458,11 @@ def test_logged_out_crawl_through_the_page_plugin(env):
     store.close()
 
     # --- next run: one new post on top; caught up on the first feed page ---------
+    # (the posts are 10 h apart, so most are inside the 3-day refresh window: archived
+    # posts count toward "caught up" whatever their age — the feed refreshes nothing)
     fb.add_post_on_top("1000")
     n_req, n_feed = len(fb.requests), len(fb.plugin_requests)
-    res = run_once(paths, opts, bcfg, _fast(refresh_window_s=60, stop_after_known=4))
+    res = run_once(paths, opts, bcfg, _fast(stop_after_known=4))
     assert res["status"] == "ok" and res["posts_new"] == 1, res
     assert len(fb.plugin_requests) - n_feed == 1
     opened = [r for r in fb.requests[n_req:] if "/posts/pfbid0" in r]
@@ -476,19 +478,134 @@ def test_logged_out_crawl_through_the_page_plugin(env):
 def test_logged_out_a_login_wall_is_a_block_not_a_dead_session(env):
     """Logged out there is no session to renew: a redirect to the login page is
     Facebook turning this IP's anonymous visitors away — wait it out (the daemon's
-    "blocked" backoff), don't ask for cookies."""
+    "blocked" backoff), don't ask for cookies. A walled page view alone does not
+    stop the run (the plugin feed is read); the walled post page does."""
     fb, paths, opts, bcfg = env
     opts.cookies = None
     fb.login_wall = True
     res = run_once(paths, opts, bcfg, _fast())
     assert res["status"] == "blocked", res
-    assert "login wall" in res["error"]
+    assert "login wall" in res["error"] and "/posts/" in res["error"]
+    assert any("/plugins/page.php" in r for r in fb.requests)
     store = Store(paths.db)
     page = store.db.execute("SELECT * FROM pages").fetchone()
     # it was not crawled: still first in line for the next run
     assert page["last_crawled_at"] is None and "login wall" in page["last_error"]
     crawl = store.db.execute("SELECT * FROM crawls").fetchone()
-    assert crawl["status"] == "blocked" and crawl["loads"] == res["loads"] == 1
+    # the page view, the plugin page, its two feed requests, the first post page
+    assert crawl["status"] == "blocked" and crawl["loads"] == res["loads"] == 5
+    assert store.db.execute("SELECT count(*) FROM posts").fetchone()[0] == 0
+    store.close()
+
+
+def _two_pages(fb, tmp_path):
+    pages = tmp_path / "two.csv"
+    pages.write_text(f"név;id;facebook\n{F.PAGE_NAME};v123;{fb.base}/{F.VANITY}\n"
+                     f"{F.PAGE_NAME2};v456;{fb.base}/{F.VANITY2}\n")
+    return pages
+
+
+def _page_views(fb) -> list[str]:
+    return [r for r in fb.requests if r.split("?")[0] in (f"GET /{F.VANITY}", f"GET /{F.VANITY2}")]
+
+
+def test_logged_out_a_wall_on_page_views_only_reads_every_page_through_its_feed(env, tmp_path):
+    """Facebook walls logged-out page views off first (both walls of 2026-11-28/29 met
+    a page's own view, never a post page). Nothing but the page facts depends on
+    it: the run notes the wall, stops asking for page views, and archives every
+    page from its plugin feed and its posts' own pages."""
+    fb, paths, _opts, bcfg = env
+    fb.page_wall = True
+    res = run_once(paths, RunOptions(pages_csv=_two_pages(fb, tmp_path), cookies=None), bcfg,
+                   _fast())
+    assert res["status"] == "ok" and (res["pages_ok"], res["pages_failed"]) == (2, 0), res
+    assert len(_page_views(fb)) == 1           # met once, then not asked for again
+    store = Store(paths.db)
+    assert len(store.known_posts(f"{fb.base}/{F.VANITY}")) == 10
+    assert set(store.known_posts(f"{fb.base}/{F.VANITY2}")) == {"2001", "1005", "2002"}
+    p = store.post("1006")
+    assert p["text"] == "Poszt 1006 szövege #parlament" and p["reactions"] == 120
+    kept = {r["comment_key"]: r["keep_reason"] for r in
+            store.db.execute("SELECT * FROM comments WHERE post_key='1001'")}
+    assert kept == {"7003": "page_author"}      # the page's own comment, still recognised
+    # no page facts without a page view
+    assert store.db.execute("SELECT count(*) FROM page_snapshots").fetchone()[0] == 0
+    run = store.db.execute("SELECT * FROM runs").fetchone()
+    assert run["status"] == "ok" and "page views behind a login wall" in run["error"]
+    assert all(r["status"] == "ok" and r["last_crawled_at"] for r in
+               store.db.execute("SELECT * FROM pages"))
+    store.close()
+    assert _no_graphql(fb)
+
+
+def test_logged_out_page_views_are_weekly_and_comments_read_once(env):
+    """Logged out every load counts toward the wall: a page's own view (its facts)
+    is opened once a week, its posts are read every run, and a post's comments are
+    read when it is found — not again at a day old."""
+    fb, paths, opts, bcfg = env
+    opts.cookies = None
+    assert run_once(paths, opts, bcfg, _fast())["status"] == "ok"
+    assert len(_page_views(fb)) == 1
+    store = Store(paths.db)
+    assert store.page(f"{fb.base}/{F.VANITY}")["page_viewed_at"]
+    # as if each post had been read an hour old: logged in, all due for the day-old read
+    store.db.execute("UPDATE posts SET comments_fetched_at = "
+                     "strftime('%Y-%m-%dT%H:%M:%S+00:00', created_ts + 3600, 'unixepoch')")
+    store.commit()
+    store.close()
+
+    fb.add_post_on_top("1000")
+    n_req = len(fb.requests)
+    res = run_once(paths, opts, bcfg, _fast())
+    assert res["status"] == "ok" and res["posts_new"] == 1 and res["error"] is None, res
+    assert len(_page_views(fb)) == 1            # not due again for a week
+    opened = [r for r in fb.requests[n_req:] if "/posts/" in r]
+    assert opened == [f"GET /{F.VANITY}/posts/pfbid01000"]      # the new post, no re-reads
+    store = Store(paths.db)
+    assert store.post("1000")["text"] == "Friss poszt"
+    assert store.db.execute("SELECT count(*) FROM page_snapshots").fetchone()[0] == 1
+    store.close()
+
+    # 0: the page view on every run
+    run_once(paths, opts, bcfg, _fast(page_view_every_s=0))
+    assert len(_page_views(fb)) == 2
+
+
+def test_logged_out_a_walled_plugin_stops_the_run(env):
+    """Page views and the plugin page both redirect to the login page: nothing
+    left to read the page through — a block, as before."""
+    fb, paths, opts, bcfg = env
+    opts.cookies = None
+    fb.page_wall = fb.plugin_wall = True
+    res = run_once(paths, opts, bcfg, _fast())
+    assert res["status"] == "blocked", res
+    assert "login wall" in res["error"] and "plugin" in res["error"]
+    assert res["loads"] == 2                    # the page view, the plugin page
+    store = Store(paths.db)
+    assert store.db.execute("SELECT last_crawled_at FROM pages").fetchone()[0] is None
+    store.close()
+
+
+def test_logged_out_feeds_that_keep_failing_behind_a_page_wall_stop_the_run(env, tmp_path,
+                                                                            monkeypatch):
+    """With page views walled, pages that had a plugin feed and now give none, one
+    after the other, mean the plugin is walled too without saying so: stop, rather
+    than mark every page crawled with nothing read."""
+    from fbarchive import crawler, plugin
+    monkeypatch.setattr(plugin, "RENDERER_WAIT_S", 1.0)
+    monkeypatch.setattr(crawler, "FEEDLESS_LIMIT", 2)
+    fb, paths, _opts, bcfg = env
+    opts = RunOptions(pages_csv=_two_pages(fb, tmp_path), cookies=None)
+    assert run_once(paths, opts, bcfg, _fast())["status"] == "ok"
+    fb.page_wall = True
+    fb.no_plugin = {F.VANITY, F.VANITY2}
+    res = run_once(paths, opts, bcfg, _fast(page_view_every_s=0))     # views due again
+    assert res["status"] == "blocked", res
+    assert "plugin feed failed on 2 pages in a row" in res["error"]
+    store = Store(paths.db)
+    crawls = store.db.execute("SELECT status, stop_reason FROM crawls WHERE run_id=2 "
+                              "ORDER BY id").fetchall()
+    assert [tuple(c) for c in crawls] == [("ok", "no_plugin"), ("blocked", "")]
     store.close()
 
 

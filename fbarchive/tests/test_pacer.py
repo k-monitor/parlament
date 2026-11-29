@@ -8,8 +8,12 @@ import time
 
 import pytest
 
+from collections import Counter
+from datetime import datetime, timezone
+
 from fbarchive import browser
 from fbarchive.browser import LoadPacer, Watchdog
+from fbarchive.crawler import page_view_due
 
 
 class _Clock:
@@ -105,3 +109,21 @@ def test_extending_a_disarmed_or_fired_watchdog_does_nothing():
     assert w.disarm() is False
     w.extend(5)                             # disarmed: no timer comes back
     assert w._timer is None
+
+
+def test_page_views_are_weekly_and_spread_over_the_week():
+    """Logged out a page's own view is opened once a week, on a day of its own, so
+    that a week's views do not all fall on the run after a full pass."""
+    week, t0 = 7 * 86400, 1_800_000_000
+    iso = lambda t: datetime.fromtimestamp(t, timezone.utc).isoformat()   # noqa: E731
+    assert page_view_due("u", None, t0, week)                      # never viewed
+    assert page_view_due("u", iso(t0), t0 + 60, 0)                 # 0: every run
+    assert not page_view_due("u", iso(t0), t0 + 3 * 86400, week)   # too soon
+    assert page_view_due("u", iso(t0), t0 + 11 * 86400, week)      # its day was missed
+    days = []
+    for i in range(168):
+        url = f"https://www.facebook.com/oldal{i}"
+        due = [d for d in range(4, 11) if page_view_due(url, iso(t0), t0 + d * 86400, week)]
+        assert len(due) == 1, (url, due)        # one day of each week is the page's
+        days.append(due[0])
+    assert len(set(days)) == 7 and max(Counter(days).values()) < 40

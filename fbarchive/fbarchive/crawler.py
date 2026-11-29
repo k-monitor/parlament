@@ -17,17 +17,25 @@ Per page:
    one query (``--comments dialog``), to collect the page's own comments;
 5. download the images those posts show while their CDN links are still valid.
 
-Logged out (no cookies), steps 1–3 work differently, because a logged-out
+Logged out (no cookies), steps 1–4 work differently, because a logged-out
 timeline stops after one or two posts and its GraphQL is rate limited for
-anonymous visitors: the posts in the page's HTML are stored, then the page's
+anonymous visitors, and every load counts toward Facebook's login wall: the page
+itself is opened only once a week (``--page-view-every``: its facts, and the
+posts in its HTML are stored), then the page's
 Page Plugin feed is read, newest first, until caught up (:mod:`fbarchive.plugin`),
 and each post in it that is not archived yet is opened once — its page's HTML
-carries the whole post and its first comments. No GraphQL request is made at all.
+carries the whole post and its first comments, which is its only comment read (no
+day-old re-read). No GraphQL request is made at all.
+The feed only *finds* posts (it carries no numbers to refresh), so any archived
+post in it counts toward "caught up", however young.
 
 A run walks the pages least-recently-crawled first, with a random pause between
 them, and stops at once — leaving the remaining pages for next time — if
-Facebook asks for a login, a checkpoint, or says the account is rate limited
-(logged out: if it puts up a login wall).
+Facebook asks for a login, a checkpoint, or says the account is rate limited.
+Logged out, a login wall on a page's own view does not stop it: the run goes on
+without page views (no page facts; the posts come from the plugin feed and their
+own pages) and stops only if the plugin or a post page is walled too — or if the
+feeds of pages that have one keep failing, which would mean the same.
 """
 
 from __future__ import annotations
@@ -36,6 +44,7 @@ import itertools
 import json
 import logging
 import time
+import zlib
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -49,11 +58,41 @@ from .media import download_pending, download_videos
 from .pages import page_handle
 from .plugin import FeedEntry, PluginFeed, PluginUnavailable, norm_post_url
 from .relay import DIALOG_QUERY, DIALOG_VARIABLES, TIMELINE_QUERY, Relay, RelayUnavailable
-from .store import Store, ts_iso
+from .store import Store, now_iso, ts_iso
 
 logger = logging.getLogger(__name__)
 
 REBUILD_EVERY = 10          # scrolls between collector rebuilds (bounds memory on deep crawls)
+# logged out, with page views walled: this many pages in a row whose plugin feed
+# failed (pages that have had one) means the plugin is walled too — stop the run
+FEEDLESS_LIMIT = 3
+
+
+def page_view_due(url: str, viewed_at: str | None, now: float, every_s: float) -> bool:
+    """Logged out: is it this page's turn for its own view (its facts)? Every run
+    when ``every_s`` is 0 or the page was never viewed. Otherwise once per
+    ``every_s`` (rounded to whole days), on a day picked by the page itself (a
+    stable hash), so that the views are spread evenly over the period rather than
+    all falling due on the same day; and on any run once it is half a period
+    overdue (its day was missed: no run, or a blocked one)."""
+    if not every_s or every_s <= 0 or not viewed_at:
+        return True
+    age = now - datetime.fromisoformat(viewed_at).timestamp()
+    if age >= 1.5 * every_s:
+        return True
+    if age < 0.5 * every_s:
+        return False
+    days = max(1, round(every_s / 86400))
+    return (int(now // 86400) + zlib.crc32(url.encode("utf-8"))) % days == 0
+
+
+@dataclass
+class RunState:
+    """What a run learns that outlives one page (and a browser restart)."""
+    page_wall: str | None = None    # logged out: page views redirect to the login page (why)
+    page_wall_at: str | None = None     # … since this page
+    page_wall_after: str | None = None  # … after this many loads (LoadPacer.summary)
+    feedless: int = 0               # pages in a row since then whose plugin feed failed
 
 
 @dataclass
@@ -94,6 +133,7 @@ class _Visit:
     fresh: set = field(default_factory=set)          # stored as new / new version in this visit
     errors: list = field(default_factory=list)
     seq: object = field(default_factory=lambda: itertools.count(1))
+    html: str | None = None                          # the page's own HTML (timeline visits)
 
     def __post_init__(self):
         self.col = X.Collector(seq=self.seq)
@@ -151,13 +191,14 @@ class _Locator:
 
 class Crawler:
     def __init__(self, session: BrowserSession, store: Store, paths: Paths, cfg: CrawlConfig,
-                 pacer: LoadPacer | None = None):
+                 pacer: LoadPacer | None = None, state: RunState | None = None):
         self.session = session
         self.store = store
         self.paths = paths
         self.anonymous = bool(getattr(session, "anonymous", False))
         # one for the whole run (it outlives a browser restart); the cap is for logged out
         self.pacer = pacer or LoadPacer(cfg.loads_per_hour if self.anonymous else 0)
+        self.state = state or RunState()
         self._loads0 = 0
         if self.anonymous and cfg.comments == "dialog":
             # the dialog query is GraphQL, which a logged-out crawl does not use; the
@@ -294,37 +335,49 @@ class Crawler:
             relay = (Relay(page) if not self.anonymous and (cfg.comments == "dialog" or before is not None)
                      else None)
             try:
-                html = self._open(page, url, cap, visit, debug, "timeline")
+                if self.anonymous:
+                    view = self._page_view(page_row, page, url, cap, visit, debug)
+                else:
+                    view = "viewed"
+                    visit.html = self._open(page, url, cap, visit, debug, "timeline")
                 page_id, page_ids = self._page_ids(page_row, visit, url)
-                info = X.extract_page(visit.col, page_id)
-                if not info.get("followers_text"):
-                    m = X._FOLLOWERS_RE.search(html or "")
-                    if m:
-                        info["followers_text"] = m.group(0)
-                        info["followers"] = X.parse_count(m.group(1))
-                hidden = (not visit.col.story_frags and not info.get("name")
-                          and page_unavailable(page))
-                if hidden and not self.anonymous:
-                    raise PageUnavailable(f"{url}: page not available")
-                # logged out, a page can be hidden from logged-out visitors while its
-                # plugin feed and its posts' pages are not: the feed decides (below)
-                res.page_id, res.page_name = page_id, info.get("name")
-                if info.get("delegate_page_id"):
-                    page_ids.add(info["delegate_page_id"])
-                if not hidden:
-                    self.store.add_page_snapshot(url, info)
-                for kind in ("profile_pic", "cover_photo"):
-                    if info.get(f"{kind}_url"):
-                        self.store.add_profile_media(url, kind, info[f"{kind}_url"])
-                self.store.update_page(url, fb_id=page_id or page_row["fb_id"],
-                                       delegate_page_id=info.get("delegate_page_id") or page_row["delegate_page_id"],
-                                       name=info.get("name") or page_row["name"])
-                self.store.commit()
+                if view != "viewed":
+                    # no page facts this time; the ids and name stay as last stored, and a
+                    # page that was not available last time is taken to be still so
+                    hidden = page_row["status"] == "unavailable"
+                    res.page_id, res.page_name = page_id, page_row["name"]
+                else:
+                    info = X.extract_page(visit.col, page_id)
+                    if not info.get("followers_text"):
+                        m = X._FOLLOWERS_RE.search(visit.html or "")
+                        if m:
+                            info["followers_text"] = m.group(0)
+                            info["followers"] = X.parse_count(m.group(1))
+                    hidden = (not visit.col.story_frags and not info.get("name")
+                              and page_unavailable(page))
+                    if hidden and not self.anonymous:
+                        raise PageUnavailable(f"{url}: page not available")
+                    # logged out, a page can be hidden from logged-out visitors while its
+                    # plugin feed and its posts' pages are not: the feed decides (below)
+                    res.page_id, res.page_name = page_id, info.get("name")
+                    if info.get("delegate_page_id"):
+                        page_ids.add(info["delegate_page_id"])
+                    if not hidden:
+                        self.store.add_page_snapshot(url, info)
+                    for kind in ("profile_pic", "cover_photo"):
+                        if info.get(f"{kind}_url"):
+                            self.store.add_profile_media(url, kind, info[f"{kind}_url"])
+                    self.store.update_page(url, fb_id=page_id or page_row["fb_id"],
+                                           delegate_page_id=info.get("delegate_page_id") or page_row["delegate_page_id"],
+                                           name=info.get("name") or page_row["name"],
+                                           page_viewed_at=now_iso())
+                    self.store.commit()
 
                 timeline = None
                 if self.anonymous:
                     self._timeline_logged_out(page, visit, url, known, page_ids, now, stop, res,
-                                              debug, before_ts, hidden=hidden)
+                                              debug, before_ts, hidden=hidden,
+                                              walled=view == "walled")
                     timeline = visit
                 elif before is not None:
                     timeline = self._timeline_by_query(page, relay, url, known, page_ids, now,
@@ -359,7 +412,47 @@ class Crawler:
                     url, res.posts_seen, res.posts_new, res.posts_changed, res.comments_new,
                     res.media_downloaded, self.pacer.loads - self._loads0, res.stop_reason,
                     f"; comments read for {res.permalinks} posts ({res.dialogs} by query)"
-                    if res.dialogs else "")
+                    if res.dialogs else "; no page view (walled)" if self.anonymous and
+                    self.state.page_wall else "")
+
+    def _page_view(self, page_row, page, url: str, cap: Capture, visit: _Visit,
+                   debug: Path | None) -> str:
+        """Logged out: open the page itself (its facts, and the post or two its HTML
+        shows) when it is due (``--page-view-every``) and page views are not walled
+        for this run. Returns ``viewed``, ``not_due`` or ``walled``. The first wall is
+        noted for the rest of the run; nothing else depends on the page view, so
+        the crawl goes on through the plugin feed."""
+        if self.state.page_wall:
+            return "walled"
+        if not page_view_due(url, page_row["page_viewed_at"], time.time(),
+                             self.cfg.page_view_every_s):
+            return "not_due"
+        try:
+            visit.html = self._open(page, url, cap, visit, debug, "timeline")
+            return "viewed"
+        except TemporarilyBlocked as e:
+            if "login wall" not in str(e):
+                raise                       # a block notice in the page itself: stop
+            st = self.state
+            st.page_wall, st.page_wall_at, st.page_wall_after = str(e), url, self.pacer.summary()
+            logger.warning("%s: page views are behind a login wall (%s), after %s — this run "
+                           "goes on without them: no page facts, posts from the plugin feeds and "
+                           "their own pages; it stops if those are walled too",
+                           url, e, st.page_wall_after)
+            return "walled"
+
+    def _note_feedless(self, url: str, err: Exception) -> None:
+        """Page views are walled and this page's plugin feed failed. If it had a
+        feed before, count it; :data:`FEEDLESS_LIMIT` such pages in a row mean the
+        plugin is walled too, without saying so — stop rather than skim every page
+        for nothing."""
+        if self.store.last_ok_stop_reason(url) in (None, "no_plugin"):
+            return                          # never read through a feed: proves nothing
+        self.state.feedless += 1
+        if self.state.feedless >= FEEDLESS_LIMIT:
+            raise TemporarilyBlocked(
+                f"login wall for logged-out visitors on page views, and the plugin feed failed "
+                f"on {self.state.feedless} pages in a row that have one (last: {url}: {err})")
 
     def _timeline_by_scrolling(self, page, cap: Capture, visit: _Visit, url: str, known: dict,
                                page_ids: set[str], now: float, stop: _StopState,
@@ -454,11 +547,13 @@ class Crawler:
 
     def _timeline_logged_out(self, page, visit: _Visit, url: str, known: dict, page_ids: set[str],
                              now: float, stop: _StopState, res: PageResult, debug: Path | None,
-                             before_ts: float | None, *, hidden: bool = False) -> None:
+                             before_ts: float | None, *, hidden: bool = False,
+                             walled: bool = False) -> None:
         """Logged out: store the post or two the page's HTML carries, then read the
         page's Page Plugin feed (newest first, five posts a request) until caught
         up, and open each post in it that is not archived yet. ``hidden``: the page
-        itself said "not available"; it is, unless its feed works."""
+        itself said "not available"; it is, unless its feed works. ``walled``: the
+        page itself was not opened (page views are walled); the feed is all there is."""
         cfg = self.cfg
         self._process(visit, visit.col.toplevel_stories(), url, known, page_ids, now, stop, res)
         if stop.reason:
@@ -470,13 +565,17 @@ class Crawler:
         try:
             fp, text = feed.first()
         except PluginUnavailable as e:
+            if walled:
+                self._note_feedless(url, e)
             if hidden:
                 raise PageUnavailable(f"{url}: page not available (logged out), no plugin feed "
                                       f"either ({e})") from None
             logger.warning("%s: %s; only the posts in the page's HTML are archived", url, e)
             stop.reason = "no_plugin"
             return
-        if hidden:
+        if walled:
+            self.state.feedless = 0
+        elif hidden:
             logger.info("%s: the page is hidden from logged-out visitors; its plugin feed is not",
                         url)
         todo: list[FeedEntry] = []
@@ -484,7 +583,7 @@ class Crawler:
             if debug:
                 (debug / f"plugin-{idx:03d}.txt").write_text(text)
             res.scrolls = idx
-            self._scan_feed(fp.entries, locate, todo, known, now, stop, res, before_ts)
+            self._scan_feed(fp.entries, locate, todo, known, stop, res, before_ts)
             if stop.reason:
                 break
             if not fp.cursor:
@@ -508,7 +607,7 @@ class Crawler:
             self._fetch_new_post(page, url, entry, locate, page_ids, stop, res, debug)
 
     def _scan_feed(self, entries: list[FeedEntry], locate: _Locator, todo: list[FeedEntry],
-                   known: dict, now: float, stop: _StopState, res: PageResult,
+                   known: dict, stop: _StopState, res: PageResult,
                    before_ts: float | None) -> None:
         """One plugin-feed page: queue the posts not archived yet, and decide —
         as the timeline crawl does — whether the crawl has caught up."""
@@ -534,8 +633,9 @@ class Crawler:
                 continue
             res.posts_seen += 1
             if key in known:
-                if e.ts < now - cfg.refresh_window_s:
-                    stop.consecutive_known += 1
+                # unlike the logged-in timeline, the feed carries no numbers to refresh:
+                # re-reading the refresh window would be loads for nothing
+                stop.consecutive_known += 1
             else:
                 stop.consecutive_known = 0
             if not stop.backfill and known and stop.consecutive_known >= cfg.stop_after_known:
@@ -705,8 +805,11 @@ class Crawler:
         when ``relay`` is given (``--comments dialog``), opening a post's own page
         for whatever that does not answer."""
         cfg = self.cfg
+        # logged out, a read is a post page load: once per post (when it is found), no
+        # day-old re-read — on 2026-11-29 those were 4.5 of a page's 11.7 loads
         todo = self.store.posts_needing_comments(url, time.time(), cfg.comment_recheck_after_s,
-                                                 cfg.max_permalinks, max_age_s=cfg.comment_max_age_s)
+                                                 cfg.max_permalinks, max_age_s=cfg.comment_max_age_s,
+                                                 reread=not self.anonymous)
         open_pages = []
         for i, row in enumerate(todo):
             if relay is None:

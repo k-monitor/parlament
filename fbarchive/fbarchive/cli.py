@@ -119,6 +119,11 @@ def _crawl(p: argparse.ArgumentParser) -> None:
                    help="logged out: load at most this many Facebook pages / feed requests an "
                         "hour, on average (default 60, FBARCHIVE_LOADS_PER_HOUR; 0 = no cap). "
                         "Facebook walls off an IP that loads much faster, for hours")
+    g.add_argument("--page-view-every", default=env("FBARCHIVE_PAGE_VIEW_EVERY", "7d") or "7d",
+                   help="logged out: open a page's own view — its follower count, pictures, "
+                        "name — this often (default 7d, FBARCHIVE_PAGE_VIEW_EVERY; 0 = every "
+                        "run), on a weekday of its own. Its posts are read every run regardless. "
+                        "Page views are what Facebook walls off first")
     g.add_argument("--page-timeout", default="30m",
                    help="restart the browser and move on when one page takes longer than this "
                         "(default 30m; 0 = never)")
@@ -150,7 +155,8 @@ def _crawl_config(a) -> CrawlConfig:
         media=a.media, video_max_mb=a.video_max_mb,
         screenshots=a.screenshots, page_delay=parse_range(a.page_delay),
         scroll_delay=parse_range(a.scroll_delay), max_pages=a.max_pages, debug=a.debug,
-        page_timeout_s=parse_duration(a.page_timeout), loads_per_hour=a.loads_per_hour)
+        page_timeout_s=parse_duration(a.page_timeout), loads_per_hour=a.loads_per_hour,
+        page_view_every_s=parse_duration(a.page_view_every))
 
 
 def _browser_config(a) -> BrowserConfig:

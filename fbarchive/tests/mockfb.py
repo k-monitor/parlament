@@ -107,10 +107,13 @@ class MockFacebook:
         self.deleted: set[str] = set()
         self.edits: dict[str, str] = {}
         # logged out: the Page Plugin's feed requests (cursor, headers), the pages that
-        # have no plugin (personal profiles), and a login wall for every page
+        # have no plugin (personal profiles), and a login wall for every page and post
+        # page — or for the pages' own views only, or for the plugin page too
         self.plugin_requests: list[tuple[str | None, dict]] = []
         self.no_plugin: set[str] = set()
         self.login_wall = False
+        self.page_wall = False
+        self.plugin_wall = False
         # the newer plugin page (posts embedded as JSON, no renderer request of its
         # own), and pages that show logged-out visitors "content isn't available"
         self.embedded_plugin: set[str] = set()
@@ -272,10 +275,14 @@ class MockFacebook:
                 mock.requests.append("GET " + self.path)
                 path = self.path.split("?")[0].rstrip("/")
                 if path == "/plugins/page.php":
+                    if mock.plugin_wall:
+                        return self._send(302, "", headers={"Location": "/login/?next=%2Fplugins"})
                     return self._plugin_page()
                 if path == "/platform/plugin/tab/renderer":
                     return self._plugin_feed()
-                if mock.login_wall and (path in (f"/{F.VANITY}", f"/{F.VANITY2}") or "/posts/" in path):
+                page_view = path in (f"/{F.VANITY}", f"/{F.VANITY2}")
+                if ((mock.login_wall or mock.page_wall) and page_view
+                        or mock.login_wall and "/posts/" in path):
                     return self._send(302, "", headers={"Location": f"/login/?next={path}"})
                 if path[1:] in mock.hidden_pages:
                     return self._send(200, "<html><body><h2>Ez a tartalom jelenleg nem érhető el</h2>"

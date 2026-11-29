@@ -211,6 +211,7 @@ class CrawlConfig:
     max_pages: int | None = None
     page_timeout_s: float = 30 * 60   # a page still running after this: kill + restart the browser
     loads_per_hour: float = 60.0      # logged out: Facebook loads an hour at most, on average (0: no cap)
+    page_view_every_s: float = 7 * 86400  # logged out: open a page's own view (its facts) this often (0: every run)
     # --- debugging ---
     debug: bool = False               # dump payloads + screenshots under debug/
     extra: dict = field(default_factory=dict)

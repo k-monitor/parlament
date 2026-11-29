@@ -31,6 +31,12 @@ and all.
 Personal profiles (as opposed to Pages, and profiles with a professional Page
 behind them) have no plugin; for those the crawler keeps only what the
 timeline's HTML shows.
+
+When Facebook walls this IP's logged-out page views off (they redirect to the
+login page), the crawl goes on through the plugin; so the plugin checks for the
+same redirect itself — on its page, its own renderer request and the ones sent
+for it — and raises :class:`~fbarchive.browser.TemporarilyBlocked` when it is
+walled too.
 """
 
 from __future__ import annotations
@@ -42,6 +48,8 @@ import time
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from urllib.parse import parse_qs, quote, urlencode, urljoin, urlparse
+
+from .browser import LOGIN_PATHS, TemporarilyBlocked
 
 logger = logging.getLogger(__name__)
 
@@ -67,7 +75,7 @@ FETCH_JS = r"""async ({url, headers, timeoutMs}) => {
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const r = await fetch(url, {credentials: 'include', signal: ctrl.signal, headers});
-    return {status: r.status, text: await r.text()};
+    return {status: r.status, url: r.url, text: await r.text()};
   } catch (e) {
     return {status: 0, error: String((e && e.message) || e)};
   } finally { clearTimeout(timer); }
@@ -77,6 +85,15 @@ FETCH_JS = r"""async ({url, headers, timeoutMs}) => {
 class PluginUnavailable(RuntimeError):
     """The page has no plugin timeline (a personal profile), or the plugin's
     answer could not be read."""
+
+
+def _walled(url: str | None) -> bool:
+    """``url`` is Facebook's login page (or a checkpoint): where a walled-off
+    logged-out visitor is sent."""
+    if not url:
+        return False
+    path = urlparse(url).path or "/"
+    return any(path.startswith(p) for p in LOGIN_PATHS)
 
 
 @dataclass(frozen=True)
@@ -276,6 +293,10 @@ class PluginFeed:
             if self.pacer is not None:
                 self.pacer.wait(self.page)
             doc = self.page.goto(plugin_url(self.page_url), wait_until="domcontentloaded")
+            if _walled(self.page.url):
+                raise TemporarilyBlocked(f"login wall for logged-out visitors: redirected to "
+                                         f"{self.page.url} while opening the plugin of "
+                                         f"{self.page_url}")
             html = ""
             try:
                 html = doc.text() if doc is not None else ""
@@ -305,6 +326,14 @@ class PluginFeed:
             except Exception:                   # noqa: BLE001
                 self._headers = {}
             if resp.status != 200:
+                location = ""
+                try:
+                    location = urljoin(resp.url, (resp.headers or {}).get("location") or "")
+                except Exception:               # noqa: BLE001
+                    pass
+                if _walled(location):
+                    raise TemporarilyBlocked(f"login wall for logged-out visitors: the plugin "
+                                             f"feed of {self.page_url} redirected to {location}")
                 raise PluginUnavailable(f"plugin timeline: HTTP {resp.status}")
             text = resp.text()
             fp = parse_renderer(text, self.base)
@@ -332,6 +361,9 @@ class PluginFeed:
         self.requests += 1
         if not isinstance(res, dict) or res.get("error"):
             raise PluginUnavailable(f"plugin timeline: {(res or {}).get('error') or 'no response'}")
+        if _walled(res.get("url")):
+            raise TemporarilyBlocked(f"login wall for logged-out visitors: the plugin feed of "
+                                     f"{self.page_url} redirected to {res.get('url')}")
         if res.get("status") != 200:
             raise PluginUnavailable(f"plugin timeline: HTTP {res.get('status')}")
         text = res.get("text") or ""

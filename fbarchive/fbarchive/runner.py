@@ -27,7 +27,7 @@ from .browser import (BrowserSession, LoadPacer, LoginRequired, TemporarilyBlock
                       check_landing, egress, tab)
 from .config import BrowserConfig, CrawlConfig, Paths
 from .cookies import CookieError, account_id, expired, load_cookies, missing_required
-from .crawler import Crawler
+from .crawler import Crawler, RunState
 from .media import download_pending
 from .pages import read_pages_csv
 from .ssh_proxy import SSHProxyError
@@ -135,6 +135,7 @@ def run_once(paths: Paths, opts: RunOptions, bcfg: BrowserConfig, ccfg: CrawlCon
             # logged out, Facebook walls off an IP that loads too fast; the pacer's waits
             # are not a hang, so they push the watchdog's deadline back
             pacer = LoadPacer(0 if cookies else ccfg.loads_per_hour, on_wait=watchdog.extend)
+            state = RunState()
             if pacer.per_hour:
                 logger.info("logged out: at most %.0f Facebook loads an hour", pacer.per_hour)
             sess = None
@@ -153,7 +154,7 @@ def run_once(paths: Paths, opts: RunOptions, bcfg: BrowserConfig, ccfg: CrawlCon
 
                     sess = open_session()
                     try:
-                        crawler = Crawler(sess, store, paths, ccfg, pacer)
+                        crawler = Crawler(sess, store, paths, ccfg, pacer, state)
                         for i, p in enumerate(pages):
                             if i:
                                 sess.pause(ccfg.page_delay)
@@ -178,7 +179,7 @@ def run_once(paths: Paths, opts: RunOptions, bcfg: BrowserConfig, ccfg: CrawlCon
                                 store.commit()
                                 sess.close_quietly()
                                 sess = open_session()
-                                crawler = Crawler(sess, store, paths, ccfg, pacer)
+                                crawler = Crawler(sess, store, paths, ccfg, pacer, state)
                             totals["pages_ok" if res.status == "ok" else "pages_failed"] += 1
                             for k in ("posts_new", "posts_changed", "comments_new", "media_downloaded"):
                                 totals[k] += getattr(res, k)
@@ -213,6 +214,11 @@ def run_once(paths: Paths, opts: RunOptions, bcfg: BrowserConfig, ccfg: CrawlCon
                 raise
             finally:
                 totals["loads"] = pacer.loads
+                if state.page_wall and error is None:
+                    # a complete pass, but without page views from there on: say so
+                    error = (f"page views behind a login wall from {state.page_wall_at} on "
+                             f"(after {state.page_wall_after}): no page facts for those pages, "
+                             f"posts read from their plugin feeds")
                 store.finish_run(run_id, status, error, **totals)
             totals.update(status=status, error=error, run_id=run_id)
             logger.info("run %d finished: %s", run_id, totals)

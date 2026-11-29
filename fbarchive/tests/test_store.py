@@ -172,8 +172,29 @@ def test_posts_needing_comments(tmp_path):
     assert [r["post_key"] for r in st.posts_needing_comments(URL, now, 86400, 10)] == []
     later = now + 86400
     assert [r["post_key"] for r in st.posts_needing_comments(URL, later, 86400, 10)] == ["21"]
+    # logged out, each read is a post page load: no day-old re-read
+    assert st.posts_needing_comments(URL, later, 86400, 10, reread=False) == []
     st.mark_comments_fetched("21")
     assert st.posts_needing_comments(URL, later + 86400 * 5, 86400, 10) == []
+
+
+def test_page_viewed_at_is_backfilled_from_the_snapshots(tmp_path):
+    """An archive from before the column: every crawl opened the page itself, so
+    its latest snapshot is when it was last viewed; never-snapshotted pages stay
+    NULL (due at once)."""
+    st = _store(tmp_path)
+    st.add_page_snapshot(URL, {"name": "A"})
+    st.db.execute("UPDATE page_snapshots SET fetched_at='2026-11-20T10:00:00+00:00'")
+    st.add_page_snapshot(URL, {"name": "A"})
+    st.db.execute("UPDATE page_snapshots SET fetched_at='2026-11-27T10:00:00+00:00' "
+                  "WHERE id=(SELECT max(id) FROM page_snapshots)")
+    st.commit()
+    st.db.execute("ALTER TABLE pages DROP COLUMN page_viewed_at")
+    st.commit()
+    st.close()
+    st = Store(tmp_path / "a.db")
+    assert st.page(URL)["page_viewed_at"] == "2026-11-27T10:00:00+00:00"
+    st.close()
 
 
 def test_sync_pages_deactivates(tmp_path):

@@ -673,3 +673,107 @@ def test_logged_out_a_page_hidden_from_logged_out_visitors_is_read_through_its_f
     # no snapshot of a page that showed nothing
     assert store.db.execute("SELECT count(*) FROM page_snapshots").fetchone()[0] == 0
     store.close()
+
+
+def _feed_requests(fb, vanity: str | None = None) -> list[str]:
+    """The plugin feed requests, by the page their config names."""
+    from urllib.parse import parse_qs, urlparse
+    out = []
+    for r in fb.requests:
+        if "/platform/plugin/tab/renderer" in r:
+            q = parse_qs(urlparse(r.split(" ", 1)[1]).query)
+            href = json.loads(q["config_json"][0])["href"].rstrip("/").rsplit("/", 1)[-1]
+            if vanity is None or href == vanity:
+                out.append(href)
+    return out
+
+
+def test_logged_out_one_plugin_page_serves_every_pages_feed(env, tmp_path):
+    """The plugin page is opened once a browser session; every later page's feed
+    request goes out from it, naming that page: one load a page instead of two."""
+    fb, paths, _opts, bcfg = env
+    res = run_once(paths, RunOptions(pages_csv=_two_pages(fb, tmp_path), cookies=None), bcfg,
+                   _fast())
+    assert res["status"] == "ok" and (res["pages_ok"], res["pages_failed"]) == (2, 0), res
+    plugin_pages = [r for r in fb.requests if "/plugins/page.php" in r]
+    store = Store(paths.db)
+    first, second = store.db.execute("SELECT * FROM crawls ORDER BY id").fetchall()
+    v1, v2 = (c["page_url"].rsplit("/", 1)[-1] for c in (first, second))
+    assert len(plugin_pages) == 1 and v1 in plugin_pages[0]
+    # the second page's feed, both feed pages of it, came from the first one's plugin
+    assert _feed_requests(fb, v2) == [v2] * second["scrolls"] and second["scrolls"] == 2
+    assert all(h.get("x-fb-lsd") == "LSD-PLUGIN" for _, h in fb.plugin_requests)
+    assert len(store.known_posts(f"{fb.base}/{F.VANITY}")) == 10
+    assert set(store.known_posts(f"{fb.base}/{F.VANITY2}")) == {"2001", "1005", "2002"}
+    opened = [r for r in fb.requests if f"/{v2}/posts/" in r]
+    # its page view, its feed requests, its posts' pages — no plugin page
+    assert second["loads"] == 1 + second["scrolls"] + len(opened)
+    assert first["loads"] + second["loads"] == res["loads"]
+    store.close()
+
+
+def test_logged_out_a_feed_refused_from_the_shared_tab_opens_its_own_plugin(env, tmp_path):
+    fb, paths, _opts, bcfg = env
+    fb.refuse_foreign = {F.VANITY, F.VANITY2}
+    res = run_once(paths, RunOptions(pages_csv=_two_pages(fb, tmp_path), cookies=None), bcfg,
+                   _fast())
+    assert res["status"] == "ok" and (res["pages_ok"], res["pages_failed"]) == (2, 0), res
+    assert len([r for r in fb.requests if "/plugins/page.php" in r]) == 2
+    store = Store(paths.db)
+    second = store.db.execute("SELECT * FROM crawls ORDER BY id DESC").fetchone()
+    v2 = second["page_url"].rsplit("/", 1)[-1]
+    # refused from the other page's plugin, then read through its own: one load more
+    assert len(_feed_requests(fb, v2)) == 1 + second["scrolls"]
+    assert len(store.known_posts(f"{fb.base}/{F.VANITY}")) == 10
+    assert set(store.known_posts(f"{fb.base}/{F.VANITY2}")) == {"2001", "1005", "2002"}
+    store.close()
+
+
+def test_logged_out_caught_up_after_two_archived_posts(env):
+    """The plugin feed is newest first: two archived posts in a row mean caught up
+    (logged in it takes four). Two new posts + two archived ones fit one feed page."""
+    fb, paths, opts, bcfg = env
+    opts.cookies = None
+    assert run_once(paths, opts, bcfg, _fast())["status"] == "ok"
+    fb.add_post_on_top("3000", ts=fb.now + 60)
+    fb.add_post_on_top("3001", ts=fb.now + 120)
+    n_feed = len(fb.plugin_requests)
+    res = run_once(paths, opts, bcfg, _fast())
+    assert res["status"] == "ok" and res["posts_new"] == 2, res
+    assert len(fb.plugin_requests) - n_feed == 1
+    store = Store(paths.db)
+    crawl = store.db.execute("SELECT * FROM crawls ORDER BY id DESC").fetchone()
+    assert crawl["stop_reason"] == "caught_up"
+    store.close()
+
+
+def test_logged_out_quiet_pages_are_crawled_weekly(env, tmp_path):
+    """A page that has posted nothing for two weeks is crawled on its weekly turn
+    only; the run still counts as a complete pass (the daemon's catch-up check)."""
+    fb, paths, _opts, bcfg = env
+    opts = RunOptions(pages_csv=_two_pages(fb, tmp_path), cookies=None)
+    assert run_once(paths, opts, bcfg, _fast())["status"] == "ok"
+    quiet = f"{fb.base}/{F.VANITY2}"
+    store = Store(paths.db)
+    store.db.execute("""UPDATE posts SET created_ts = created_ts - 30 * 86400 WHERE page_url = ?
+                          OR post_key IN (SELECT post_key FROM post_pages WHERE page_url = ?)""",
+                     (quiet, quiet))
+    store.commit()
+    store.close()
+
+    res = run_once(paths, opts, bcfg, _fast())         # crawled just now: not its turn
+    assert res["status"] == "ok" and (res["pages_ok"], res["pages_skipped"]) == (1, 1), res
+    store = Store(paths.db)
+    crawled = [r[0] for r in store.db.execute("SELECT page_url FROM crawls WHERE run_id = ?",
+                                              (res["run_id"],))]
+    assert crawled == [f"{fb.base}/{F.VANITY}"]
+    run = store.db.execute("SELECT * FROM runs WHERE id = ?", (res["run_id"],)).fetchone()
+    assert run["pages_total"] == 2 and run["pages_skipped"] == 1
+    assert store.last_full_run()["id"] == res["run_id"]
+    store.close()
+
+    # 0: every page every run; and a page asked for by name is never skipped
+    assert run_once(paths, opts, bcfg, _fast(quiet_every_s=0))["pages_skipped"] == 0
+    only = RunOptions(pages_csv=opts.pages_csv, cookies=None, only=[F.VANITY2])
+    res = run_once(paths, only, bcfg, _fast())
+    assert (res["pages_ok"], res["pages_skipped"]) == (1, 0), res

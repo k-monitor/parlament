@@ -102,9 +102,16 @@ What a logged-out visitor gets, measured that day:
   posts compared (7 of 7) was among them.
 
 So a run, per page: the page's HTML (facts, the one or two posts in it) once a week,
-the plugin feed from the newest post until caught up (4 already-archived posts in a
-row, whatever their age), then the page of each post not archived yet: stored with its
-comments. That is the post's only comment read logged out — no day-old re-read, since
+the plugin feed from the newest post until caught up (2 already-archived posts in a
+row, whatever their age: the feed is strictly newest first, a pinned post aside), then
+the page of each post not archived yet: stored with its comments.
+The feed is requested from one tab that stays on a plugin page for the whole browser
+session: sent from another page's plugin, the feed request answers for the page it
+names all the same (checked live 2026-12-02, both plugin variants, cursor paging
+included), so a page's feed costs one load instead of two (its plugin page + the
+request). A page whose request fails there gets its own plugin page opened, which
+renews the tab's session; if that keeps being needed (3 pages in a row whose own
+plugin then worked), the run stops sharing the tab. That is the post's only comment read logged out — no day-old re-read, since
 every read is a post page load (logged in, run 10 found a page-own comment the first
 read had missed in 55 of 1,165 re-reads).
 
@@ -114,6 +121,15 @@ a weekday picked by the page (a stable hash of its URL), so ~24 of the 168 pages
 viewed a day instead of all of them on one; a page whose day was missed is viewed on
 any run once it is 10.5 days old. Never-viewed pages are viewed at once. Its posts
 are read every run either way: they come from the plugin feed.
+
+Except a **quiet** page's: one that was not available last time, has no plugin feed
+(a personal profile: only its weekly page view shows anything), or has posted nothing
+for 14 days is crawled only once every `--quiet-every` (7 days, `FBARCHIVE_QUIET_EVERY`;
+`0`: every run), on its page-view day, from its last crawl. A quiet page that starts
+posting again is found on its next turn (the feed goes back as far as needed) and is
+crawled daily from then on. Never-crawled pages, pages whose last crawl failed, `--only`
+and backfill runs are never skipped. The run log names the pages skipped, and
+`runs.pages_skipped` counts them.
 
 Known gaps, logged out:
 
@@ -351,7 +367,17 @@ the first archived posts (not back through the 3-day refresh window, which the f
 cannot refresh anyway: ~1.5 requests a page saved), the day-old comment re-read is
 gone, and the page view is weekly. That leaves about 1 plugin page + ~1.5 feed requests
 + one post page per new post (MPs post ~2.2 a day) + 1/7 page view ≈ 5 loads a page,
-~14 hours for 168 pages at 60 an hour (an estimate: not measured yet). A run that is
+~14 hours for 168 pages at 60 an hour (an estimate: not measured yet). Run 20
+(2026-11-29, the first full logged-out pass) measured it instead: 1,672 loads in 27.9 h,
+exactly the cap, of which 1,101 post pages (938 new posts: a 2½-day backlog), 370 feed
+requests, and two loads per page even with nothing new (plugin page + feed request).
+Since 2026-12-02 the feed request goes out from a shared tab (1 load a page, not 2),
+"caught up" takes 2 archived posts instead of 4 (replayed against run 20: 308 feed
+requests instead of 370, the same new posts found), and quiet pages are crawled weekly.
+Estimated per day for ~200 pages posting ~500 posts: ~200 feed loads + ~120 more feed
+requests + ~600 post pages + ~30 page views ≈ 950 loads ≈ 16 hours. A pass costs that
+fixed part plus ~1.2 loads per post since the previous pass, so a pass that ran long
+makes the next one longer too, and they settle back over a few days. A run that is
 cut short (a block, a restart) resumes with the pages it did not reach.
 
 Don't run the container and a local venv on the same `fbdata/`: the image installs
@@ -364,7 +390,7 @@ Every flag has a default; the important ones:
 | flag | default | |
 | --- | --- | --- |
 | `--max-posts` | 60 | posts per page per run (an incremental run stops far earlier) |
-| `--stop-after-known` | 4 | already-archived posts in a row that mean "caught up" |
+| `--stop-after-known` | 4 / 2 | already-archived posts in a row that mean "caught up" (4 logged in; 2 logged out, where the plugin feed is strictly newest first) |
 | `--refresh-window` | 3d | posts younger than this get engagement snapshots |
 | `--since` | – | never go older than this date |
 | `--backfill` | off | ignore "caught up" (history crawl) |
@@ -379,13 +405,14 @@ Every flag has a default; the important ones:
 | `--page-delay` / `--scroll-delay` | 10-30 / 2.5-5 s | politeness (logged out, the scroll delay is the pause between plugin-feed requests) |
 | `--loads-per-hour` | 60 | [`FBARCHIVE_LOADS_PER_HOUR`] logged out: at most this many Facebook loads (page, post page, plugin, feed request) an hour on average; `0`: no cap |
 | `--page-view-every` | 7d | [`FBARCHIVE_PAGE_VIEW_EVERY`] logged out: open a page's own view (follower count, pictures, name) this often, on a weekday of its own; its posts are read every run regardless; `0`: every run |
+| `--quiet-every` | 7d | [`FBARCHIVE_QUIET_EVERY`] logged out: crawl quiet pages (not available, no plugin feed, or no post for 14 days) only this often, on their page-view day; `0`: every run |
 | `--page-timeout` | 30m | a page still running after this (not counting `--loads-per-hour` waits) gets its browser killed and restarted; the run goes on with the next page |
 | `--debug` | off | dump every payload + screenshots to `<data>/debug/` |
 | `daemon --at` | – | one run a day at `HH:MM` (± `--jitter`, 30m) instead of every `--interval` (6h); catches up at start when no complete run started in the last 20 h |
 
 Environment: `FBARCHIVE_DATA_DIR`, `FBARCHIVE_PAGES`, `FBARCHIVE_COOKIES` (unset: logged out),
 `FBARCHIVE_COMMENTS` (`--comments`), `FBARCHIVE_LOADS_PER_HOUR` (`--loads-per-hour`),
-`FBARCHIVE_PAGE_VIEW_EVERY` (`--page-view-every`),
+`FBARCHIVE_PAGE_VIEW_EVERY` (`--page-view-every`), `FBARCHIVE_QUIET_EVERY` (`--quiet-every`),
 `FBARCHIVE_AT` / `FBARCHIVE_INTERVAL` (the daemon's
 `--at` / `--interval`), `FBARCHIVE_PROXY`, `FBARCHIVE_CHROMIUM`, `FBARCHIVE_HEADLESS`,
 `FBARCHIVE_LOCALE` (hu-HU), `FBARCHIVE_TIMEZONE` (Europe/Budapest; also the clock

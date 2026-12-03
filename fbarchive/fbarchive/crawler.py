@@ -56,7 +56,7 @@ from .browser import (BLOCK_PATTERNS, BrowserSession, Capture, LoadPacer, LoginR
 from .config import CrawlConfig, Paths
 from .media import download_pending, download_videos
 from .pages import page_handle
-from .plugin import FeedEntry, PluginFeed, PluginUnavailable, norm_post_url
+from .plugin import FeedEntry, PluginTab, PluginUnavailable, norm_post_url
 from .relay import DIALOG_QUERY, DIALOG_VARIABLES, TIMELINE_QUERY, Relay, RelayUnavailable
 from .store import Store, now_iso, ts_iso
 
@@ -66,10 +66,19 @@ REBUILD_EVERY = 10          # scrolls between collector rebuilds (bounds memory 
 # logged out, with page views walled: this many pages in a row whose plugin feed
 # failed (pages that have had one) means the plugin is walled too — stop the run
 FEEDLESS_LIMIT = 3
+# "caught up" after this many already-archived posts in a row (--stop-after-known): the
+# logged-in timeline is not strictly newest-first, so it gets some slack; the logged-out
+# plugin feed is (only a pinned post sits on top, and that is one), so 2 do there —
+# replaying the logged-out runs of 2026-11-28..12-01 against the archive, 2 would have
+# found every new post that 4 found (981), 1 would have missed 60
+TIMELINE_STOP_AFTER_KNOWN = 4
+FEED_STOP_AFTER_KNOWN = 2
 
 
 def page_view_due(url: str, viewed_at: str | None, now: float, every_s: float) -> bool:
-    """Logged out: is it this page's turn for its own view (its facts)? Every run
+    """Logged out: is it this page's turn for its own view (its facts)? (Also a
+    quiet page's turn to be crawled at all, from its last crawl: the same day of
+    the week as its page view.) Every run
     when ``every_s`` is 0 or the page was never viewed. Otherwise once per
     ``every_s`` (rounded to whole days), on a day picked by the page itself (a
     stable hash), so that the views are spread evenly over the period rather than
@@ -84,6 +93,28 @@ def page_view_due(url: str, viewed_at: str | None, now: float, every_s: float) -
         return False
     days = max(1, round(every_s / 86400))
     return (int(now // 86400) + zlib.crc32(url.encode("utf-8"))) % days == 0
+
+
+def quiet_reason(page_row, newest_ts: int | None, last_ok_stop: str | None, now: float,
+                 quiet_after_s: float) -> str | None:
+    """Logged out: why this page is crawled only once a week (``--quiet-every``), or
+    None if it is crawled every run. Quiet: it was not available last time, or it
+    has no plugin feed (only its weekly page view shows anything), or it has posted
+    nothing for ``quiet_after_s``. A page never crawled, or whose last crawl failed
+    (an error, a block), is not quiet: those are tried again next run."""
+    if not page_row["last_crawled_at"]:
+        return None
+    if page_row["status"] == "unavailable":
+        return "not available"
+    if page_row["status"] != "ok":
+        return None
+    if last_ok_stop == "no_plugin":
+        return "no plugin feed"
+    if newest_ts is None:
+        return "no post archived"
+    if now - newest_ts > quiet_after_s:
+        return f"no post for {(now - newest_ts) / 86400:.0f} days"
+    return None
 
 
 @dataclass
@@ -205,7 +236,13 @@ class Crawler:
             # post's own page has the same comments
             logger.info("logged out: comments are read from the posts' pages (not --comments dialog)")
             cfg = replace(cfg, comments="permalink")
+        if cfg.stop_after_known is None:
+            cfg = replace(cfg, stop_after_known=FEED_STOP_AFTER_KNOWN if self.anonymous
+                          else TIMELINE_STOP_AFTER_KNOWN)
         self.cfg = cfg
+        # logged out: one tab on a plugin page for the whole browser session, from which
+        # every page's feed is requested (see plugin.PluginTab)
+        self.plugin_tab = PluginTab(session, pacer=self.pacer) if self.anonymous else None
 
     # --- public -----------------------------------------------------------------
 
@@ -561,9 +598,8 @@ class Crawler:
         # the feed lists those posts again, in its own order: it alone decides "caught up"
         stop.consecutive_known = stop.older_streak = 0
         locate = _Locator(self.store.post_locators(url))     # with the ones just stored
-        feed = PluginFeed(page, url, pacer=self.pacer)
         try:
-            fp, text = feed.first()
+            feed, fp, text = self.plugin_tab.open(url)
         except PluginUnavailable as e:
             if walled:
                 self._note_feedless(url, e)

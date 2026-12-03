@@ -248,6 +248,7 @@ CREATE TABLE IF NOT EXISTS runs (
     comments_new  INTEGER DEFAULT 0,
     media_downloaded INTEGER DEFAULT 0,
     loads         INTEGER,            -- Facebook loads (pages, post pages, plugin + feed requests)
+    pages_skipped INTEGER,            -- logged out: quiet pages not due this run (weekly turn)
     status        TEXT,
     error         TEXT
 );
@@ -379,7 +380,7 @@ class Store:
     _ADDED_COLUMNS = {"posts": {"author_count": "INTEGER", "unavailable_at": "TEXT",
                                 "verified_at": "TEXT"},
                       "pages": {"oldest_reached_ts": "INTEGER", "page_viewed_at": "TEXT"},
-                      "runs": {"loads": "INTEGER"},
+                      "runs": {"loads": "INTEGER", "pages_skipped": "INTEGER"},
                       "crawls": {"loads": "INTEGER"}}
 
     def _migrate_columns(self) -> None:
@@ -878,6 +879,20 @@ class Store:
                         (path, error[:500] if error else None, media_id))
 
     # --- runs -----------------------------------------------------------------
+
+    def page_activity(self) -> dict[str, tuple[int | None, str | None]]:
+        """Per page: the creation time of the newest post archived on it (its own
+        or one its timeline shows), and why its latest successful crawl stopped."""
+        newest = dict(self.db.execute(
+            """SELECT pp.page_url, max(p.created_ts) FROM post_pages pp
+               JOIN posts p ON p.post_key = pp.post_key GROUP BY pp.page_url"""))
+        for url, ts in self.db.execute("SELECT page_url, max(created_ts) FROM posts GROUP BY page_url"):
+            if ts is not None and (newest.get(url) or 0) < ts:
+                newest[url] = ts
+        stops = dict(self.db.execute(
+            """SELECT page_url, stop_reason FROM crawls WHERE id IN
+                 (SELECT max(id) FROM crawls WHERE status='ok' GROUP BY page_url)"""))
+        return {url: (newest.get(url), stops.get(url)) for url in set(newest) | set(stops)}
 
     def last_ok_stop_reason(self, page_url: str) -> str | None:
         """Why the page's latest successful crawl stopped (``no_plugin``: it has no

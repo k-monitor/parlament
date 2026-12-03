@@ -13,6 +13,8 @@ Environment variables (flags override them):
     FBARCHIVE_AT           daemon: one run a day at this time (HH:MM)   (unset: every --interval)
     FBARCHIVE_COMMENTS     how comments are read: off|feed|permalink|dialog  (permalink)
     FBARCHIVE_LOADS_PER_HOUR  logged out: Facebook loads an hour at most  (60; 0 = no cap)
+    FBARCHIVE_PAGE_VIEW_EVERY logged out: a page's own view this often  (7d; 0 = every run)
+    FBARCHIVE_QUIET_EVERY     logged out: quiet pages crawled this often (7d; 0 = every run)
 
 SSH tunnel — the same variables as Parlamonitor's scraper, so its .env lines can
 be pasted unchanged. On once PARLAMONITOR_SSH_HOST is set; then everything the
@@ -184,7 +186,8 @@ class CrawlConfig:
     max_posts: int = 60               # per page per run (incremental runs stop far earlier)
     max_scrolls: int = 40
     max_idle_scrolls: int = 4         # scrolls in a row that bring nothing new → end of timeline
-    stop_after_known: int = 4         # this many already-archived (old) posts in a row → caught up
+    stop_after_known: int | None = None   # this many already-archived (old) posts in a row → caught up
+                                          # (None: 4 logged in, 2 logged out — crawler.*_STOP_AFTER_KNOWN)
     refresh_window_s: float = 3 * 86400   # posts younger than this get their stats refreshed
     since: datetime | None = None     # never go older than this
     backfill: bool = False            # ignore the "caught up" stop (deep crawl)
@@ -212,6 +215,8 @@ class CrawlConfig:
     page_timeout_s: float = 30 * 60   # a page still running after this: kill + restart the browser
     loads_per_hour: float = 60.0      # logged out: Facebook loads an hour at most, on average (0: no cap)
     page_view_every_s: float = 7 * 86400  # logged out: open a page's own view (its facts) this often (0: every run)
+    quiet_every_s: float = 7 * 86400  # logged out: crawl quiet pages (see crawler.quiet_reason) this often (0: every run)
+    quiet_after_s: float = 14 * 86400 # … quiet: no post for this long (or not available, or no plugin feed)
     # --- debugging ---
     debug: bool = False               # dump payloads + screenshots under debug/
     extra: dict = field(default_factory=dict)

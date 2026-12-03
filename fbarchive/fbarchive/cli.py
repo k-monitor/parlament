@@ -71,8 +71,9 @@ def _crawl(p: argparse.ArgumentParser) -> None:
     g = p.add_argument_group("timeline depth")
     g.add_argument("--max-posts", type=int, default=60, help="posts per page per run (default 60)")
     g.add_argument("--max-scrolls", type=int, default=40)
-    g.add_argument("--stop-after-known", type=int, default=4,
-                   help="stop after this many already-archived posts in a row (default 4)")
+    g.add_argument("--stop-after-known", type=int, default=None,
+                   help="stop after this many already-archived posts in a row (default 4 logged "
+                        "in; 2 logged out, where the plugin feed is strictly newest first)")
     g.add_argument("--refresh-window", default="3d",
                    help="re-snapshot engagement of posts younger than this (default 3d)")
     g.add_argument("--since", help="never archive posts older than this date (YYYY-MM-DD)")
@@ -124,6 +125,10 @@ def _crawl(p: argparse.ArgumentParser) -> None:
                         "name — this often (default 7d, FBARCHIVE_PAGE_VIEW_EVERY; 0 = every "
                         "run), on a weekday of its own. Its posts are read every run regardless. "
                         "Page views are what Facebook walls off first")
+    g.add_argument("--quiet-every", default=env("FBARCHIVE_QUIET_EVERY", "7d") or "7d",
+                   help="logged out: crawl quiet pages — not available, no plugin feed, or no "
+                        "post for 14 days — only this often (default 7d, FBARCHIVE_QUIET_EVERY; "
+                        "0 = every run), on their page-view day. Not with --only / a backfill")
     g.add_argument("--page-timeout", default="30m",
                    help="restart the browser and move on when one page takes longer than this "
                         "(default 30m; 0 = never)")
@@ -156,7 +161,8 @@ def _crawl_config(a) -> CrawlConfig:
         screenshots=a.screenshots, page_delay=parse_range(a.page_delay),
         scroll_delay=parse_range(a.scroll_delay), max_pages=a.max_pages, debug=a.debug,
         page_timeout_s=parse_duration(a.page_timeout), loads_per_hour=a.loads_per_hour,
-        page_view_every_s=parse_duration(a.page_view_every))
+        page_view_every_s=parse_duration(a.page_view_every),
+        quiet_every_s=parse_duration(a.quiet_every))
 
 
 def _browser_config(a) -> BrowserConfig:

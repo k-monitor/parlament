@@ -127,3 +127,20 @@ def test_page_views_are_weekly_and_spread_over_the_week():
         assert len(due) == 1, (url, due)        # one day of each week is the page's
         days.append(due[0])
     assert len(set(days)) == 7 and max(Counter(days).values()) < 40
+
+
+def test_quiet_pages():
+    """Logged out, a page that shows nothing new day after day is crawled weekly:
+    not available, no plugin feed, or no post for two weeks. One never crawled, or
+    whose last crawl failed, is tried every run."""
+    from fbarchive.crawler import quiet_reason
+    now, two_weeks = 1_800_000_000, 14 * 86400
+    ok = {"last_crawled_at": "2027-01-01T04:00:00+00:00", "status": "ok"}
+    assert quiet_reason(ok, now - 86400, "caught_up", now, two_weeks) is None
+    assert quiet_reason(ok, now - 20 * 86400, "caught_up", now, two_weeks) == "no post for 20 days"
+    assert quiet_reason(ok, None, "caught_up", now, two_weeks) == "no post archived"
+    assert quiet_reason(ok, now - 86400, "no_plugin", now, two_weeks) == "no plugin feed"
+    gone = dict(ok, status="unavailable")
+    assert quiet_reason(gone, None, None, now, two_weeks) == "not available"
+    assert quiet_reason(dict(ok, status="error"), None, None, now, two_weeks) is None
+    assert quiet_reason(dict(ok, last_crawled_at=None, status=None), None, None, now, two_weeks) is None

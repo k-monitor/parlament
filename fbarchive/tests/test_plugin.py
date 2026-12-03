@@ -87,3 +87,76 @@ def test_plugin_and_cursor_urls():
     r = "https://www.facebook.com/platform/plugin/tab/renderer/?key=timeline&config_json=%7B%22a%22%7D"
     assert with_cursor(r, "AQ+/=") == r + "&cursor=AQ%2B%2F%3D"            # config_json untouched
     assert with_cursor(r + "&cursor=old", "new") == r + "&cursor=new"
+
+
+class _Tab:
+    """Stands in for a browser tab: PluginTab only hands it to PluginFeed."""
+
+
+class _Session:
+    def __init__(self):
+        self.tabs = 0
+
+    def new_page(self):
+        self.tabs += 1
+        return _Tab()
+
+
+def _fake_feeds(monkeypatch, *, shared_ok, own_ok=lambda url: True):
+    """PluginFeed's two ways in, without a browser: ``first`` (the page's own
+    plugin page, which leaves its session headers) and ``first_shared``."""
+    from fbarchive import plugin
+    calls = []
+
+    def first(self):
+        calls.append(("own", self.page_url))
+        self._headers = {"x-fb-lsd": f"LSD-{self.page_url}"}
+        if not own_ok(self.page_url):
+            raise PluginUnavailable("the plugin showed no timeline (a personal profile?)")
+        return plugin.FeedPage(entries=[plugin.FeedEntry(self.page_url + "/posts/1", 1)]), "{}"
+
+    def first_shared(self, headers):
+        calls.append(("shared", self.page_url, headers["x-fb-lsd"]))
+        if not shared_ok(self.page_url):
+            raise PluginUnavailable("error 1357004")
+        return plugin.FeedPage(entries=[plugin.FeedEntry(self.page_url + "/posts/1", 1)]), "{}"
+
+    monkeypatch.setattr(plugin.PluginFeed, "first", first)
+    monkeypatch.setattr(plugin.PluginFeed, "first_shared", first_shared)
+    return calls
+
+
+def test_plugin_tab_opens_one_plugin_page_and_asks_it_for_every_feed(monkeypatch):
+    from fbarchive.plugin import PluginTab
+    calls = _fake_feeds(monkeypatch, shared_ok=lambda url: url != "c")
+    sess = _Session()
+    tab = PluginTab(sess)
+    for url in "abcd":
+        tab.open(url)
+    assert sess.tabs == 1
+    # c's request failed from a's plugin: c's own plugin was opened, and its session
+    # is the one shared from then on
+    assert calls == [("own", "a"), ("shared", "b", "LSD-a"), ("shared", "c", "LSD-a"),
+                     ("own", "c"), ("shared", "d", "LSD-c")]
+    assert tab.shared
+
+
+def test_plugin_tab_stops_sharing_when_only_own_plugins_work(monkeypatch):
+    from fbarchive import plugin
+    calls = _fake_feeds(monkeypatch, shared_ok=lambda url: False)
+    tab = plugin.PluginTab(_Session())
+    for url in "abcde":
+        tab.open(url)
+    assert not tab.shared
+    assert [c[0] for c in calls] == ["own"] + ["shared", "own"] * plugin.SHARED_MISS_LIMIT + ["own"]
+
+
+def test_plugin_tab_a_page_without_plugin_does_not_count_against_sharing(monkeypatch):
+    from fbarchive import plugin
+    _fake_feeds(monkeypatch, shared_ok=lambda url: url not in "bcd", own_ok=lambda url: url not in "bcd")
+    tab = plugin.PluginTab(_Session())
+    tab.open("a")
+    for url in "bcd":
+        with pytest.raises(PluginUnavailable):
+            tab.open(url)
+    assert tab.shared and tab._misses == 0

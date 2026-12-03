@@ -16,7 +16,7 @@ import json
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlparse
 
 from . import fbfake as F
 
@@ -118,6 +118,11 @@ class MockFacebook:
         # own), and pages that show logged-out visitors "content isn't available"
         self.embedded_plugin: set[str] = set()
         self.hidden_pages: set[str] = set()
+        # pages whose feed request is refused unless it comes from their own plugin page
+        # (the Referer names another page): what a shared plugin tab would meet if
+        # Facebook ever checked that
+        self.refuse_foreign: set[str] = set()
+        self.ts_override: dict[str, int] = {}
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self.base = f"http://127.0.0.1:{self._server.server_address[1]}"
         self.now = int(time.time())
@@ -137,11 +142,15 @@ class MockFacebook:
 
     # --- content ------------------------------------------------------------
 
-    def add_post_on_top(self, post_id: str) -> None:
+    def add_post_on_top(self, post_id: str, ts: int | None = None) -> None:
         self.post_ids.insert(0, post_id)
+        if ts is not None:
+            self.ts_override[post_id] = ts
 
     def ts(self, post_id: str) -> int:
         """Newest first, ten hours apart."""
+        if post_id in self.ts_override:
+            return self.ts_override[post_id]
         return self.now - (int(post_id) % 1000) * 36000
 
     def page_by_id(self, page_id: str) -> dict:
@@ -245,6 +254,15 @@ class MockFacebook:
                 vanity = config["href"].rstrip("/").rsplit("/", 1)[-1]
                 cursor = (q.get("cursor") or [None])[0]
                 mock.plugin_requests.append((cursor, dict(self.headers.items())))
+                if mock.plugin_wall:
+                    return self._send(302, "", headers={"Location": "/login/?next=%2Fplugins"})
+                referer = urlparse(self.headers.get("Referer") or "")
+                from_href = (parse_qs(referer.query).get("href") or [""])[0]
+                if (vanity in mock.refuse_foreign
+                        and from_href.rstrip("/").rsplit("/", 1)[-1] != vanity):
+                    return self._send(200, "for (;;);" + json.dumps({
+                        "__ar": 1, "error": 1357004, "errorSummary": "Sajnáljuk, hiba történt"}),
+                        "application/x-javascript; charset=utf-8")
                 if not config.get("app_id") or not config.get("tabs"):
                     return self._send(500, "<!DOCTYPE html><html><head><title>Error</title></head></html>")
                 if vanity in mock.no_plugin:

@@ -27,7 +27,7 @@ from .browser import (BrowserSession, LoadPacer, LoginRequired, TemporarilyBlock
                       check_landing, egress, tab)
 from .config import BrowserConfig, CrawlConfig, Paths
 from .cookies import CookieError, account_id, expired, load_cookies, missing_required
-from .crawler import Crawler, RunState
+from .crawler import Crawler, RunState, page_view_due, quiet_reason
 from .media import download_pending
 from .pages import read_pages_csv
 from .ssh_proxy import SSHProxyError
@@ -111,6 +111,24 @@ def _select(pages, only: list[str] | None, max_pages: int | None):
     return pages
 
 
+def _not_due(store: Store, pages, opts: RunOptions, ccfg: CrawlConfig,
+             logged_out: bool) -> dict[str, str]:
+    """Logged out, the quiet pages whose weekly turn this run is not (url → why
+    quiet). Never with ``--only`` (asked for by name) or a backfill."""
+    if (not logged_out or opts.mode != "run" or opts.only or not ccfg.quiet_every_s
+            or ccfg.backfill or ccfg.before is not None or ccfg.before_auto):
+        return {}
+    activity = store.page_activity()
+    now = time.time()
+    out = {}
+    for p in pages:
+        newest, last_stop = activity.get(p["page_url"], (None, None))
+        why = quiet_reason(p, newest, last_stop, now, ccfg.quiet_after_s)
+        if why and not page_view_due(p["page_url"], p["last_crawled_at"], now, ccfg.quiet_every_s):
+            out[p["page_url"]] = why
+    return out
+
+
 def run_once(paths: Paths, opts: RunOptions, bcfg: BrowserConfig, ccfg: CrawlConfig) -> dict:
     """One pass over the pages. Returns the run's totals."""
     paths.ensure()
@@ -127,7 +145,14 @@ def run_once(paths: Paths, opts: RunOptions, bcfg: BrowserConfig, ccfg: CrawlCon
                 logger.warning("no pages to crawl")
                 return {"status": "empty"}
             cookies = _load_cookies(opts.cookies)
+            # the run covers every page — the quiet ones not due are covered by their
+            # weekly turn — so a daemon restart does not take it for an unfinished pass
             run_id = store.start_run(opts.mode, len(pages), account_id(cookies or []))
+            skipped = _not_due(store, pages, opts, ccfg, logged_out=not cookies)
+            if skipped:
+                logger.info("%d quiet page(s) not crawled this run (their turn is weekly): %s",
+                            len(skipped), "; ".join(f"{u} ({why})" for u, why in skipped.items()))
+                pages = [p for p in pages if p["page_url"] not in skipped]
             totals = dict(pages_ok=0, pages_failed=0, posts_new=0, posts_changed=0,
                           comments_new=0, media_downloaded=0)
             status, error = "ok", None
@@ -214,6 +239,7 @@ def run_once(paths: Paths, opts: RunOptions, bcfg: BrowserConfig, ccfg: CrawlCon
                 raise
             finally:
                 totals["loads"] = pacer.loads
+                totals["pages_skipped"] = len(skipped)
                 if state.page_wall and error is None:
                     # a complete pass, but without page views from there on: say so
                     error = (f"page views behind a login wall from {state.page_wall_at} on "

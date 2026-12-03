@@ -28,6 +28,15 @@ renderer request is sent the way the classic plugin sends it (its
 ``config_json`` shape), and it answers for them just the same: links, cursor
 and all.
 
+That request does not have to come from the page's own plugin: sent from the
+plugin page of *another* page (same session token), it answers for the page in
+its ``config_json`` all the same (checked live 2026-12-02, both variants, cursor
+paging included). So a run keeps one tab on a plugin page for the whole browser
+session (:class:`PluginTab`) and asks it for every page's feed — one load per
+page instead of two (the plugin page + its feed request). A page whose request
+fails there gets its own plugin page opened, the old way, which also renews
+the tab's session.
+
 Personal profiles (as opposed to Pages, and profiles with a professional Page
 behind them) have no plugin; for those the crawler keeps only what the
 timeline's HTML shows.
@@ -368,3 +377,73 @@ class PluginFeed:
             raise PluginUnavailable(f"plugin timeline: HTTP {res.get('status')}")
         text = res.get("text") or ""
         return parse_renderer(text, self.base), text
+
+    def first_shared(self, headers: dict[str, str]) -> tuple[FeedPage, str]:
+        """Like :meth:`first`, but without opening this page's plugin: the
+        renderer request is sent from the tab as it is (on another page's plugin),
+        with that plugin's session ``headers``."""
+        self.variant = "shared"
+        self._renderer_url = renderer_url(self.page_url)
+        self._headers = dict(headers)
+        fp, text = self._get(self._renderer_url)
+        if not fp.entries and not fp.cursor:
+            raise PluginUnavailable("the plugin showed no timeline")
+        return fp, text
+
+
+# the shared request failed, and the page's own plugin then worked, this many pages in a
+# row: Facebook no longer answers it from another page's plugin — stop sharing the tab
+SHARED_MISS_LIMIT = 3
+
+
+class PluginTab:
+    """One tab that stays on a Page Plugin for a whole browser session, from which
+    every page's feed is read: the first page's plugin is opened in it, and every
+    later page's renderer request is sent from there with that plugin's session
+    headers (:meth:`PluginFeed.first_shared`), one load. A page whose request
+    fails there — a page without a plugin, a session token gone stale, an answer
+    without posts — gets its own plugin page opened in the tab, as before; when
+    that works, its session is the one shared from then on. A login wall is never
+    retried: it raises, as anywhere else."""
+
+    def __init__(self, session, *, pacer=None, timeout_s: float = 20.0):
+        self.session = session              # a browser.BrowserSession (its new_page)
+        self.pacer = pacer
+        self.timeout_s = timeout_s
+        self.page = None
+        self._headers: dict[str, str] | None = None
+        self.shared = True
+        self._misses = 0
+
+    def open(self, page_url: str) -> tuple[PluginFeed, FeedPage, str]:
+        """``page_url``'s feed: the feed object to page on with, its first five
+        posts and the raw response. Raises :class:`PluginUnavailable` when the
+        page has no feed, :class:`TemporarilyBlocked` when the plugin is walled."""
+        if self.page is None:
+            self.page = self.session.new_page()
+        shared_failed = None
+        if self.shared and self._headers:
+            feed = PluginFeed(self.page, page_url, timeout_s=self.timeout_s, pacer=self.pacer)
+            try:
+                fp, text = feed.first_shared(self._headers)
+                self._misses = 0
+                return feed, fp, text
+            except PluginUnavailable as e:
+                shared_failed = e
+                logger.info("%s: plugin feed request from the shared tab failed (%s); "
+                            "opening the page's own plugin", page_url, e)
+        feed = PluginFeed(self.page, page_url, timeout_s=self.timeout_s, pacer=self.pacer)
+        try:
+            fp, text = feed.first()
+        finally:
+            if feed._headers.get("x-fb-lsd"):
+                self._headers = dict(feed._headers)     # the tab's session from now on
+        if shared_failed is not None:
+            self._misses += 1
+            if self._misses >= SHARED_MISS_LIMIT:
+                self.shared = False
+                logger.warning("the plugin feed request from a shared tab failed on %d pages "
+                               "in a row whose own plugin worked (last: %s); every page's own "
+                               "plugin is opened from now on (2 loads a page instead of 1)",
+                               self._misses, shared_failed)
+        return feed, fp, text

@@ -44,8 +44,9 @@ timeline's HTML shows.
 When Facebook walls this IP's logged-out page views off (they redirect to the
 login page), the crawl goes on through the plugin; so the plugin checks for the
 same redirect itself — on its page, its own renderer request and the ones sent
-for it — and raises :class:`~fbarchive.browser.TemporarilyBlocked` when it is
-walled too.
+for it, and the plugin page's own script sending the tab to the login page once
+its feed request is answered (what datacenter IPs got on 2026-12-03) — and
+raises :class:`~fbarchive.browser.TemporarilyBlocked` when it is walled too.
 """
 
 from __future__ import annotations
@@ -315,7 +316,7 @@ class PluginFeed:
             embedded = '"timelinePosts"' in html
             self.variant = "embedded" if embedded else "classic"
             deadline = time.monotonic() + (0 if embedded else RENDERER_WAIT_S)
-            while not seen and time.monotonic() < deadline:
+            while not seen and time.monotonic() < deadline and not _walled(self.page.url):
                 self.page.wait_for_timeout(250)
         finally:
             try:
@@ -344,7 +345,19 @@ class PluginFeed:
                     raise TemporarilyBlocked(f"login wall for logged-out visitors: the plugin "
                                              f"feed of {self.page_url} redirected to {location}")
                 raise PluginUnavailable(f"plugin timeline: HTTP {resp.status}")
-            text = resp.text()
+            try:
+                text = resp.text()
+            except Exception as e:              # noqa: BLE001
+                # its answer went with the page: the plugin's own script sends a walled-off
+                # visitor to the login page as soon as the feed request is answered
+                # (seen 2026-12-03 from datacenter IPs), and the body is gone with it
+                if self._went_to_login(wait_s=3.0):
+                    raise TemporarilyBlocked(
+                        f"login wall for logged-out visitors: the plugin page of "
+                        f"{self.page_url} went on to {self.page.url} after its feed "
+                        f"request") from e
+                raise PluginUnavailable(f"plugin timeline: the answer could not be read "
+                                        f"({e})") from e
             fp = parse_renderer(text, self.base)
         else:
             if not embedded:
@@ -362,7 +375,25 @@ class PluginFeed:
             raise PluginUnavailable("the plugin has not been opened")
         return self._get(with_cursor(self._renderer_url, cursor))
 
+    def _went_to_login(self, wait_s: float = 0.0) -> bool:
+        """The tab is on the login page — or gets there within ``wait_s``."""
+        if _walled(self.page.url):
+            return True
+        if wait_s <= 0:
+            return False
+        try:
+            self.page.wait_for_url(_walled, wait_until="commit", timeout=wait_s * 1000)
+            return True
+        except Exception:                       # noqa: BLE001 — a timeout: it stayed
+            return False
+
     def _get(self, url: str) -> tuple[FeedPage, str]:
+        if self._went_to_login():
+            # the plugin page sent itself there (see first()) — after its answer had been
+            # read, or while this tab was shared with other pages' requests
+            raise TemporarilyBlocked(f"login wall for logged-out visitors: the plugin tab "
+                                     f"is on {self.page.url} (asked for {self.page_url}'s "
+                                     f"feed)")
         if self.pacer is not None:
             self.pacer.wait(self.page)
         res = self.page.evaluate(FETCH_JS, {"url": url, "headers": self._headers,

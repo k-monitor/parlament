@@ -81,6 +81,23 @@ fetch('/platform/plugin/tab/renderer/?key=timeline&config_json=' +
   .then(r => r.text()).then(t => { document.getElementById('feed').textContent = t.length; });
 """
 
+# The plugin page of an IP Facebook walls off (seen from datacenter IPs on
+# 2026-12-03): the plugin asks for its feed, then sends the visitor to the login
+# page as soon as the answer starts — the answer's body goes with the page
+PLUGIN_WALL_JS = """
+const config = {app_id: '776730922422337', href: %s, width: 500, height: 1500, tabs: 'timeline'};
+fetch('/platform/plugin/tab/renderer/?key=timeline&config_json=' +
+      encodeURIComponent(JSON.stringify(config)), {headers: {'x-fb-lsd': '%s'}})
+  .then(r => { location.href = '/login/?next=%%2Fplugins'; });
+"""
+
+# What every facebook.com page does: load the site's (long-cached) scripts, and
+# send GraphQL requests of its own as soon as it runs
+STATIC_SCRIPT = '<script src="/static/app.js"></script>'
+GRAPHQL_ON_LOAD_JS = ("<script>fetch('/api/graphql/', {method: 'POST', headers: "
+                      "{'Content-Type': 'application/x-www-form-urlencoded'}, "
+                      "body: 'fb_api_req_friendly_name=CometOnLoadQuery'}).catch(() => {});</script>")
+
 HANGING_JS = """
 fetch('/api/graphql/', {method: 'POST',
   headers: {'Content-Type': 'application/x-www-form-urlencoded'},
@@ -114,6 +131,11 @@ class MockFacebook:
         self.login_wall = False
         self.page_wall = False
         self.plugin_wall = False
+        self.plugin_js_wall = False         # the plugin page's script goes to /login (PLUGIN_WALL_JS)
+        # every HTML page loads /static/app.js (cacheable for a year) / sends a GraphQL
+        # request when it loads, as facebook.com's pages do
+        self.static_js = False
+        self.graphql_on_load = False
         # the newer plugin page (posts embedded as JSON, no renderer request of its
         # own), and pages that show logged-out visitors "content isn't available"
         self.embedded_plugin: set[str] = set()
@@ -218,6 +240,10 @@ class MockFacebook:
                       headers: dict | None = None):
                 if isinstance(body, str):
                     body = body.encode("utf-8")
+                if code == 200 and ctype.startswith("text/html") and b"</body>" in body:
+                    extra = ((STATIC_SCRIPT if mock.static_js else "")
+                             + (GRAPHQL_ON_LOAD_JS if mock.graphql_on_load else ""))
+                    body = body.replace(b"</body>", extra.encode() + b"</body>", 1)
                 self.send_response(code)
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(body)))
@@ -242,7 +268,9 @@ class MockFacebook:
                             f'requireLazy(["PagePlugin"], f => f({props}));'
                             f'["LSD",[],{{"token":"{PLUGIN_LSD}"}}]</script></body></html>')
                     return self._send(200, html)
-                script = "" if vanity in mock.no_plugin else PLUGIN_JS % (json.dumps(href), PLUGIN_LSD)
+                script = ("" if vanity in mock.no_plugin else
+                          (PLUGIN_WALL_JS if mock.plugin_js_wall else PLUGIN_JS)
+                          % (json.dumps(href), PLUGIN_LSD))
                 html = (f"<!DOCTYPE html><html><body><div>{pg['name']} · Oldal követése · "
                         f"12 E követő</div><div id='feed'></div><script>{script}</script>"
                         f"</body></html>")
@@ -287,6 +315,21 @@ class MockFacebook:
                 body = F.plugin_renderer_body(
                     items, cursor=f"AQH{n + 1}" if more else None, no_more=not more,
                     module="PluginTabLoadMore" if n == 0 else "PluginTabLoadMore@70d78c439bf3")
+                if mock.plugin_js_wall:
+                    # the headers now, the body only after the plugin page has gone to /login
+                    data = body.encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/x-javascript; charset=utf-8")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    try:
+                        self.wfile.write(data[:20])
+                        self.wfile.flush()
+                        mock._stop.wait(1.5)
+                        self.wfile.write(data[20:])
+                    except OSError:
+                        pass
+                    return
                 return self._send(200, body, "application/x-javascript; charset=utf-8")
 
             def do_GET(self):
@@ -332,6 +375,9 @@ class MockFacebook:
                                        script=HANGING_JS if mock.hang_permalinks is True
                                        or vanity in (mock.hang_permalinks or ()) else "")
                     return self._send(200, html)
+                if path == "/static/app.js":
+                    return self._send(200, "window.appLoaded = true;", "application/javascript",
+                                      headers={"Cache-Control": "public, max-age=31536000, immutable"})
                 if path.startswith("/img/"):
                     return self._send(200, JPEG + path.encode(), "image/jpeg")
                 if path == "/blocked":

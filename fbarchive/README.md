@@ -87,7 +87,11 @@ What a logged-out visitor gets, measured that day:
   login dialog. The timeline's own GraphQL query answered "Rate limit exceeded"
   after about five page loads in ten minutes, so **the logged-out crawl sends no
   GraphQL at all**: the browser cancels the page scripts' GraphQL calls before they
-  leave it.
+  leave it — with Chromium's own request blocking, set on each tab, which keeps the
+  HTTP cache. (A Playwright route would switch the cache off for the whole browser:
+  until 2026-12-04 every load fetched Facebook's ~2.2 MB of scripts again. Should
+  the blocking ever fail, or a GraphQL request get an answer anyway, the run logs
+  it and falls back to the route.)
 * **The Page Plugin** (`/plugins/page.php?href=<page>&tabs=timeline`, fetched like
   an embed fetches it): five posts per request, each with its permalink and time,
   and a cursor for the next five. On a busy page, 26 requests went back a month
@@ -171,7 +175,10 @@ reading every page through its plugin feed and its posts' own pages. Those pages
 get no page facts (followers, pictures) in that run, and the run's `error` says
 from which page on. The run stops as `blocked` only when the plugin or a post page
 is walled too (or when the feeds of pages that have one fail three pages in a
-row, which would mean the same without a redirect).
+row, which would mean the same without a redirect). A walled plugin can also look
+like this: the plugin page loads, sends its feed request, and its own script then
+goes on to the login page as soon as the answer starts (10 datacenter proxy IPs,
+2026-12-03: 7 did it) — also `blocked`.
 
 When Facebook does turn logged-out visitors from the IP away, the run stops as
 `blocked`, logging how many loads it made in how long, and the daemon waits (12 h

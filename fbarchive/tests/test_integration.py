@@ -586,6 +586,73 @@ def test_logged_out_a_walled_plugin_stops_the_run(env):
     store.close()
 
 
+def test_logged_out_a_plugin_that_sends_itself_to_the_login_page_stops_the_run(env):
+    """The plugin page's own script goes to the login page as soon as its feed
+    request is answered (what datacenter IPs got, 2026-12-03): the answer's body
+    goes with the page. A login wall — not a page error to carry on after."""
+    fb, paths, opts, bcfg = env
+    opts.cookies = None
+    fb.plugin_js_wall = True
+    res = run_once(paths, opts, bcfg, _fast())
+    assert res["status"] == "blocked", res
+    assert "login wall" in res["error"] and "plugin page" in res["error"], res["error"]
+    assert res["loads"] == 3                    # the page view, the plugin page, its feed request
+    store = Store(paths.db)
+    assert store.db.execute("SELECT last_crawled_at FROM pages").fetchone()[0] is None
+    store.close()
+
+
+def _graphql_posts(fb) -> int:
+    return sum(r.startswith("POST /api/graphql") for r in fb.requests)
+
+
+def test_logged_out_graphql_is_refused_and_the_http_cache_kept(env, caplog):
+    """Logged out, the pages' own GraphQL requests never reach Facebook — refused
+    by Chromium's request blocking, which (unlike a Playwright route) keeps the
+    HTTP cache: the site's scripts are downloaded once, not on every load."""
+    fb, paths, opts, bcfg = env
+    opts.cookies = None
+    fb.static_js = fb.graphql_on_load = True
+    res = run_once(paths, opts, bcfg, _fast())
+    assert res["status"] == "ok" and res["posts_new"] == 10, res
+    assert _no_graphql(fb)
+    html = [r for r in fb.requests if "/posts/pfbid0" in r or "/plugins/page.php" in r]
+    assert len(html) >= 9
+    assert fb.requests.count("GET /static/app.js") == 1
+    assert "Playwright route" not in caplog.text
+
+
+def test_logged_out_without_chromiums_blocking_graphql_is_routed_away(env, caplog, monkeypatch):
+    """A Chromium that refuses the blocking call: the old route takes over (no
+    GraphQL; the cache is off, so the scripts come again on every load)."""
+    from fbarchive import browser
+    monkeypatch.setattr(browser, "GRAPHQL_BLOCKED_URLS", "not a list")
+    fb, paths, opts, bcfg = env
+    opts.cookies = None
+    fb.static_js = fb.graphql_on_load = True
+    res = run_once(paths, opts, bcfg, _fast())
+    assert res["status"] == "ok" and res["posts_new"] == 10, res
+    assert _no_graphql(fb)
+    assert fb.requests.count("GET /static/app.js") > 1
+    assert "request blocking could not be set" in caplog.text
+
+
+def test_logged_out_a_graphql_request_that_gets_through_brings_the_route_back(env, caplog,
+                                                                               monkeypatch):
+    """Blocking accepted but not working (here: a pattern that matches nothing):
+    the first GraphQL answer is noticed, and the route stops every later one."""
+    from fbarchive import browser
+    monkeypatch.setattr(browser, "GRAPHQL_BLOCKED_URLS", ["*/matches-nothing*"])
+    fb, paths, opts, bcfg = env
+    opts.cookies = None
+    fb.graphql_on_load = True
+    res = run_once(paths, opts, bcfg, _fast())
+    assert res["status"] == "ok" and res["posts_new"] == 10, res
+    html = [r for r in fb.requests if "/posts/pfbid0" in r or "/plugins/page.php" in r]
+    assert 1 <= _graphql_posts(fb) <= 2 < len(html)
+    assert "a GraphQL request got through" in caplog.text
+
+
 def test_logged_out_feeds_that_keep_failing_behind_a_page_wall_stop_the_run(env, tmp_path,
                                                                             monkeypatch):
     """With page views walled, pages that had a plugin feed and now give none, one

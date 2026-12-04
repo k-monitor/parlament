@@ -20,7 +20,8 @@ logged-in one — and sends no GraphQL request at all: Facebook rate limits thos
 for anonymous visitors after a handful of page loads, while the server-rendered
 HTML of pages and posts, and the Page Plugin, keep working (see
 :mod:`fbarchive.plugin`). The page's own scripts still run; their GraphQL calls
-are cancelled before they leave the browser.
+are refused by Chromium before they leave the browser (in a way that keeps the
+HTTP cache working: see ``BrowserSession._go_anonymous``).
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ import signal
 import sqlite3
 import threading
 import time
+import weakref
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -63,6 +65,8 @@ CONSENT_DECLINE = re.compile(
     r"csak a nélkülözhetetlen cookie-k engedélyezése)$", re.I)
 CONSENT_ACCEPT = re.compile(r"^(allow all cookies|accept all|az összes cookie engedélyezése)$", re.I)
 GRAPHQL = re.compile(r"/api/graphql")
+# the same, as Chromium's own request blocking takes it (DevTools Network.setBlockedURLs)
+GRAPHQL_BLOCKED_URLS = ["*/api/graphql*"]
 # what makes a browser logged in; a logged-out crawl must never send them
 SESSION_COOKIES = ("c_user", "xs")
 
@@ -420,6 +424,11 @@ class BrowserSession:
         self.user_agent = cfg.user_agent
         self.context = None
         self.anonymous = not self.cookies
+        # logged out: the pages whose GraphQL requests Chromium blocks (→ their CDP
+        # session), or the Playwright route that does it instead (see _go_anonymous)
+        self._graphql_blocked: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+        self._graphql_routed = False
+        self.graphql_leaks = 0
 
     # --- lifecycle --------------------------------------------------------
 
@@ -469,12 +478,58 @@ class BrowserSession:
 
     def _go_anonymous(self) -> None:
         """Logged out for sure: no session cookie (should this profile ever have
-        held one), and no GraphQL request leaves the browser."""
+        held one), and no GraphQL request leaves the browser.
+
+        GraphQL is blocked by Chromium's own request blocking, set on every page
+        (:meth:`_block_graphql`) — not by a Playwright route: any route switches
+        the HTTP cache off for the whole context, and every load then downloaded
+        Facebook's ~2.2 MB of scripts again (measured 2026-12-03; warm cache =
+        cold). Should a GraphQL request get through all the same (a page this
+        missed, a Chromium that ignores the call), the route comes back for the
+        rest of the session — cache off, but nothing leaks a second time.
+
+        (A proxy with a user name switches the cache off too: Playwright answers
+        its password challenge by intercepting requests. The SSH tunnel's local
+        proxy has none.)"""
         for name in SESSION_COOKIES:
             if self.current_cookie(name):
                 logger.warning("the logged-out browser profile had a %s cookie; dropping it", name)
                 self.context.clear_cookies(name=name)
+        self.context.on("response", self._graphql_leak)
+        self.context.on("page", self._block_graphql)        # pages a page opens itself
+        for page in self.context.pages:                     # the persistent context's first tab
+            self._block_graphql(page)
+
+    def _block_graphql(self, page) -> None:
+        """Make ``page`` refuse every GraphQL request before it loads anything (the
+        page's fetch fails; Playwright reports the request failed, ``inspector``).
+        Idempotent: :meth:`new_page` calls it at once, the context's ``page`` event
+        again later."""
+        if self._graphql_routed or page in self._graphql_blocked:
+            return
+        try:
+            cdp = self.context.new_cdp_session(page)
+            cdp.send("Network.enable")              # the blocking list is only read when on
+            cdp.send("Network.setBlockedURLs", {"urls": GRAPHQL_BLOCKED_URLS})
+        except Exception as e:                      # noqa: BLE001 — a Chromium without it
+            self._route_graphql(f"Chromium's request blocking could not be set ({e})")
+            return
+        self._graphql_blocked[page] = cdp           # the session stays attached with its page
+
+    def _route_graphql(self, why: str) -> None:
+        if self._graphql_routed:
+            return
+        self._graphql_routed = True
+        logger.warning("%s: blocking GraphQL with a Playwright route instead, which switches "
+                       "the browser's HTTP cache off (each load downloads Facebook's scripts "
+                       "again)", why)
         self.context.route(GRAPHQL, lambda route: route.abort())
+
+    def _graphql_leak(self, response) -> None:
+        if GRAPHQL.search(response.url):
+            self.graphql_leaks += 1
+            logger.error("logged out, a GraphQL request got an answer: %s", response.url)
+            self._route_graphql("a GraphQL request got through")
 
     def __exit__(self, *exc) -> None:
         try:
@@ -537,6 +592,8 @@ class BrowserSession:
 
     def new_page(self):
         page = self.context.new_page()
+        if self.anonymous:
+            self._block_graphql(page)       # before it loads anything
         return page
 
     def fetch(self, url: str) -> tuple[int, str | None, bytes]:

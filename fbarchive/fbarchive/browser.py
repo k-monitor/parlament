@@ -250,6 +250,14 @@ def _cmdline(pid: int) -> str:
         return ""
 
 
+def _has_arg(pid: int, arg: str) -> bool:
+    """``arg`` is one whole argument of the process. Chromium rewrites its own
+    command line into one string, arguments joined by spaces (not NULs), so an
+    argument is told by what is around it — a path that merely begins the same
+    (``…/profile-anon`` in ``…/profile-anon-b``) does not count."""
+    return re.search(r"(?:^|\s)" + re.escape(arg) + r"(?=$|\s)", _cmdline(pid)) is not None
+
+
 def _children(pid: int) -> list[int]:
     return [c for c in _descendants(pid, depth=1)]
 
@@ -376,6 +384,8 @@ class Watchdog:
         self._timer = threading.Timer(max(0.0, self._deadline - time.monotonic()), self._fire,
                                       args=self._args)
         self._timer.daemon = True
+        # named after the thread it watches: its log lines carry the same exit tag
+        self._timer.name = f"{threading.current_thread().name} watchdog"
         self._timer.start()
 
     def disarm(self) -> bool:
@@ -421,6 +431,7 @@ class BrowserSession:
         self.cookies = cookies or []
         self.cookies_source = cookies_source
         self._pw = None
+        self._user_data_dir = str(self.profile_dir.resolve())
         self.user_agent = cfg.user_agent
         self.context = None
         self.anonymous = not self.cookies
@@ -455,7 +466,7 @@ class BrowserSession:
             # the real address the proxy (or the SSH tunnel) is there to hide
             args.append("--force-webrtc-ip-handling-policy=disable_non_proxied_udp")
         self.context = chromium.launch_persistent_context(
-            user_data_dir=str(self.profile_dir),
+            user_data_dir=self._user_data_dir,      # absolute: kill() finds the browser by it
             executable_path=exe,
             headless=self.cfg.headless,
             user_agent=ua,
@@ -547,16 +558,30 @@ class BrowserSession:
         ``TargetClosedError``, so the crawl unwinds normally. The driver itself
         must live — without it the sync API's dispatcher stops, and the next call
         spins forever instead of raising. Plain ``os.kill``: no Playwright API,
-        which is not thread-safe."""
+        which is not thread-safe.
+
+        Only this session's browser: a run crawling through several exits has one
+        browser per exit, each launched with its own ``--user-data-dir``. Should no
+        process carry it (another Chromium's command line?), every browser of a
+        process that has only one is this one; with several, none is killed (the
+        watchdog then ends the process, see :class:`Watchdog`)."""
         drivers = [c for c in _children(os.getpid()) if "run-driver" in _cmdline(c)]
-        pids = [d for drv in drivers for d in _descendants(drv)]
+        browsers = [d for drv in drivers for d in _descendants(drv)]
+        flag = f"--user-data-dir={self._user_data_dir}"
+        mine = [p for p in browsers if _has_arg(p, flag)]
+        if mine:
+            pids = list(dict.fromkeys(q for p in mine for q in (p, *_descendants(p))))
+        elif len(drivers) == 1:
+            pids = browsers
+        else:
+            pids = []
         for pid in pids:
             try:
                 os.kill(pid, signal.SIGKILL)
             except OSError:
                 pass
         if not pids:
-            logger.error("found no browser process to kill (no /proc?)")
+            logger.error("found no browser process with %s to kill (no /proc?)", flag)
         return pids
 
     def close_quietly(self) -> None:

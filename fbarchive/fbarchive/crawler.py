@@ -119,7 +119,8 @@ def quiet_reason(page_row, newest_ts: int | None, last_ok_stop: str | None, now:
 
 @dataclass
 class RunState:
-    """What a run learns that outlives one page (and a browser restart)."""
+    """What a run learns that outlives one page (and a browser restart) — per exit,
+    when it crawls through several: the login wall is Facebook's answer to one IP."""
     page_wall: str | None = None    # logged out: page views redirect to the login page (why)
     page_wall_at: str | None = None     # … since this page
     page_wall_after: str | None = None  # … after this many loads (LoadPacer.summary)
@@ -222,8 +223,10 @@ class _Locator:
 
 class Crawler:
     def __init__(self, session: BrowserSession, store: Store, paths: Paths, cfg: CrawlConfig,
-                 pacer: LoadPacer | None = None, state: RunState | None = None):
+                 pacer: LoadPacer | None = None, state: RunState | None = None,
+                 via: str | None = None):
         self.session = session
+        self.via = via                      # the exit this crawler's browser goes through
         self.store = store
         self.paths = paths
         self.anonymous = bool(getattr(session, "anonymous", False))
@@ -249,7 +252,7 @@ class Crawler:
     def crawl_page(self, page_row, run_id: int | None = None) -> PageResult:
         url = page_row["page_url"]
         res = PageResult()
-        crawl_id = self.store.start_crawl(run_id, url)
+        crawl_id = self.store.start_crawl(run_id, url, self.via)
         started = datetime.now(timezone.utc).isoformat()
         self._loads0 = self.pacer.loads
         try:
@@ -965,7 +968,7 @@ class Crawler:
         reaches, a post taken down). Sets ``posts.unavailable_at`` / clears it."""
         url = page_row["page_url"]
         res = PageResult(stop_reason="verify")
-        crawl_id = self.store.start_crawl(run_id, url)
+        crawl_id = self.store.start_crawl(run_id, url, self.via)
         page_ids = {i for i in (page_row["fb_id"], page_row["delegate_page_id"]) if i}
         rows = self.store.posts_to_verify(url, since_ts=time.time() - days * 86400, limit=limit)
         loads0 = self.pacer.loads

@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import zlib
 from datetime import datetime, timezone
 from pathlib import Path
@@ -269,6 +270,7 @@ CREATE TABLE IF NOT EXISTS crawls (
     permalinks    INTEGER,
     media_downloaded INTEGER,
     loads         INTEGER,
+    via           TEXT,               -- the exit it went through (exits.Exit.name)
     error         TEXT
 );
 CREATE INDEX IF NOT EXISTS crawls_page ON crawls(page_url, started_at);
@@ -354,10 +356,12 @@ def enrich(old: dict, new: dict) -> dict:
 
 
 class Store:
-    def __init__(self, path: str | Path):
+    def __init__(self, path: str | Path, *, threads: bool = False):
+        """``threads``: the connection may be used from other threads than this
+        one — through a :class:`SharedStore`, one call at a time."""
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(str(self.path), timeout=60)
+        self.db = sqlite3.connect(str(self.path), timeout=60, check_same_thread=not threads)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA foreign_keys=ON")
@@ -381,7 +385,7 @@ class Store:
                                 "verified_at": "TEXT"},
                       "pages": {"oldest_reached_ts": "INTEGER", "page_viewed_at": "TEXT"},
                       "runs": {"loads": "INTEGER", "pages_skipped": "INTEGER"},
-                      "crawls": {"loads": "INTEGER"}}
+                      "crawls": {"loads": "INTEGER", "via": "TEXT"}}
 
     def _migrate_columns(self) -> None:
         for table, cols in self._ADDED_COLUMNS.items():
@@ -923,13 +927,47 @@ class Store:
         self.db.execute(sql, (now_iso(), status, error, *counts.values(), run_id))
         self.db.commit()
 
-    def start_crawl(self, run_id: int | None, page_url: str) -> int:
-        cur = self.db.execute("INSERT INTO crawls(run_id, page_url, started_at, status) VALUES (?,?,?,?)",
-                              (run_id, page_url, now_iso(), "running"))
+    def start_crawl(self, run_id: int | None, page_url: str, via: str | None = None) -> int:
+        cur = self.db.execute(
+            "INSERT INTO crawls(run_id, page_url, started_at, status, via) VALUES (?,?,?,?,?)",
+            (run_id, page_url, now_iso(), "running", via))
         return cur.lastrowid
+
+    def exits_of_run(self, run_id: int) -> list[sqlite3.Row]:
+        """Per exit the run went through: its pages, their loads, and how many were
+        blocked (``via`` is NULL for crawls before it was recorded)."""
+        return self.db.execute(
+            """SELECT via, count(*) AS pages, sum(loads) AS loads,
+                      sum(status = 'blocked') AS blocked
+               FROM crawls WHERE run_id=? GROUP BY via ORDER BY via""", (run_id,)).fetchall()
 
     def finish_crawl(self, crawl_id: int, **fields) -> None:
         fields["finished_at"] = now_iso()
         cols = ", ".join(f"{k}=?" for k in fields)
         self.db.execute(f"UPDATE crawls SET {cols} WHERE id=?", (*fields.values(), crawl_id))
         self.db.commit()
+
+
+class SharedStore:
+    """A :class:`Store` (opened with ``threads=True``) that the exits of one run
+    use at the same time, one call at a time. Every call is short — the waiting
+    is the browsers' — so they hardly ever queue for it.
+
+    The exits share one connection, and so its transaction: one exit's commit
+    also commits what another has written so far. Nothing depends on a page's
+    writes being one transaction (a crawl commits as it goes; a failed page keeps
+    what it stored)."""
+
+    def __init__(self, store: Store):
+        self._store = store
+        self._lock = threading.RLock()
+
+    def __getattr__(self, name: str):
+        attr = getattr(self._store, name)
+        if not callable(attr):
+            return attr
+
+        def locked(*args, **kwargs):
+            with self._lock:
+                return attr(*args, **kwargs)
+        return locked

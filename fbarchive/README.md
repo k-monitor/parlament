@@ -182,7 +182,8 @@ goes on to the login page as soon as the answer starts (10 datacenter proxy IPs,
 
 When Facebook does turn logged-out visitors from the IP away, the run stops as
 `blocked`, logging how many loads it made in how long, and the daemon waits (12 h
-after the first block, doubling up to a day). The walled page keeps its place, so the
+after the first block, doubling up to a day). (With [several exits](#several-exits-at-once-logged-out),
+a walled exit drops out and the others go on; the run stops only when all are walled.) The walled page keeps its place, so the
 next run starts with it and the pages after it. Don't run it from a server IP:
 Facebook sends logged-out visitors from those to its login page. A residential IP works; the [SSH tunnel](#through-an-ssh-host) can
 provide one. The logged-out browser has a profile of its own
@@ -413,6 +414,7 @@ Every flag has a default; the important ones:
 | `--loads-per-hour` | 60 | [`FBARCHIVE_LOADS_PER_HOUR`] logged out: at most this many Facebook loads (page, post page, plugin, feed request) an hour on average; `0`: no cap |
 | `--page-view-every` | 7d | [`FBARCHIVE_PAGE_VIEW_EVERY`] logged out: open a page's own view (follower count, pictures, name) this often, on a weekday of its own; its posts are read every run regardless; `0`: every run |
 | `--quiet-every` | 7d | [`FBARCHIVE_QUIET_EVERY`] logged out: crawl quiet pages (not available, no plugin feed, or no post for 14 days) only this often, on their page-view day; `0`: every run |
+| `--extra-ssh-hosts` | – | [`FBARCHIVE_EXTRA_SSH_HOSTS`] logged out: more SSH hosts to crawl through at the same time, `[user@]host[:port][=keyfile]`, comma-separated (see [Several exits at once](#several-exits-at-once-logged-out)); `""`: none for this run |
 | `--page-timeout` | 30m | a page still running after this (not counting `--loads-per-hour` waits) gets its browser killed and restarted; the run goes on with the next page |
 | `--debug` | off | dump every payload + screenshots to `<data>/debug/` |
 | `daemon --at` | – | one run a day at `HH:MM` (± `--jitter`, 30m) instead of every `--interval` (6h); catches up at start when no complete run started in the last 20 h |
@@ -421,7 +423,7 @@ Environment: `FBARCHIVE_DATA_DIR`, `FBARCHIVE_PAGES`, `FBARCHIVE_COOKIES` (unset
 `FBARCHIVE_COMMENTS` (`--comments`), `FBARCHIVE_LOADS_PER_HOUR` (`--loads-per-hour`),
 `FBARCHIVE_PAGE_VIEW_EVERY` (`--page-view-every`), `FBARCHIVE_QUIET_EVERY` (`--quiet-every`),
 `FBARCHIVE_AT` / `FBARCHIVE_INTERVAL` (the daemon's
-`--at` / `--interval`), `FBARCHIVE_PROXY`, `FBARCHIVE_CHROMIUM`, `FBARCHIVE_HEADLESS`,
+`--at` / `--interval`), `FBARCHIVE_EXTRA_SSH_HOSTS` (`--extra-ssh-hosts`), `FBARCHIVE_PROXY`, `FBARCHIVE_CHROMIUM`, `FBARCHIVE_HEADLESS`,
 `FBARCHIVE_LOCALE` (hu-HU), `FBARCHIVE_TIMEZONE` (Europe/Budapest; also the clock
 `--at` follows).
 
@@ -453,6 +455,44 @@ the hour; it never falls back to the direct route. A tunnel that drops during a
 run is re-dialled. With any proxy, Chromium's WebRTC is kept off non-proxied UDP,
 which would otherwise reveal the real address. `check-login` goes through the
 tunnel as well, so it also checks that the tunnel works.
+
+### Several exits at once (logged out)
+
+A logged-out pass is paced by Facebook's login wall, and the wall is per IP: at
+60 loads an hour, a pass over ~200 pages takes about a day. Each extra SSH host is
+another IP with a cap of its own, and the run crawls through all of them at the
+same time — two exits, about half the time:
+
+```bash
+FBARCHIVE_EXTRA_SSH_HOSTS=socks@second.example.org:57872, third.example.org:2222=/run/secrets/ssh_key_3
+```
+
+Entries are `[user@]host[:port][=keyfile]`, separated by commas or spaces. The user,
+the port, the key (with its passphrase) and `known_hosts` default to the
+`PARLAMONITOR_SSH_*` values. The main route — the `PARLAMONITOR_SSH_HOST` tunnel, or
+the direct connection when that is unset — is always the first exit. On the command
+line it is `--extra-ssh-hosts`; `--extra-ssh-hosts ""` turns the extra hosts off for
+one run. An entry that cannot be read stops the command before it starts.
+
+Each exit gets its own Chromium (a few hundred MB of memory each), with its own
+logged-out profile (`browser-profile-anon-<host>_<port>/`; the main route keeps
+`browser-profile-anon/`), its own `--loads-per-hour` and its own login-wall state.
+Pages go, least recently crawled first, to whichever exit is free next. Each crawl
+records the exit it went through (`crawls.via`), `status` shows how the last run's
+pages and loads were split, and log lines carry the exit's `[host:port]`.
+
+An exit that gets walled, or whose tunnel will not come up, drops out of the run,
+and the page it was on goes back to the queue for the others. The run is `ok` as
+long as every page got crawled (its `error` names the exits that stopped). It is
+`blocked` (or `tunnel_down`) only when every exit stopped with pages left. Logged
+in, only the main route is used: the account's session keeps one IP.
+
+The extra hosts must have IPs of their own: two tunnels into machines behind the
+same home connection share one wall. [`ssh-exit/`](ssh-exit/README.md) turns a
+machine into one: a podman-compose sshd that lets the archiver's key forward to
+ports 443 and 80 on the internet and do nothing else. In Docker, a key other than the main one
+needs its own bind mount: add a line under `volumes:`, such as
+`- /home/me/.ssh/key3:/run/secrets/ssh_key_3:ro`.
 
 ## Web UI
 
@@ -610,7 +650,9 @@ Plugin with its cursor-paged feed) through first
 crawl, incremental re-crawl, edit detection, deletion detection, comment selection,
 media download, export, comments by the dialog query and its fallback, a
 backfill resumed by query, and the logged-out crawl (plugin feed, caught-up
-re-run, no GraphQL sent, login wall, a profile without plugin). Set `FBARCHIVE_CHROMIUM` if
+re-run, no GraphQL sent, login wall, a profile without plugin, two exits through two
+stand-in SSH tunnels with one of them walled). `tests/test_exits.py` covers the extra
+SSH hosts, the page queue and a several-exit run's status. Set `FBARCHIVE_CHROMIUM` if
 Playwright's own browser is not installed. `tests/test_ui.py` runs the web UI's API
 over a real HTTP server on a synthetic archive: search, filters, index freshness,
 auth, and that nothing outside `media/` can be fetched.

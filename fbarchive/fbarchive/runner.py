@@ -1,5 +1,11 @@
 """A run over every page, and the daemon that repeats it.
 
+Logged out, a run can crawl through several exits at once (``FBARCHIVE_EXTRA_SSH_HOSTS``,
+see :mod:`fbarchive.exits`): one browser per exit, each in a thread of its own with
+its own load cap and login-wall state, taking the next page from one queue. An
+exit that is walled, or whose tunnel is down, drops out of the run and its page
+goes to the others; the run is ``ok`` as long as every page got crawled.
+
 The daemon is the "automatic" part: it runs, sleeps ``interval`` (± jitter), and
 runs again — or, with ``at``, runs once a day at that time, catching up at once
 when it starts and no complete run happened in the last 20 hours. When Facebook asks for a login or a checkpoint it does **not** keep
@@ -15,9 +21,11 @@ import json
 import logging
 import os
 import random
+import threading
 import time
+from collections import deque
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from datetime import time as dtime
 from pathlib import Path
@@ -28,10 +36,12 @@ from .browser import (BrowserSession, LoadPacer, LoginRequired, TemporarilyBlock
 from .config import BrowserConfig, CrawlConfig, Paths
 from .cookies import CookieError, account_id, expired, load_cookies, missing_required
 from .crawler import Crawler, RunState, page_view_due, quiet_reason
+from .exits import Exit
+from .exits import plan as plan_exits
 from .media import download_pending
 from .pages import read_pages_csv
 from .ssh_proxy import SSHProxyError
-from .store import Store
+from .store import SharedStore, Store
 
 try:
     import fcntl
@@ -129,11 +139,211 @@ def _not_due(store: Store, pages, opts: RunOptions, ccfg: CrawlConfig,
     return out
 
 
+COUNTS = ("pages_ok", "pages_failed", "posts_new", "posts_changed", "comments_new",
+          "media_downloaded")
+# pages left over when every exit has stopped: the run's status is the most
+# serious reason one stopped for
+_STOP_RANK = ("login_required", "blocked", "tunnel_down", "error")
+
+
+class PageQueue:
+    """A run's pages, least recently crawled first, handed out one at a time to
+    whichever exit is free next. The page an exit stops on (walled, its tunnel
+    gone) goes back to the front, for another exit."""
+
+    def __init__(self, pages, crawlers: int):
+        self._pages = deque(pages)
+        self._cond = threading.Condition()
+        self.total = len(self._pages)
+        self.handed = 0
+        self.busy = 0                   # pages handed out and not done or given back yet
+        self.crawling = crawlers
+        self.stop = threading.Event()
+
+    def take(self):
+        """``(page, its number in the run)``, or ``(None, 0)`` once none is left.
+        With none waiting but another exit still on one, it waits: that page comes
+        back if its exit is walled, and this exit then crawls it."""
+        with self._cond:
+            while not self.stop.is_set():
+                if self._pages:
+                    self.handed += 1
+                    self.busy += 1
+                    return self._pages.popleft(), self.handed
+                if not self.busy:
+                    break
+                self._cond.wait(1.0)
+            return None, 0
+
+    def done(self) -> None:
+        """The page last taken is crawled (however it went)."""
+        with self._cond:
+            self.busy -= 1
+            self._cond.notify_all()
+
+    def give_back(self, page) -> None:
+        with self._cond:
+            self._pages.appendleft(page)
+            self.handed -= 1
+            self.busy -= 1
+            self._cond.notify_all()
+
+    def left(self) -> int:
+        with self._cond:
+            return len(self._pages)
+
+    def leave(self) -> bool:
+        """An exit stops crawling; True for the last one."""
+        with self._cond:
+            self.crawling -= 1
+            return self.crawling == 0
+
+
+@dataclass
+class _ExitRun:
+    """One exit's share of a run, and how it ended."""
+    exit: Exit
+    pacer: LoadPacer
+    state: RunState = field(default_factory=RunState)
+    status: str = "ok"
+    error: str | None = None
+    counts: dict = field(default_factory=lambda: dict.fromkeys(COUNTS, 0))
+
+
+def _crawl_through(x: _ExitRun, queue: PageQueue, store, paths: Paths, opts: RunOptions,
+                   ccfg: CrawlConfig, cookies: list[dict] | None, run_id: int,
+                   alone: bool) -> None:
+    """Crawl pages from ``queue`` through one exit until none is left, or until
+    this exit cannot go on — then the page it was on goes back to the queue. How
+    it ended is left in ``x``."""
+    watchdog = Watchdog(ccfg.page_timeout_s, paths.db)
+    # logged out, Facebook walls off an IP that loads too fast; the pacer's waits
+    # are not a hang, so they push the watchdog's deadline back
+    x.pacer.on_wait = watchdog.extend
+    current = None
+    left = False
+    try:
+        # one tunnel for the exit's whole share, browser restarts included
+        with egress(x.exit.cfg) as launch_cfg:
+            profile = paths.profile if cookies else x.exit.anon_profile
+
+            def open_session() -> BrowserSession:
+                sess = BrowserSession(launch_cfg, profile, cookies,
+                                      str(opts.cookies) if opts.cookies else None)
+                sess.__enter__()
+                if cookies and not sess.current_cookie("c_user"):
+                    logger.warning("the browser has no c_user cookie after import — "
+                                   "not logged in")
+                return sess
+
+            sess = open_session()
+            try:
+                crawler = Crawler(sess, store, paths, ccfg, x.pacer, x.state, via=x.exit.name)
+                crawled = 0
+                while True:
+                    current, i = queue.take()
+                    if current is None:
+                        break
+                    if crawled:
+                        sess.pause(ccfg.page_delay)
+                    crawled += 1
+                    p = current
+                    logger.info("[%d/%d] %s (%s)", i, queue.total, p["page_url"],
+                                p["rep_names"] or "?")
+                    watchdog.arm(sess, p["page_url"])
+                    try:
+                        if opts.mode == "verify":
+                            res = crawler.verify_page(p, days=opts.verify_days,
+                                                      limit=opts.verify_limit, run_id=run_id)
+                        else:
+                            res = crawler.crawl_page(p, run_id)
+                    finally:
+                        hung = watchdog.disarm()
+                    current = None
+                    queue.done()
+                    if hung:
+                        # whatever it was waiting on, the browser is gone: note why,
+                        # start a fresh one and carry on with the next page
+                        res.status = "error"
+                        store.update_page(p["page_url"], status="error", last_error=(
+                            f"timed out after {ccfg.page_timeout_s / 60:.0f} min; "
+                            f"browser restarted ({res.error or 'no error'})"))
+                        store.commit()
+                        sess.close_quietly()
+                        sess = open_session()
+                        crawler = Crawler(sess, store, paths, ccfg, x.pacer, x.state,
+                                          via=x.exit.name)
+                    x.counts["pages_ok" if res.status == "ok" else "pages_failed"] += 1
+                    for k in ("posts_new", "posts_changed", "comments_new", "media_downloaded"):
+                        x.counts[k] += getattr(res, k)
+                left = True
+                if queue.leave() and ccfg.media != "off":
+                    # images of earlier runs that failed transiently: once, by the
+                    # last exit still crawling (the others' pages are done by then)
+                    x.counts["media_downloaded"] += download_pending(
+                        store, sess.fetch, paths.media, limit=200)
+            finally:
+                watchdog.disarm()
+                sess.close_quietly()
+    except LoginRequired as e:
+        x.status, x.error = "login_required", str(e)
+        logger.error("Facebook wants a login/checkpoint (%s). Log in with the account "
+                     "in a normal browser, clear any checkpoint, then export fresh "
+                     "cookies. Stopping this run.", e)
+    except TemporarilyBlocked as e:
+        x.status, x.error = "blocked", str(e)
+        if cookies:
+            logger.error("Facebook rate-limited the account (%s). Stopping this run.", e)
+        else:
+            logger.error("Facebook is turning logged-out visitors from this IP away (%s), "
+                         "after %s. %s If this keeps happening, lower "
+                         "FBARCHIVE_LOADS_PER_HOUR.", e, x.pacer.summary(),
+                         "Stopping this run; the daemon waits before the next." if alone else
+                         "No more pages through this exit in this run; the others go on.")
+    except SSHProxyError as e:
+        x.status, x.error = "tunnel_down", str(e)
+        logger.error("SSH tunnel: %s. Not crawling without it (the session would come "
+                     "from another IP). %s", e,
+                     "Stopping this run." if alone else "The other exits go on.")
+    except Exception as e:                          # noqa: BLE001 — the other exits go on
+        x.status, x.error = "error", f"{type(e).__name__}: {e}"
+        logger.exception("crawling through %s failed", x.exit.name)
+    finally:
+        if current is not None:
+            queue.give_back(current)
+        if not left:
+            queue.leave()
+
+
+def _outcome(runs: list[_ExitRun], queue: PageQueue) -> tuple[str, str | None]:
+    """The run's status and error, from its exits'. Pages left over: the most
+    serious reason an exit stopped for. None left: ``ok`` — every page was
+    crawled, through the exits that went on — noting those that stopped."""
+    stopped = [x for x in runs if x.status != "ok"]
+    status = (min((x.status for x in stopped), key=_STOP_RANK.index)
+              if stopped and queue.left() else "ok")
+    if len(runs) == 1:
+        x = runs[0]
+        if x.error:
+            return status, x.error
+        if x.state.page_wall:
+            # a complete pass, but without page views from there on: say so
+            return status, (f"page views behind a login wall from {x.state.page_wall_at} on "
+                            f"(after {x.state.page_wall_after}): no page facts for those pages, "
+                            f"posts read from their plugin feeds")
+        return status, None
+    notes = [f"{x.exit.name} stopped ({x.status}): {x.error}" for x in stopped]
+    notes += [f"{x.exit.name}: page views behind a login wall from {x.state.page_wall_at} on "
+              f"(after {x.state.page_wall_after})" for x in runs if x.state.page_wall]
+    return status, "; ".join(notes) or None
+
+
 def run_once(paths: Paths, opts: RunOptions, bcfg: BrowserConfig, ccfg: CrawlConfig) -> dict:
     """One pass over the pages. Returns the run's totals."""
     paths.ensure()
     with run_lock(paths.lock):
-        store = Store(paths.db)
+        # several exits share the connection (SharedStore)
+        store = Store(paths.db, threads=True)
         try:
             if opts.pages_csv:
                 entries = read_pages_csv(opts.pages_csv)
@@ -145,6 +355,7 @@ def run_once(paths: Paths, opts: RunOptions, bcfg: BrowserConfig, ccfg: CrawlCon
                 logger.warning("no pages to crawl")
                 return {"status": "empty"}
             cookies = _load_cookies(opts.cookies)
+            ways = plan_exits(bcfg, paths, logged_in=bool(cookies))
             # the run covers every page — the quiet ones not due are covered by their
             # weekly turn — so a daemon restart does not take it for an unfinished pass
             run_id = store.start_run(opts.mode, len(pages), account_id(cookies or []))
@@ -153,100 +364,48 @@ def run_once(paths: Paths, opts: RunOptions, bcfg: BrowserConfig, ccfg: CrawlCon
                 logger.info("%d quiet page(s) not crawled this run (their turn is weekly): %s",
                             len(skipped), "; ".join(f"{u} ({why})" for u, why in skipped.items()))
                 pages = [p for p in pages if p["page_url"] not in skipped]
-            totals = dict(pages_ok=0, pages_failed=0, posts_new=0, posts_changed=0,
-                          comments_new=0, media_downloaded=0)
-            status, error = "ok", None
-            watchdog = Watchdog(ccfg.page_timeout_s, paths.db)
-            # logged out, Facebook walls off an IP that loads too fast; the pacer's waits
-            # are not a hang, so they push the watchdog's deadline back
-            pacer = LoadPacer(0 if cookies else ccfg.loads_per_hour, on_wait=watchdog.extend)
-            state = RunState()
-            if pacer.per_hour:
-                logger.info("logged out: at most %.0f Facebook loads an hour", pacer.per_hour)
-            sess = None
+            # each exit is an IP of its own: its own load cap, its own login wall
+            runs = [_ExitRun(w, LoadPacer(0 if cookies else ccfg.loads_per_hour)) for w in ways]
+            queue = PageQueue(pages, len(runs))
+            if runs[0].pacer.per_hour:
+                logger.info("logged out: at most %.0f Facebook loads an hour%s",
+                            runs[0].pacer.per_hour,
+                            f" through each of {len(runs)} exits" if len(runs) > 1 else "")
+            if len(runs) > 1:
+                logger.info("crawling through %d exits at once: %s", len(runs),
+                            ", ".join(x.exit.name for x in runs))
+            shared = SharedStore(store) if len(runs) > 1 else store
+            interrupted = False
             try:
-                # one tunnel for the whole run, browser restarts included
-                with egress(bcfg) as launch_cfg:
-                    def open_session() -> BrowserSession:
-                        sess = BrowserSession(launch_cfg,
-                                              paths.profile if cookies else paths.anon_profile,
-                                              cookies, str(opts.cookies) if opts.cookies else None)
-                        sess.__enter__()
-                        if cookies and not sess.current_cookie("c_user"):
-                            logger.warning("the browser has no c_user cookie after import — "
-                                           "not logged in")
-                        return sess
-
-                    sess = open_session()
-                    try:
-                        crawler = Crawler(sess, store, paths, ccfg, pacer, state)
-                        for i, p in enumerate(pages):
-                            if i:
-                                sess.pause(ccfg.page_delay)
-                            logger.info("[%d/%d] %s (%s)", i + 1, len(pages), p["page_url"],
-                                        p["rep_names"] or "?")
-                            watchdog.arm(sess, p["page_url"])
-                            try:
-                                if opts.mode == "verify":
-                                    res = crawler.verify_page(p, days=opts.verify_days,
-                                                              limit=opts.verify_limit, run_id=run_id)
-                                else:
-                                    res = crawler.crawl_page(p, run_id)
-                            finally:
-                                hung = watchdog.disarm()
-                            if hung:
-                                # whatever it was waiting on, the browser is gone: note why,
-                                # start a fresh one and carry on with the next page
-                                res.status = "error"
-                                store.update_page(p["page_url"], status="error", last_error=(
-                                    f"timed out after {ccfg.page_timeout_s / 60:.0f} min; "
-                                    f"browser restarted ({res.error or 'no error'})"))
-                                store.commit()
-                                sess.close_quietly()
-                                sess = open_session()
-                                crawler = Crawler(sess, store, paths, ccfg, pacer, state)
-                            totals["pages_ok" if res.status == "ok" else "pages_failed"] += 1
-                            for k in ("posts_new", "posts_changed", "comments_new", "media_downloaded"):
-                                totals[k] += getattr(res, k)
-                        # images of earlier runs that failed transiently
-                        if ccfg.media != "off":
-                            totals["media_downloaded"] += download_pending(
-                                store, sess.fetch, paths.media, limit=200)
-                    finally:
-                        watchdog.disarm()
-                        if sess is not None:
-                            sess.__exit__(None, None, None)
-            except LoginRequired as e:
-                status, error = "login_required", str(e)
-                logger.error("Facebook wants a login/checkpoint (%s). Log in with the account "
-                             "in a normal browser, clear any checkpoint, then export fresh "
-                             "cookies. Stopping this run.", e)
-            except TemporarilyBlocked as e:
-                status, error = "blocked", str(e)
-                if cookies:
-                    logger.error("Facebook rate-limited the account (%s). Stopping this run.", e)
+                if len(runs) == 1:
+                    _crawl_through(runs[0], queue, store, paths, opts, ccfg, cookies, run_id,
+                                   alone=True)
                 else:
-                    logger.error("Facebook is turning logged-out visitors from this IP away (%s), "
-                                 "after %s. Stopping this run; the daemon waits before the next. "
-                                 "If this keeps happening, lower FBARCHIVE_LOADS_PER_HOUR.",
-                                 e, pacer.summary())
-            except SSHProxyError as e:
-                status, error = "tunnel_down", str(e)
-                logger.error("SSH tunnel: %s. Not crawling without it (the session would come "
-                             "from another IP). Stopping this run.", e)
+                    threads = [threading.Thread(
+                        target=_crawl_through, name=f"exit {x.exit.name}", daemon=True,
+                        args=(x, queue, shared, paths, opts, ccfg, cookies, run_id, False))
+                        for x in runs]
+                    for t in threads:
+                        t.start()
+                    for t in threads:
+                        t.join()
             except KeyboardInterrupt:
-                status, error = "interrupted", "KeyboardInterrupt"
+                interrupted = True
+                queue.stop.set()
                 raise
             finally:
-                totals["loads"] = pacer.loads
+                status, error = (("interrupted", "KeyboardInterrupt") if interrupted
+                                 else _outcome(runs, queue))
+                totals = {k: sum(x.counts[k] for x in runs) for k in COUNTS}
+                totals["loads"] = sum(x.pacer.loads for x in runs)
                 totals["pages_skipped"] = len(skipped)
-                if state.page_wall and error is None:
-                    # a complete pass, but without page views from there on: say so
-                    error = (f"page views behind a login wall from {state.page_wall_at} on "
-                             f"(after {state.page_wall_after}): no page facts for those pages, "
-                             f"posts read from their plugin feeds")
-                store.finish_run(run_id, status, error, **totals)
+                shared.finish_run(run_id, status, error, **totals)
             totals.update(status=status, error=error, run_id=run_id)
+            if len(runs) > 1:
+                totals["exits"] = {x.exit.name: dict(status=x.status, loads=x.pacer.loads,
+                                                     pages_ok=x.counts["pages_ok"],
+                                                     pages_failed=x.counts["pages_failed"])
+                                   for x in runs}
             logger.info("run %d finished: %s", run_id, totals)
             return totals
         finally:

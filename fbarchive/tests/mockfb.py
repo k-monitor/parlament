@@ -132,6 +132,11 @@ class MockFacebook:
         self.page_wall = False
         self.plugin_wall = False
         self.plugin_js_wall = False         # the plugin page's script goes to /login (PLUGIN_WALL_JS)
+        # the login wall for one IP only, as Facebook's is: every request from these
+        # client addresses (an exit's tunnel connecting from 127.0.0.2, say), and the
+        # client address of every GET
+        self.walled_clients: set[str] = set()
+        self.clients: list[str] = []
         # every HTML page loads /static/app.js (cacheable for a year) / sends a GraphQL
         # request when it loads, as facebook.com's pages do
         self.static_js = False
@@ -282,7 +287,7 @@ class MockFacebook:
                 vanity = config["href"].rstrip("/").rsplit("/", 1)[-1]
                 cursor = (q.get("cursor") or [None])[0]
                 mock.plugin_requests.append((cursor, dict(self.headers.items())))
-                if mock.plugin_wall:
+                if mock.plugin_wall or self.client_address[0] in mock.walled_clients:
                     return self._send(302, "", headers={"Location": "/login/?next=%2Fplugins"})
                 referer = urlparse(self.headers.get("Referer") or "")
                 from_href = (parse_qs(referer.query).get("href") or [""])[0]
@@ -334,16 +339,18 @@ class MockFacebook:
 
             def do_GET(self):
                 mock.requests.append("GET " + self.path)
+                mock.clients.append(self.client_address[0])
+                walled = self.client_address[0] in mock.walled_clients
                 path = self.path.split("?")[0].rstrip("/")
                 if path == "/plugins/page.php":
-                    if mock.plugin_wall:
+                    if mock.plugin_wall or walled:
                         return self._send(302, "", headers={"Location": "/login/?next=%2Fplugins"})
                     return self._plugin_page()
                 if path == "/platform/plugin/tab/renderer":
                     return self._plugin_feed()
                 page_view = path in (f"/{F.VANITY}", f"/{F.VANITY2}")
-                if ((mock.login_wall or mock.page_wall) and page_view
-                        or mock.login_wall and "/posts/" in path):
+                if ((mock.login_wall or mock.page_wall or walled) and page_view
+                        or (mock.login_wall or walled) and "/posts/" in path):
                     return self._send(302, "", headers={"Location": f"/login/?next={path}"})
                 if path[1:] in mock.hidden_pages:
                     return self._send(200, "<html><body><h2>Ez a tartalom jelenleg nem érhető el</h2>"

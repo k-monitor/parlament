@@ -1,0 +1,3 @@
+# per machine
+.env
+authorized_keys

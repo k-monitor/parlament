@@ -28,6 +28,13 @@ FBARCHIVE_PROXY. It fails closed: no tunnel, no run.
     PARLAMONITOR_SSH_KEY_PASSPHRASE  if the key is encrypted
     PARLAMONITOR_SSH_KNOWN_HOSTS     known_hosts path to check the host key against
                                      (unset: any host key is accepted)
+
+Logged out, more exits — each its own IP with its own load cap — crawl in
+parallel (see :mod:`fbarchive.exits`):
+
+    FBARCHIVE_EXTRA_SSH_HOSTS        more SSH hosts, [user@]host[:port][=keyfile],
+                                     comma/space-separated; user, port, key default
+                                     to the PARLAMONITOR_SSH_* ones (unset: none)
 """
 
 from __future__ import annotations
@@ -129,6 +136,11 @@ class Paths:
         anonymous ``datr``): kept apart, so it never carries the account's session."""
         return self.root / "browser-profile-anon"
 
+    def anon_profile_for(self, exit_slug: str) -> Path:
+        """The logged-out profile of an extra exit (``FBARCHIVE_EXTRA_SSH_HOSTS``):
+        each exit's browser has its own, as each IP has its own history."""
+        return self.root / f"browser-profile-anon-{exit_slug}"
+
     @property
     def debug(self) -> Path:
         return self.root / "debug"
@@ -160,6 +172,8 @@ class BrowserConfig:
     ssh_key: str | None = None              # path to the private key file
     ssh_key_passphrase: str | None = None
     ssh_known_hosts: str | None = None      # path; None -> any host key is accepted
+    # logged out: more SSH hosts to crawl through at the same time (fbarchive/exits.py)
+    ssh_extra: str | None = None
 
     @classmethod
     def from_env(cls) -> "BrowserConfig":
@@ -176,6 +190,7 @@ class BrowserConfig:
             ssh_key=env("PARLAMONITOR_SSH_KEY"),
             ssh_key_passphrase=env("PARLAMONITOR_SSH_KEY_PASSPHRASE"),
             ssh_known_hosts=env("PARLAMONITOR_SSH_KNOWN_HOSTS"),
+            ssh_extra=env("FBARCHIVE_EXTRA_SSH_HOSTS"),
         )
 
 

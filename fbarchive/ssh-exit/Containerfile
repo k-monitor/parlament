@@ -1,0 +1,9 @@
+# An SSH exit: sshd that only forwards TCP (see README.md). build.sh makes the
+# same image without `podman build`, from the same setup.sh.
+FROM docker.io/library/alpine:3.25
+
+COPY setup.sh sshd_config entrypoint.sh /tmp/ssh-exit/
+RUN sh /tmp/ssh-exit/setup.sh /tmp/ssh-exit && rm -rf /tmp/ssh-exit
+
+EXPOSE 2222
+ENTRYPOINT ["/usr/local/bin/ssh-exit"]

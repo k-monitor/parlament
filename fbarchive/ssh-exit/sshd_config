@@ -1,0 +1,51 @@
+# sshd for an SSH exit: one user, key only, and nothing but outgoing TCP
+# forwarding (the `direct-tcpip` channels fbarchive's and Parlamonitor's
+# ssh_proxy.py open). No shell, no command, no sftp, no pty, no remote or socket
+# forwarding, no tun devices. Where the forwards may go is PermitOpen, which the
+# entrypoint passes on the command line from PERMIT_OPEN (default *:443 *:80).
+
+Port 2222
+HostKey /etc/ssh/keys/ssh_host_ed25519_key
+PidFile none
+LogLevel VERBOSE
+
+# Who: only `socks`, only with a key from ./authorized_keys (copied to /run by
+# the entrypoint, each line prefixed with `restrict,port-forwarding`).
+AllowUsers socks
+AuthorizedKeysFile /run/authorized_keys/%u
+AuthenticationMethods publickey
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+HostbasedAuthentication no
+PermitEmptyPasswords no
+PermitRootLogin no
+StrictModes yes
+LoginGraceTime 20
+MaxAuthTries 3
+MaxStartups 10:30:60
+
+# What: outgoing TCP forwarding and nothing else. MaxSessions 0 refuses every
+# shell, command and subsystem session while still allowing forwarding; the
+# ForceCommand and the account's nologin shell are a second and third lock.
+AllowTcpForwarding local
+PermitListen none
+GatewayPorts no
+AllowStreamLocalForwarding no
+AllowAgentForwarding no
+X11Forwarding no
+PermitTunnel no
+PermitTTY no
+PermitUserRC no
+PermitUserEnvironment no
+MaxSessions 0
+ForceCommand /sbin/nologin
+# (no Subsystem line: no sftp)
+
+# Drop clients that went away without closing. The archiver keeps its connection
+# open, idle, while it waits out its load cap, and answers these probes; so no
+# UnusedConnectionTimeout here.
+ClientAliveInterval 30
+ClientAliveCountMax 4
+TCPKeepAlive yes
+UseDNS no

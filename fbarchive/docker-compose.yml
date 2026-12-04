@@ -19,6 +19,8 @@
 # off for hours (a login redirect for every page). A pass costs ~1 load per page
 # (its plugin feed request) plus ~1.2 per new post, so ~200 pages posting ~500
 # posts a day take ~14–16 hours; a run cut short resumes with the pages it missed.
+# The cap is per IP: FBARCHIVE_EXTRA_SSH_HOSTS (below) adds more exits, crawling
+# at the same time, each with a cap of its own — two exits, about half the time.
 # A page's own view (followers, pictures) is opened once every
 # FBARCHIVE_PAGE_VIEW_EVERY (7d); its posts are read every run — except a quiet
 # page's (not available, no plugin feed, or no post for 14 days), which is
@@ -66,6 +68,12 @@ services:
       PARLAMONITOR_SSH_KEY: /run/secrets/ssh_key
       PARLAMONITOR_SSH_KEY_PASSPHRASE: ${PARLAMONITOR_SSH_KEY_PASSPHRASE:-}
       PARLAMONITOR_SSH_KNOWN_HOSTS: ${PARLAMONITOR_SSH_KNOWN_HOSTS:-}
+      # More SSH hosts (other IPs) to crawl through at the same time, logged out:
+      # "[user@]host[:port][=keyfile]", comma/space-separated; user, port and key
+      # default to the PARLAMONITOR_SSH_* ones (so /run/secrets/ssh_key). One
+      # Chromium per exit. A different key needs a bind mount of its own below,
+      # e.g. "- /home/me/.ssh/key3:/run/secrets/ssh_key_3:ro" and "host3=/run/secrets/ssh_key_3".
+      FBARCHIVE_EXTRA_SSH_HOSTS: ${FBARCHIVE_EXTRA_SSH_HOSTS:-}
       TZ: Europe/Budapest
     volumes:
       - ./fbdata:/data:z

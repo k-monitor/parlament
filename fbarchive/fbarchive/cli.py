@@ -60,6 +60,12 @@ def _browser(p: argparse.ArgumentParser) -> None:
     p.add_argument("--chromium", default=env("FBARCHIVE_CHROMIUM"),
                    help="path of a Chromium binary to use [FBARCHIVE_CHROMIUM]")
     p.add_argument("--proxy", default=env("FBARCHIVE_PROXY"), help="[FBARCHIVE_PROXY]")
+    p.add_argument("--extra-ssh-hosts", default=env("FBARCHIVE_EXTRA_SSH_HOSTS"),
+                   metavar="[USER@]HOST[:PORT][=KEYFILE],...",
+                   help="logged out: more SSH hosts to crawl through at the same time, one "
+                        "browser and one --loads-per-hour each; user, port and key default to "
+                        "PARLAMONITOR_SSH_*. The main route (PARLAMONITOR_SSH_HOST, or direct) "
+                        "is always one of the exits [FBARCHIVE_EXTRA_SSH_HOSTS]")
 
 
 def _crawl(p: argparse.ArgumentParser) -> None:
@@ -171,6 +177,14 @@ def _browser_config(a) -> BrowserConfig:
         cfg.headless = False
     cfg.chromium = a.chromium or cfg.chromium
     cfg.proxy = a.proxy or cfg.proxy
+    if getattr(a, "extra_ssh_hosts", None) is not None:
+        cfg.ssh_extra = a.extra_ssh_hosts or None
+    if cfg.ssh_extra:
+        from .exits import parse_hosts
+        try:
+            parse_hosts(cfg.ssh_extra)
+        except ValueError as e:
+            raise SystemExit(str(e)) from None
     return cfg
 
 
@@ -270,6 +284,11 @@ def cmd_status(a) -> int:
                   f"{last['finished_at'] or '…'}; new posts {last['posts_new']}, "
                   f"failed pages {last['pages_failed']}"
                   + (f"; {last['error']}" if last["error"] else ""))
+            exits = [e for e in store.exits_of_run(last["id"]) if e["via"]]
+            if len(exits) > 1:
+                print("  through " + ", ".join(
+                    f"{e['via']}: {e['pages']} pages, {e['loads'] or 0} loads"
+                    + (f", {e['blocked']} blocked" if e["blocked"] else "") for e in exits))
     store.close()
     return 0
 
@@ -396,11 +415,22 @@ def build_parser() -> argparse.ArgumentParser:
     return ap
 
 
+def _exit_tag(record: logging.LogRecord) -> bool:
+    """``[host:port]`` before the lines of a run's exits, when it crawls through
+    several at once (their threads are named ``exit <name>``: runner.run_once)."""
+    name = record.threadName or ""
+    record.exit_tag = f"[{name[5:].removesuffix(' watchdog')}] " if name.startswith("exit ") else ""
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
     a = build_parser().parse_args(argv)
     logging.basicConfig(
         level=logging.DEBUG if a.verbose else logging.INFO,
-        format="%(asctime)s %(levelname)-7s %(name)s: %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
+        format="%(asctime)s %(levelname)-7s %(name)s: %(exit_tag)s%(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S")
+    for handler in logging.getLogger().handlers:
+        handler.addFilter(_exit_tag)
     if not a.verbose:
         logging.getLogger("asyncio").setLevel(logging.WARNING)
     try:

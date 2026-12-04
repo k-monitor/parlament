@@ -10,6 +10,7 @@ from __future__ import annotations
 import glob
 import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -406,6 +407,187 @@ def test_a_run_through_the_ssh_tunnel(env, monkeypatch):
     # every connection the mock accepted was one of the tunnel's channels: the
     # browser, its GraphQL queries and the media downloads all went through it
     assert len(accepted) == len(to_mock)
+
+
+def _two_tunnels(monkeypatch, fb, sources: dict[str, str], gates: dict | None = None):
+    """Stand-in SSH transports for several tunnels: each connects wherever its
+    ``direct-tcpip`` channels ask, from a loopback address of its own (``sources``:
+    SSH host → address), so the mock can tell the exits apart by IP, as Facebook
+    does. ``gates``: SSH host → a condition its connection waits for. Returns
+    (host, dest) of every channel opened."""
+    import socket
+    import time
+
+    from fbarchive.ssh_proxy import SSHProxy
+
+    from .test_ssh_proxy import _SockChannel
+
+    channels = []
+
+    class _Direct:
+        def __init__(self, host):
+            self.host = host
+
+        def is_active(self):
+            return True
+
+        def close(self):
+            pass
+
+        def open_channel(self, kind, dest, src):
+            channels.append((self.host, dest))
+            if dest[0] != "127.0.0.1":
+                raise OSError(f"test: no network ({dest[0]})")
+            return _SockChannel(socket.create_connection(
+                dest, timeout=10, source_address=(sources[self.host], 0)))
+
+    def connect(self):
+        gate = (gates or {}).get(self.host)
+        deadline = time.monotonic() + 60
+        while gate is not None and not gate() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self._transport = self._client = _Direct(self.host)
+
+    monkeypatch.setattr(SSHProxy, "_connect_transport", connect)
+    return channels
+
+
+def _two_pages(fb, tmp_path) -> Path:
+    pages = tmp_path / "two.csv"
+    pages.write_text(f"név;id;facebook\nTeszt Képviselő;v123;{fb.base}/{F.VANITY}\n"
+                     f"Második Képviselő;v456;{fb.base}/{F.VANITY2}\n")
+    return pages
+
+
+def test_logged_out_two_exits_crawl_at_once(env, tmp_path, monkeypatch):
+    """FBARCHIVE_EXTRA_SSH_HOSTS: a browser per exit, each with a profile of its
+    own, taking pages from one queue; every request leaves through a tunnel, and
+    each crawl records the exit it went through."""
+    from dataclasses import replace
+    fb, paths, opts, bcfg = env
+    opts = RunOptions(pages_csv=_two_pages(fb, tmp_path), cookies=None)
+    channels = _two_tunnels(monkeypatch, fb, {"a.example": "127.0.0.1", "b.example": "127.0.0.2"})
+    bcfg = replace(bcfg, ssh_host="a.example", ssh_user="u", ssh_key="/k", ssh_extra="b.example")
+    res = run_once(paths, opts, bcfg, _fast())
+    assert res["status"] == "ok" and res["error"] is None, res
+    assert (res["pages_ok"], res["pages_failed"]) == (2, 0)
+    assert set(res["exits"]) == {"a.example:22", "b.example:22"}
+    assert res["loads"] == sum(e["loads"] for e in res["exits"].values())
+    assert sum(e["pages_ok"] for e in res["exits"].values()) == 2
+    assert paths.anon_profile.is_dir() and paths.anon_profile_for("b.example_22").is_dir()
+    assert {h for h, _ in channels} == {"a.example", "b.example"}       # both tunnels were used
+    assert set(fb.clients) <= {"127.0.0.1", "127.0.0.2"}
+    assert _no_graphql(fb)
+    store = Store(paths.db)
+    vias = {r["page_url"]: r["via"] for r in store.db.execute("SELECT * FROM crawls")}
+    assert len(vias) == 2 and set(vias.values()) <= {"a.example:22", "b.example:22"}
+    assert {r["status"] for r in store.db.execute("SELECT status FROM pages")} == {"ok"}
+    assert {"2001", "2002"} <= set(store.known_posts(f"{fb.base}/{F.VANITY2}"))
+    assert len(store.known_posts(f"{fb.base}/{F.VANITY}")) == 10
+    store.close()
+
+
+def test_logged_out_a_walled_exit_hands_its_page_to_the_others(env, tmp_path, monkeypatch):
+    """Facebook walls one exit's IP: that exit drops out of the run, the page it
+    was on goes back to the queue, and the other exit crawls it. Every page got
+    crawled, so the run is ok — and says which exit was walled."""
+    from dataclasses import replace
+    fb, paths, opts, bcfg = env
+    opts = RunOptions(pages_csv=_two_pages(fb, tmp_path), cookies=None)
+    fb.walled_clients = {"127.0.0.2"}
+    # a.example connects only once b.example, the walled one, has taken the first page
+    _two_tunnels(monkeypatch, fb, {"a.example": "127.0.0.1", "b.example": "127.0.0.2"},
+                 gates={"a.example": lambda: "127.0.0.2" in fb.clients})
+    bcfg = replace(bcfg, ssh_host="a.example", ssh_user="u", ssh_key="/k", ssh_extra="b.example")
+    res = run_once(paths, opts, bcfg, _fast())
+    assert res["status"] == "ok", res
+    assert (res["pages_ok"], res["pages_failed"]) == (2, 0)
+    assert res["exits"]["b.example:22"]["status"] == "blocked"
+    assert res["exits"]["a.example:22"] == dict(res["exits"]["a.example:22"], status="ok", pages_ok=2)
+    assert res["error"].startswith("b.example:22 stopped (blocked): login wall")
+    assert "127.0.0.2" in fb.clients
+    store = Store(paths.db)
+    crawls = [(r["page_url"], r["via"], r["status"])
+              for r in store.db.execute("SELECT * FROM crawls ORDER BY id")]
+    first, second = f"{fb.base}/{F.VANITY2}", f"{fb.base}/{F.VANITY}"   # never crawled: by URL
+    assert crawls[0] == (first, "b.example:22", "blocked")
+    assert sorted(crawls[1:]) == sorted([(first, "a.example:22", "ok"),
+                                         (second, "a.example:22", "ok")])
+    assert {"2001", "2002"} <= set(store.known_posts(first))
+    assert len(store.known_posts(second)) == 10
+    assert store.db.execute("SELECT status FROM runs").fetchone()[0] == "ok"
+    store.close()
+
+
+def test_logged_out_every_exit_walled_is_a_blocked_run(env, tmp_path, monkeypatch):
+    from dataclasses import replace
+    fb, paths, opts, bcfg = env
+    opts = RunOptions(pages_csv=_two_pages(fb, tmp_path), cookies=None)
+    fb.walled_clients = {"127.0.0.1", "127.0.0.2"}
+    _two_tunnels(monkeypatch, fb, {"a.example": "127.0.0.1", "b.example": "127.0.0.2"})
+    bcfg = replace(bcfg, ssh_host="a.example", ssh_user="u", ssh_key="/k", ssh_extra="b.example")
+    res = run_once(paths, opts, bcfg, _fast())
+    assert res["status"] == "blocked", res
+    assert {e["status"] for e in res["exits"].values()} == {"blocked"}
+    store = Store(paths.db)
+    # neither page was crawled: both stay first in line
+    assert [r[0] for r in store.db.execute("SELECT last_crawled_at FROM pages")] == [None, None]
+    store.close()
+
+
+def test_logged_out_an_extra_exit_whose_tunnel_is_down_leaves_the_rest(env, tmp_path, monkeypatch):
+    """An extra SSH host that will not come up (here: its key is missing) fails
+    that exit alone; the main route crawls every page."""
+    from dataclasses import replace
+
+    from fbarchive.ssh_proxy import SSHProxy
+    fb, paths, opts, bcfg = env
+    opts = RunOptions(pages_csv=_two_pages(fb, tmp_path), cookies=None)
+    real = SSHProxy._connect_transport
+    _two_tunnels(monkeypatch, fb, {"a.example": "127.0.0.1"})
+    stand_in = SSHProxy._connect_transport
+    monkeypatch.setattr(SSHProxy, "_connect_transport",
+                        lambda self: stand_in(self) if self.host == "a.example" else real(self))
+    bcfg = replace(bcfg, ssh_host="a.example", ssh_user="u", ssh_key="/k",
+                   ssh_extra=f"b.example={tmp_path / 'missing-key'}")
+    res = run_once(paths, opts, bcfg, _fast())
+    assert res["status"] == "ok" and (res["pages_ok"], res["pages_failed"]) == (2, 0), res
+    assert res["exits"]["b.example:22"] == dict(status="tunnel_down", loads=0, pages_ok=0,
+                                                pages_failed=0)
+    assert res["error"].startswith("b.example:22 stopped (tunnel_down): Could not load SSH key")
+
+
+def test_a_browser_kill_takes_only_its_own_browser(env, tmp_path):
+    """The watchdog of one exit kills its own Chromium, not the other exits' —
+    found by its profile, whose name may begin like another's."""
+    import threading
+
+    from fbarchive.browser import BrowserSession
+    _fb, _paths, _opts, bcfg = env
+    ready, killed, out = threading.Event(), threading.Event(), {}
+
+    def other():
+        with BrowserSession(bcfg, tmp_path / "profile-anon-b", None) as s:
+            page = s.new_page()
+            page.set_content("<p>still here</p>")
+            ready.set()
+            killed.wait(60)
+            out["text"] = page.inner_text("p")
+
+    t = threading.Thread(target=other)
+    t.start()
+    assert ready.wait(60)
+    s = BrowserSession(bcfg, tmp_path / "profile-anon", None).__enter__()
+    try:
+        page = s.new_page()
+        assert s.kill()
+        with pytest.raises(Exception):
+            page.evaluate("1")
+    finally:
+        s.close_quietly()
+        killed.set()
+        t.join(60)
+    assert out["text"] == "still here"
 
 
 # --- logged out: the Page Plugin feed + the posts' own pages ---------------------

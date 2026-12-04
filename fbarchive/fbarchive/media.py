@@ -17,9 +17,11 @@ from __future__ import annotations
 import hashlib
 import logging
 import mimetypes
+import os
 import shutil
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 from typing import Callable
 
@@ -47,7 +49,8 @@ def store_blob(media_root: Path, body: bytes, mime: str | None, url: str = "") -
     path = media_root.parent / rel
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(path.suffix + ".part")
+        # a name of its own: two exits' crawls may store the same picture at once
+        tmp = path.with_name(f"{path.name}.{os.getpid()}-{threading.get_ident()}.part")
         tmp.write_bytes(body)
         tmp.replace(path)
     return str(rel), sha

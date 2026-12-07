@@ -140,6 +140,10 @@ def test_quiet_pages():
     assert quiet_reason(ok, now - 20 * 86400, "caught_up", now, two_weeks) == "no post for 20 days"
     assert quiet_reason(ok, None, "caught_up", now, two_weeks) == "no post archived"
     assert quiet_reason(ok, now - 86400, "no_plugin", now, two_weeks) == "no plugin feed"
+    # its feed was read before: one crawl without it (a wall, maybe) is not enough
+    assert quiet_reason(ok, now - 86400, "no_plugin", now, two_weeks, had_feed=True) is None
+    assert quiet_reason(ok, now - 20 * 86400, "no_plugin", now, two_weeks,
+                        had_feed=True) == "no post for 20 days"
     gone = dict(ok, status="unavailable")
     assert quiet_reason(gone, None, None, now, two_weeks) == "not available"
     assert quiet_reason(dict(ok, status="error"), None, None, now, two_weeks) is None

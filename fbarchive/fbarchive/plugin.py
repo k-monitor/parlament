@@ -67,6 +67,10 @@ RENDERER_PATH = "/platform/plugin/tab/renderer/"
 # how long a plugin page gets to send its own renderer request (the classic one sends
 # it within a few seconds) before the request is sent for it
 RENDERER_WAIT_S = 15.0
+# how long a plugin page that gave nothing readable gets to show it is a login wall:
+# the plugin's own script sends a walled-off visitor to the login page once its feed
+# request is answered, sometimes with an empty timeline first (2026-12-03/04)
+LOGIN_REDIRECT_WAIT_S = 5.0
 # The config the classic plugin sends with its renderer request (captured
 # 2026-11-28). The renderer wants all of it: an ``href`` + ``tabs`` alone is an
 # HTTP 500. ``app_id`` is the plugin's own default app, the same for every page.
@@ -351,7 +355,7 @@ class PluginFeed:
                 # its answer went with the page: the plugin's own script sends a walled-off
                 # visitor to the login page as soon as the feed request is answered
                 # (seen 2026-12-03 from datacenter IPs), and the body is gone with it
-                if self._went_to_login(wait_s=3.0):
+                if self._went_to_login(wait_s=LOGIN_REDIRECT_WAIT_S):
                     raise TemporarilyBlocked(
                         f"login wall for logged-out visitors: the plugin page of "
                         f"{self.page_url} went on to {self.page.url} after its feed "
@@ -366,6 +370,12 @@ class PluginFeed:
             self._headers = {"x-fb-lsd": m.group(1)} if m else {}
             fp, text = self._get(self._renderer_url)
         if not fp.entries and not fp.cursor:
+            # a walled-off visitor's plugin can answer with an empty timeline and only
+            # then go on to the login page (2026-12-04): not a page without a feed
+            if self._went_to_login(wait_s=LOGIN_REDIRECT_WAIT_S):
+                raise TemporarilyBlocked(f"login wall for logged-out visitors: the plugin page "
+                                         f"of {self.page_url} showed no timeline and went on "
+                                         f"to {self.page.url}")
             raise PluginUnavailable("the plugin showed no timeline (a personal profile?)")
         return fp, text
 

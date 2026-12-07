@@ -316,3 +316,26 @@ def test_timeline_floor(tmp_path):
     st.update_page(URL, oldest_reached_ts=TS - 30 * 86400)   # what a crawl recorded wins
     assert st.timeline_floor(URL) == TS - 30 * 86400
     assert st.timeline_floor(f"{BASE}/senki") is None
+
+
+def test_pages_with_feed_are_the_ones_a_logged_out_crawl_read_a_feed_of(tmp_path):
+    """Logged out, a crawl's scrolls are the plugin feed pages it read; logged in,
+    the timeline's, which a page without a plugin feed has too."""
+    st = _store(tmp_path)
+    other = f"{BASE}/{F.VANITY2}"
+    st.sync_pages([PageEntry(url=URL, rep_id="v123", rep_name="Teszt Képviselő"),
+                   PageEntry(url=other, rep_id="v456", rep_name="Második Képviselő")])
+    logged_in = st.start_run("run", 2, "100001")
+    st.finish_crawl(st.start_crawl(logged_in, other, "direct"), status="ok",
+                    stop_reason="caught_up", scrolls=4)
+    logged_out = st.start_run("run", 2, None)
+    st.finish_crawl(st.start_crawl(logged_out, URL, "direct"), status="ok",
+                    stop_reason="caught_up", scrolls=2)
+    st.finish_crawl(st.start_crawl(logged_out, other, "direct"), status="ok",
+                    stop_reason="no_plugin", scrolls=0)
+    # the feed went missing on a later crawl: it still had one
+    st.finish_crawl(st.start_crawl(logged_out, URL, "direct"), status="ok",
+                    stop_reason="no_plugin", scrolls=0)
+    assert st.pages_with_feed() == {URL}
+    assert st.feed_read(URL) and not st.feed_read(other)
+    st.close()

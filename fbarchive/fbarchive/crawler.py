@@ -96,19 +96,21 @@ def page_view_due(url: str, viewed_at: str | None, now: float, every_s: float) -
 
 
 def quiet_reason(page_row, newest_ts: int | None, last_ok_stop: str | None, now: float,
-                 quiet_after_s: float) -> str | None:
+                 quiet_after_s: float, *, had_feed: bool = False) -> str | None:
     """Logged out: why this page is crawled only once a week (``--quiet-every``), or
     None if it is crawled every run. Quiet: it was not available last time, or it
     has no plugin feed (only its weekly page view shows anything), or it has posted
     nothing for ``quiet_after_s``. A page never crawled, or whose last crawl failed
-    (an error, a block), is not quiet: those are tried again next run."""
+    (an error, a block), is not quiet: those are tried again next run. Nor is a page
+    taken for one without a feed when a crawl has read its feed before (``had_feed``):
+    a login wall can make the plugin answer with no timeline (2026-12-04)."""
     if not page_row["last_crawled_at"]:
         return None
     if page_row["status"] == "unavailable":
         return "not available"
     if page_row["status"] != "ok":
         return None
-    if last_ok_stop == "no_plugin":
+    if last_ok_stop == "no_plugin" and not had_feed:
         return "no plugin feed"
     if newest_ts is None:
         return "no post archived"
@@ -486,7 +488,7 @@ class Crawler:
         feed before, count it; :data:`FEEDLESS_LIMIT` such pages in a row mean the
         plugin is walled too, without saying so — stop rather than skim every page
         for nothing."""
-        if self.store.last_ok_stop_reason(url) in (None, "no_plugin"):
+        if not self.store.feed_read(url):
             return                          # never read through a feed: proves nothing
         self.state.feedless += 1
         if self.state.feedless >= FEEDLESS_LIMIT:

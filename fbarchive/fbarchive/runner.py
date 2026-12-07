@@ -129,11 +129,13 @@ def _not_due(store: Store, pages, opts: RunOptions, ccfg: CrawlConfig,
             or ccfg.backfill or ccfg.before is not None or ccfg.before_auto):
         return {}
     activity = store.page_activity()
+    fed = store.pages_with_feed()
     now = time.time()
     out = {}
     for p in pages:
         newest, last_stop = activity.get(p["page_url"], (None, None))
-        why = quiet_reason(p, newest, last_stop, now, ccfg.quiet_after_s)
+        why = quiet_reason(p, newest, last_stop, now, ccfg.quiet_after_s,
+                           had_feed=p["page_url"] in fed)
         if why and not page_view_due(p["page_url"], p["last_crawled_at"], now, ccfg.quiet_every_s):
             out[p["page_url"]] = why
     return out

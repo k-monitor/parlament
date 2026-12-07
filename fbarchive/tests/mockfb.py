@@ -91,6 +91,16 @@ fetch('/platform/plugin/tab/renderer/?key=timeline&config_json=' +
   .then(r => { location.href = '/login/?next=%%2Fplugins'; });
 """
 
+# … or the feed's answer comes whole, with an empty timeline, and the plugin page
+# goes to the login page a moment later (2026-12-04, from a walled home IP)
+PLUGIN_LATE_WALL_JS = """
+const config = {app_id: '776730922422337', href: %s, width: 500, height: 1500, tabs: 'timeline'};
+fetch('/platform/plugin/tab/renderer/?key=timeline&config_json=' +
+      encodeURIComponent(JSON.stringify(config)), {headers: {'x-fb-lsd': '%s'}})
+  .then(r => r.text())
+  .then(() => setTimeout(() => { location.href = '/login/?next=%%2Fplugins'; }, 1000));
+"""
+
 # What every facebook.com page does: load the site's (long-cached) scripts, and
 # send GraphQL requests of its own as soon as it runs
 STATIC_SCRIPT = '<script src="/static/app.js"></script>'
@@ -132,6 +142,11 @@ class MockFacebook:
         self.page_wall = False
         self.plugin_wall = False
         self.plugin_js_wall = False         # the plugin page's script goes to /login (PLUGIN_WALL_JS)
+        # every plugin feed answers with an empty timeline, and the plugin page's script
+        # then goes to /login (PLUGIN_LATE_WALL_JS); the pages whose feed answers with an
+        # empty timeline, without a wall
+        self.plugin_late_wall = False
+        self.empty_feed: set[str] = set()
         # the login wall for one IP only, as Facebook's is: every request from these
         # client addresses (an exit's tunnel connecting from 127.0.0.2, say), and the
         # client address of every GET
@@ -274,7 +289,8 @@ class MockFacebook:
                             f'["LSD",[],{{"token":"{PLUGIN_LSD}"}}]</script></body></html>')
                     return self._send(200, html)
                 script = ("" if vanity in mock.no_plugin else
-                          (PLUGIN_WALL_JS if mock.plugin_js_wall else PLUGIN_JS)
+                          (PLUGIN_WALL_JS if mock.plugin_js_wall else
+                           PLUGIN_LATE_WALL_JS if mock.plugin_late_wall else PLUGIN_JS)
                           % (json.dumps(href), PLUGIN_LSD))
                 html = (f"<!DOCTYPE html><html><body><div>{pg['name']} · Oldal követése · "
                         f"12 E követő</div><div id='feed'></div><script>{script}</script>"
@@ -302,6 +318,9 @@ class MockFacebook:
                     return self._send(200, "for (;;);" + json.dumps({
                         "__ar": 1, "error": 1357031, "errorSummary": "A tartalom nem érhető el"}),
                         "application/x-javascript; charset=utf-8")
+                if mock.plugin_late_wall or vanity in mock.empty_feed:
+                    return self._send(200, F.plugin_renderer_body([], no_more=True),
+                                      "application/x-javascript; charset=utf-8")
                 pg = mock.page(vanity)
                 n = int(cursor[3:]) if cursor else 0          # "AQH<n>"
                 ids = [p for p in pg["posts"] if p not in mock.deleted]

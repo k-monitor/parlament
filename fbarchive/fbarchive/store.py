@@ -898,13 +898,22 @@ class Store:
                  (SELECT max(id) FROM crawls WHERE status='ok' GROUP BY page_url)"""))
         return {url: (newest.get(url), stops.get(url)) for url in set(newest) | set(stops)}
 
-    def last_ok_stop_reason(self, page_url: str) -> str | None:
-        """Why the page's latest successful crawl stopped (``no_plugin``: it has no
-        plugin feed); None if it never had one."""
-        row = self.db.execute(
-            "SELECT stop_reason FROM crawls WHERE page_url=? AND status='ok' "
-            "ORDER BY id DESC LIMIT 1", (page_url,)).fetchone()
-        return row[0] if row else None
+    # the pages a logged-out crawl has read the plugin feed of: such a crawl's scrolls
+    # are the feed pages it read (0 when the plugin gave no timeline). Logged in,
+    # scrolls are the timeline's, which a page without a plugin feed has too.
+    _FEED_READ = ("SELECT DISTINCT c.page_url FROM crawls c JOIN runs r ON r.id = c.run_id "
+                  "WHERE r.account_id IS NULL AND c.scrolls > 0")
+
+    def pages_with_feed(self) -> set[str]:
+        """The pages whose plugin feed a logged-out crawl has read, ever. A later
+        crawl that got no timeline does not make one a page without a feed: a login
+        wall can let the plugin answer with an empty one (2026-12-04)."""
+        return {r[0] for r in self.db.execute(self._FEED_READ)}
+
+    def feed_read(self, page_url: str) -> bool:
+        """A logged-out crawl has read this page's plugin feed (see :meth:`pages_with_feed`)."""
+        return self.db.execute(self._FEED_READ + " AND c.page_url=? LIMIT 1",
+                               (page_url,)).fetchone() is not None
 
     def last_full_run(self) -> sqlite3.Row | None:
         """The latest crawl that covered every active page and finished ok

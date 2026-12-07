@@ -784,6 +784,50 @@ def test_logged_out_a_plugin_that_sends_itself_to_the_login_page_stops_the_run(e
     store.close()
 
 
+def test_logged_out_a_plugin_that_shows_no_timeline_then_goes_to_the_login_page_stops_the_run(env):
+    """The plugin of a walled-off IP can answer with an empty timeline, and go to
+    the login page only a moment later (a home IP, 2026-12-04). A login wall — not
+    a page without a feed, which later runs would crawl once a week only."""
+    fb, paths, opts, bcfg = env
+    opts.cookies = None
+    fb.plugin_late_wall = True
+    res = run_once(paths, opts, bcfg, _fast())
+    assert res["status"] == "blocked", res
+    assert "login wall" in res["error"] and "showed no timeline" in res["error"], res["error"]
+    assert res["loads"] == 3                    # the page view, the plugin page, its feed request
+    store = Store(paths.db)
+    assert store.db.execute("SELECT last_crawled_at FROM pages").fetchone()[0] is None
+    assert [tuple(r) for r in store.db.execute("SELECT status, stop_reason FROM crawls")] \
+        == [("blocked", "")]
+    store.close()
+
+
+def test_logged_out_a_page_that_had_a_feed_is_not_made_quiet_by_one_crawl_without_it(
+        env, tmp_path, monkeypatch):
+    """A page whose plugin feed was read before, and whose plugin then shows no
+    timeline without any sign of a wall, is still crawled every run; a page whose
+    plugin never had a feed is crawled once a week."""
+    from fbarchive import plugin, runner
+    monkeypatch.setattr(plugin, "LOGIN_REDIRECT_WAIT_S", 0.5)
+    fb, paths, _opts, bcfg = env
+    opts = RunOptions(pages_csv=_two_pages(fb, tmp_path), cookies=None)
+    fb.no_plugin = {F.VANITY2}
+    assert run_once(paths, opts, bcfg, _fast())["status"] == "ok"
+    fb.empty_feed = {F.VANITY}
+    assert run_once(paths, opts, bcfg, _fast(quiet_every_s=0))["status"] == "ok"
+    store = Store(paths.db)
+    first, second = f"{fb.base}/{F.VANITY}", f"{fb.base}/{F.VANITY2}"
+    assert {r["page_url"]: (r["status"], r["stop_reason"]) for r in store.db.execute(
+        "SELECT page_url, status, stop_reason FROM crawls WHERE run_id=2")} \
+        == {first: ("ok", "no_plugin"), second: ("ok", "no_plugin")}
+    assert store.pages_with_feed() == {first}
+    monkeypatch.setattr(runner, "page_view_due", lambda *a: False)   # not their weekly turn
+    quiet = runner._not_due(store, store.active_pages(), opts, _fast(quiet_after_s=10**10),
+                            logged_out=True)
+    assert quiet == {second: "no plugin feed"}
+    store.close()
+
+
 def _graphql_posts(fb) -> int:
     return sum(r.startswith("POST /api/graphql") for r in fb.requests)
 

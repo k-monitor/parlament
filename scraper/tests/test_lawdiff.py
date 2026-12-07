@@ -186,9 +186,12 @@ def test_apply_and_changes_against_njt_units():
     assert by["SZ26@BE4@POA"]["text"] == "részeként működő szakképző intézmények ellátásáért, valamint"
     assert by["SZ26@BE4@ZARO"]["text"] == "felel 2027. december 31-éig."
     # insert of two paragraphs splits at each paragraph's own label — not at the
-    # "(4b)" quoted inside the second one's text — and lands after (4)
-    assert by["SZ26@BE4A"]["text"] == "(4a) A szakmai főigazgató-helyettest a miniszter bízza meg."
-    assert by["SZ26@BE4B"]["text"].startswith("(4b) A megbízás a (4a), (4b) és (5)")
+    # "(4b)" quoted inside the second one's text — and lands after (4), each a
+    # paragraph under its label as njt sets one
+    assert [by["SZ26@BE4A"][k] for k in ("cls", "label", "text")] == [
+        "bekezdesNyito", "(4a)", "A szakmai főigazgató-helyettest a miniszter bízza meg."]
+    assert by["SZ26@BE4B"]["label"] == "(4b)"
+    assert by["SZ26@BE4B"]["text"].startswith("A megbízás a (4a), (4b) és (5)")
     order = [u["jh"] for u in pred]
     assert order.index("SZ26@BE4A") < order.index("SZ26@BE4B") < order.index("SZ27")
     # one occurrence replaced in the paragraph's own text
@@ -425,10 +428,9 @@ def test_adopted_bill_is_read_off_njt_and_final():
 
 
 def test_changes_carry_what_the_full_law_view_needs():
-    """Each change keeps its units as they would read — unless the applier
-    rebuilt several of them from the bill's wording, which is one flat run of
-    text with the labels inline — and a unit new to the law names the unit of
-    the current text it follows."""
+    """Each change keeps its units as they would read — also where the applier
+    rebuilt them from the bill's wording, laid out by the quote's labels — and
+    a unit new to the law names the unit of the current text it follows."""
     units = njt.parse(PAGE)["units"]
     docs = _Docs({"https://x/00438.pdf": {"scan": False, "lines": BILL}})
     rec = stage.build_record(_registry_record(), docs, _Store(units, units), None)
@@ -441,8 +443,9 @@ def test_changes_carry_what_the_full_law_view_needs():
     after = {u[0]: u for u in by["SZ26@BE4"]["afterUnits"]}
     assert after["SZ26@BE4@POA"][2:] == ["a)", "részeként működő szakképző intézmények "
                                          "ellátásáért, valamint"]
-    # new paragraphs are rebuilt from the bill's wording: nothing structured
-    assert "afterUnits" not in by["SZ26@BE4A"]
+    # new paragraphs are rebuilt from the bill's wording, each under its label
+    assert by["SZ26@BE4A"]["afterUnits"] == [
+        ["SZ26@BE4A", "bekezdesNyito", "(4a)", "A szakmai főigazgató-helyettest a miniszter bízza meg."]]
     # new paragraphs follow the last unit of the (4) they come after
     assert by["SZ26@BE4A"]["anchor"] == by["SZ26@BE4B"]["anchor"] == "SZ26@BE4@ZARO"
     # a repealed paragraph keeps its bare number
@@ -546,8 +549,10 @@ def test_a_new_subtitle_is_read_as_the_sections_it_brings():
     by = {u["jh"]: u for u in pred}
     # the subtitle is a heading of its own (njt's unnumbered "tagoló"), not
     # glued onto the first §
-    assert by["SZ27A"]["text"] == "27/A. § Az átmenet szabályai."
-    assert by["SZ27B"]["text"] == "27/B. § A záró szabályok."
+    assert njt.flatten(pred, "SZ27A") == "27/A. § Az átmenet szabályai."
+    assert njt.flatten(pred, "SZ27B") == "27/B. § A záró szabályok."
+    # a § without numbered paragraphs: its text is its @BE0, as on njt
+    assert (by["SZ27A"]["label"], by["SZ27A@BE0"]["text"]) == ("27/A. §", "Az átmenet szabályai.")
     order = [u["jh"] for u in pred]
     assert order.index("TA~27A") == order.index("SZ27A") - 1
     assert by["TA~27A"]["cls"] == "tagoloCim" and by["TA~27A"]["text"] == "Átmeneti szabályok"
@@ -997,10 +1002,10 @@ def test_subtitles_between_the_sections_a_new_chapter_brings():
     units = _sec("603", "Régi.") + _sec("604", "Más.")
     after, log = novella.apply(units, [ins], "D")
     assert [(u["jh"], u["cls"]) for u in after if "@" not in u["jh"] or "CIM" in u["jh"]][1:-1] == [
-        ("FEXLVA", "fejezet"), ("FEXLVA@CIM", "fejezetCim"), ("SZ603A", "new"),
-        ("AC155B", "alcim"), ("SZ603B", "new"), ("TA~603C", "tagoloCim"), ("SZ603C", "new")]
+        ("FEXLVA", "fejezet"), ("FEXLVA@CIM", "fejezetCim"), ("SZ603A", "szakasz"),
+        ("AC155B", "alcim"), ("SZ603B", "szakasz"), ("TA~603C", "tagoloCim"), ("SZ603C", "szakasz")]
     by = {u["jh"]: u for u in after}
-    assert by["SZ603A"]["text"].endswith("79. § rendelkezéseit kell alkalmazni.")
+    assert by["SZ603A@BE1"]["text"] == "Első szabály, amelyre a 79. § rendelkezéseit kell alkalmazni."
     assert by["AC155B"]["text"] == "Különös szabályok" and by["TA~603C"]["text"] == "Az eljárás vége"
 
 
@@ -1351,7 +1356,7 @@ def test_a_subtitle_replaced_with_its_sections_and_a_heading_alone():
     after, log = novella.apply(units, [blk, hd], "D")
     assert all(r["ok"] for r in log)
     assert [(u["jh"], u["text"]) for u in after if u["text"] or u["jh"] == "SZ40@BE1"] == [
-        ("TA5", "Anyák kedvezménye"), ("SZ39", "39. § (1) Új."), ("SZ40@BE1", ""), ("TA6", "Más"),
+        ("TA5", "Anyák kedvezménye"), ("SZ39@BE1", "Új."), ("SZ40@BE1", ""), ("TA6", "Más"),
         ("SZ41@BE1", "marad"), ("FEIIB", "II/B. Fejezet"), ("FEIIB@CIM", "KÜLÖNÖS SZABÁLYOK")]
     assert njt.unit_label("FEIIB") == "II/B. Fejezet"
 
@@ -1471,3 +1476,112 @@ def test_a_bill_reads_against_the_bills_passed_before_it():
     bare = _passed_record("kihirdetve")
     assert stage.PassedBills({"data": [bare]}, docs, today="2026-11-28").bills == [bare]
     assert stage.PassedBills({"data": [bare]}, docs, today="2027-01-10").bills == []
+
+
+def test_a_provision_quoted_whole_is_rebuilt_unit_by_unit():
+    """T/1162 3. § (5): a point replaced with its sub-points reads as the law
+    will — the point and each sub-point under its label, matched to the law's
+    units by label (keeping their ids), the last one gone where the new list is
+    shorter — rather than as one run of text. A wrapped line that starts with
+    a label it only cites ("bc) pontban") opens no unit."""
+    units = [_u("SZ27A", "szakasz", "27/A. §", ""),
+             _u("SZ27A@BE4", "bekezdesNyito", "(4)", "Kizárási okok:"),
+             _u("SZ27A@BE4@POA", "betusPontNyito", "a)", "Nem jelölhető ki felszámolónak,"),
+             _u("SZ27A@BE4@POB", "betusPontNyito", "b)", "Nem jelölhető ki felszámolóbiztosnak az a személy,"),
+             _u("SZ27A@BE4@POB@APBA", "ketbetusAlPont", "ba)", "aki az adós tulajdonosa,"),
+             # njt now and then files a sub-point under another letter's id
+             _u("SZ27A@BE4@POB@APBX", "ketbetusAlPont", "bb)", "aki hozzátartozója,"),
+             _u("SZ27A@BE4@POB@APBC", "ketbetusAlPont", "bc)", "akit a Hatóság töröl."),
+             _u("SZ27A@BE5", "bekezdesNyito", "(5)", "Más.")]
+    quote = ("b) Nem jelölhető ki felszámolóbiztosnak az a személy, aki\n"
+             "ba) az adós tulajdonosa vagy\nhitelezője,\n"
+             "bb) a ba) pontban jelölt személy hozzátartozója, vagy aki a\n"
+             "bc) pontban jelölt szervezet tagja.")
+    (ins,) = novella.parse_instruction(
+        "A Cstv. 27/A. § (4) bekezdés b) pontja helyébe a következő rendelkezés lép: ⟦0⟧",
+        [quote], {"Cstv.": "D"}, "3. § (5)")
+    after, log = novella.apply(units, [ins], "D")
+    assert log[0]["ok"]
+    assert [(u["jh"], u["cls"], u["label"], u["text"]) for u in njt.subtree(after, "SZ27A@BE4@POB")] == [
+        ("SZ27A@BE4@POB", "betusPontNyito", "b)", "Nem jelölhető ki felszámolóbiztosnak az a személy, aki"),
+        ("SZ27A@BE4@POB@APBA", "ketbetusAlPont", "ba)", "az adós tulajdonosa vagy hitelezője,"),
+        ("SZ27A@BE4@POB@APBX", "ketbetusAlPont", "bb)",
+         "a ba) pontban jelölt személy hozzátartozója, vagy aki a bc) pontban jelölt szervezet tagja.")]
+    assert after[-1]["jh"] == "SZ27A@BE5"
+    (c,) = novella.changes(units, after, log)
+    # the diff list's text is the quote's, as before
+    assert c["after"] == novella.norm(quote)
+    # and the full-law view gets the units
+    placed = stage._placed(c, units, {u["jh"] for u in units}, after,
+                           {u["jh"]: i for i, u in enumerate(after)})
+    assert [r[0] for r in placed["afterUnits"]] == [
+        "SZ27A@BE4@POB", "SZ27A@BE4@POB@APBA", "SZ27A@BE4@POB@APBX"]
+
+
+def test_a_rebuilt_provision_keeps_its_closing_text_apart():
+    """A list's closing text (``@ZARO``) follows its last item on a line of
+    its own. A wrapped line runs on to the margin, so the item ends at the one
+    line that stops short; where no line does, the closing text the provision
+    had is looked for by its words. Where neither finds it, the provision
+    stays one run of text rather than show its closing words inside the last
+    point."""
+    units = njt.parse(PAGE)["units"]
+    tmpl = "Az Szkt. 26. § (4) bekezdése helyébe a következő rendelkezés lép: ⟦0⟧"
+    head = ("(4) A főigazgató felel a szakképzési centrum keretében működő intézmények szakmai\n"
+            "a) részeként működő szakképző intézmények feladatainak ellátásáért és ellenőrzéséért,\n"
+            "b) törvényes működéséért, a gazdálkodás szabályszerűségéért és az ehhez kapcsolódó\n")
+    (ins,) = novella.parse_instruction(tmpl, [head + "nyilvántartások vezetéséért\n"
+                                              "felel 2027. december 31-éig."], {"Szkt.": "D"}, "1. §")
+    after, _ = novella.apply(units, [ins], "D")
+    assert [(u["jh"], u["cls"], u["text"]) for u in njt.subtree(after, "SZ26@BE4")][2:] == [
+        ("SZ26@BE4@POB", "betusPontNyito", "törvényes működéséért, a gazdálkodás szabályszerűségéért "
+                                           "és az ehhez kapcsolódó nyilvántartások vezetéséért"),
+        ("SZ26@BE4@ZARO", "bekezdesZaro", "felel 2027. december 31-éig.")]
+    # every line full: the closing text is found by its words
+    (ins,) = novella.parse_instruction(tmpl, [head.replace("kapcsolódó\n", "kapcsolódó "
+                                              "nyilvántartások vezetéséért és a beszámolók összeállításáért\n")
+                                              + "felel 2026. december 31-éig."], {"Szkt.": "D"}, "1. §")
+    after, _ = novella.apply(units, [ins], "D")
+    assert njt.subtree(after, "SZ26@BE4")[-1]["text"] == "felel 2026. december 31-éig."
+    # the closing text dropped: nothing reads like it
+    (ins,) = novella.parse_instruction(tmpl, [head + "nyilvántartások vezetéséért felel."],
+                                       {"Szkt.": "D"}, "1. §")
+    after, _ = novella.apply(units, [ins], "D")
+    (flat,) = njt.subtree(after, "SZ26@BE4")
+    assert flat["cls"] == "new" and flat["text"].startswith("(4) A főigazgató felel")
+    # a new paragraph's closing text, found by the layout alone
+    (ins,) = novella.parse_instruction(
+        "Az Szkt. 26. §-a a következő (4c) bekezdéssel egészül ki: ⟦0⟧",
+        ["(4c) A kancellár a gazdasági vezető javaslatára a szakképzési centrum egészére kiterjedően\n"
+         "a) a költségvetés tervezésével és végrehajtásával összefüggő feladatokat, valamint\n"
+         "b) a vagyongazdálkodás rendjét\n"
+         "határozza meg."], {"Szkt.": "D"}, "2. §")
+    after, _ = novella.apply(units, [ins], "D")
+    assert [(u["jh"], u["cls"], u["text"]) for u in njt.subtree(after, "SZ26@BE4C")][2:] == [
+        ("SZ26@BE4C@POB", "betusPontNyito", "a vagyongazdálkodás rendjét"),
+        ("SZ26@BE4C@ZARO", "bekezdesZaro", "határozza meg.")]
+
+
+def test_a_new_section_is_laid_out_as_njt_would():
+    """A new § without numbered paragraphs keeps its text in ``@BE0`` and its
+    points right under the § (as ``njt.canonical`` files them); lettered
+    sub-points of a numbered point are ``betusAlPont``; a line that starts
+    with a year or a § number is no point; a quote that does not start with
+    the unit's own label is left as it is."""
+    units = _sec("28", "Régi.") + _sec("29", "Más.")
+    (ins,) = novella.parse_instruction(
+        "Az Szkt. a következő 28/A. §-sal egészül ki: ⟦0⟧",
+        ["28/A. § E törvény alkalmazásában\n1. első: a\n2026. évi törvény szerinti,\n"
+         "2. második:\na) aminek a\n29. § szerinti része,\nb) annak a része."], {"Szkt.": "D"}, "1. §")
+    after, log = novella.apply(units, [ins], "D")
+    assert log[0]["ok"]
+    assert [(u["jh"], u["cls"], u["label"], u["text"]) for u in njt.subtree(after, "SZ28A")] == [
+        ("SZ28A", "szakasz", "28/A. §", ""),
+        ("SZ28A@BE0", "bekezdesNyito", "", "E törvény alkalmazásában"),
+        ("SZ28A@PO1", "szamosPontNyito", "1.", "első: a 2026. évi törvény szerinti,"),
+        ("SZ28A@PO2", "szamosPontNyito", "2.", "második:"),
+        ("SZ28A@PO2@APA", "betusAlPont", "a)", "aminek a 29. § szerinti része,"),
+        ("SZ28A@PO2@APB", "betusAlPont", "b)", "annak a része.")]
+    assert [u["jh"] for u in after].index("SZ28A") == 2
+    assert novella._rebuilt("SZ28B", "Szöveg (1) nélkül.", []) is None
+    assert novella._rebuilt("SZ28@BE2", "(3) Más címke.", []) is None

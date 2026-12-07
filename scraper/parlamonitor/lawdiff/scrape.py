@@ -78,7 +78,9 @@ _TEXT_LIMIT = 900
 # 4: the evolution pairs sections by content; a renumbered one says `from`.
 # 5: a computed law says which passed bills its base already has (`includes`),
 #    and a change of a unit one of them rewrote carries it (`beforeUnits`).
-RECORD_VERSION = 5
+# 6: a provision rebuilt from the bill's wording is laid out unit by unit from
+#    its quote's labels (`afterUnits`), flat only where they cannot be read.
+RECORD_VERSION = 6
 # How long after promulgation an act njt does not cite yet is taken to be on
 # its way there (njt has three working days): past that, an act it still does
 # not cite is one it did not carry out, not one it has yet to.
@@ -323,9 +325,10 @@ def _placed(c: dict, base_units: list[dict], base_jhs: set[str], after: list[dic
     paragraphs and points apart), and for a unit new to the law the unit of the
     current text it follows (``anchor``; "" before the first one).
 
-    A unit the applier rebuilt from the bill's own wording is one run of text
-    with its labels inline (the PDF's layout is not kept), so there is no
-    structure to show: no ``afterUnits``, and the view shows the flattened diff.
+    A provision the applier rebuilt from the bill's own wording is laid out
+    from its quote's labels (:func:`.novella._rebuilt`); where they could not
+    be read it is one run of text with its labels inline, with no structure to
+    show: no ``afterUnits``, and the view shows the flattened diff.
 
     When the change was applied to more than the njt state (``start``: the state
     with the passed bills of :class:`PassedBills` applied) and one of them

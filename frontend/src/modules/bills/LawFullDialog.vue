@@ -9,8 +9,9 @@
 // the change the reader came from, steps from change to change, and can fold
 // the text away from the changes ("around the changes"), each fold opening on
 // click. The text is the njt state the changes were read against; a provision
-// the machine rebuilt from a pending bill's own wording has no layout to show,
-// so it reads as one run of text and says so (TRUST-1).
+// the machine rebuilt from a pending bill's own wording is laid out from its
+// quote's labels, and one whose quote could not be read so reads as one run of
+// text and says so (TRUST-1).
 //
 // Loaded only when opened, like the bill page's other dialogs.
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'

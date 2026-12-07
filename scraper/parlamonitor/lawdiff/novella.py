@@ -34,6 +34,7 @@ is the one adopted: of 3,445 instructions, 87% applied exactly as njt has them,
 
 from __future__ import annotations
 
+import difflib
 import re
 
 from . import njt
@@ -1394,17 +1395,306 @@ def _new_unit(jh: str, text: str) -> dict:
     return {"jh": jh, "cls": "new", "label": "", "text": text, "fn": []}
 
 
+# --- a quoted provision as the law's units ----------------------------------------
+#
+# A provision the bill quotes whole (a replaced point with its sub-points, a new
+# paragraph with its points, a new §) is rebuilt unit by unit, as njt lays a law
+# out: each paragraph, point and sub-point on its own under its label, so the
+# full-law view shows it as the law will read rather than as one run of text.
+# The bill's PDF starts each of them on a line of its own; a line that merely
+# wraps can start with a label too ("a) pontja szerinti …"), so a label only
+# opens a unit where the list it belongs to expects it next.
+
+# A unit's label at the start of a quoted line — not a label the line cites
+# ("a) pontjában", "(4) bekezdés", "2026. évi", "a) és b) pontja", "a)–c)").
+_LINE_LABEL = re.compile(
+    r"^\s*(\(\d+(?:/?[a-z]{1,2})?\)|[a-z]{1,4}\)|\d+(?:\.\d+)*(?:/?[a-z])?\.)"
+    r"(?=\s|$)(?!\s+(?:(?:al)?pont(?!os)|bekezdés|§|számú|melléklet|évi|cikk|alcím)\w*)"
+    r"(?!\s*[–-]\s*\(?\w{1,4}[).])"
+    r"(?!\s+(?:és|vagy|illetve|valamint)\s+\(?\w{1,4}[).](?:\s|$))")
+_LINE_SECTION = re.compile(r"^\s*((?:\d+:)?\d+(?:/[A-Z]{1,2})?\. §)(?=\s|$)")
+_DIGRAPHS = ("cs", "dz", "gy", "ly", "ny", "sz", "ty", "zs")
+# A unit's njt class by its kind, when there is no unit of the current text to
+# take it from.
+_REBUILT_CLS = {"SZ": "szakasz", "BE": "bekezdesNyito", "PO-let": "betusPontNyito",
+                "PO-num": "szamosPontNyito", "AP-let2": "ketbetusAlPont",
+                "AP-let": "betusAlPont", "AP-dot": "betusAlPont"}
+
+
+def _next_letters(s: str) -> set[str]:
+    """What a lettered list goes on with after ``s``: the next letter, or a
+    digraph of the same one ("c)" → "d)", "cs)"; "z)" → "zs)")."""
+    base = s[0]
+    out = {chr(ord(base) + 1)} if base < "z" else set()
+    if len(s) == 1:
+        out |= {d for d in _DIGRAPHS if d[0] == base}
+    return out
+
+
+def _list_next(scheme: str, prefix: str, last: str | None) -> set[str]:
+    """The labels (as :func:`_label_norm` writes them) a list can go on with:
+    its first ones when ``last`` is None. ``prefix``: the parent's letters of a
+    two-letter sub-point ("b" for "ba)"), the parent's number of a dotted one
+    ("5." for "5.1.")."""
+    if scheme == "par":
+        if last is None:
+            return {"(1)"}
+        n, x = re.fullmatch(r"\((\d+)([a-z]*)\)", last).groups()
+        nxt = {f"({int(n) + 1})"}
+        return nxt | ({f"({n}{t})" for t in _next_letters(x)} if x else {f"({n}a)"})
+    if scheme == "let":
+        if last is None:
+            return {f"{prefix}a)"}
+        return {f"{prefix}{t})" for t in _next_letters(last[len(prefix):-1])}
+    if scheme == "num":
+        if last is None:
+            return {"1."}
+        n, x = re.fullmatch(r"(\d+)([a-z]*)\.", last).groups()
+        nxt = {f"{int(n) + 1}."}
+        return nxt | ({f"{n}{t}." for t in _next_letters(x)} if x else {f"{n}a."})
+    if scheme == "dot":
+        if last is None:
+            return {f"{prefix}1."}
+        return {f"{prefix}{int(last[len(prefix):-1]) + 1}."}
+    return set()
+
+
+def _child_schemes(kind: str, label: str) -> list[tuple[str, str]]:
+    """The lists a unit can hold: ``(scheme, prefix)``. A § its paragraphs (or,
+    in its unnumbered text, points); a paragraph lettered or numbered points;
+    a lettered point two-letter sub-points; a numbered one lettered or dotted."""
+    if kind == "SZ":
+        return [("par", "")]
+    if kind == "BE":
+        return [("let", ""), ("num", "")]
+    if kind == "PO-let":
+        return [("let", label[:-1])]
+    if kind == "PO-num":
+        return [("let", ""), ("dot", label)]
+    return []
+
+
+def _label_part(scheme: str, kind: str, label: str) -> str:
+    """A rebuilt unit's own part of its njt id: "(2a)" → ``BE2A``, "zs)" →
+    ``POZS``, "1/a." → ``PO1A``, "ba)" → ``APBA``, "5.1." → ``AP5.1``."""
+    if scheme == "par":
+        return "BE" + label[1:-1].upper()
+    return kind[:2] + label[:-1].upper()
+
+
+def _closing_at(lines: list[str], widths: list[int], was: dict | None,
+                full: int) -> int | None:
+    """Where a list's closing text starts among its last item's lines (its
+    first line, the one with its label, excluded), if it has one: after the
+    one line that stops short of the margin without ending a sentence — an
+    item's last line, where a wrapped one runs on to the margin (``full``) —
+    or, where the lines do not tell, at the line from which the text reads
+    most like the closing text the provision had (``was``).
+
+    The layout comes first: measured against njt's own layout of the
+    provisions adopted bills rebuilt, it finds 31 of 35 closing texts (6
+    false), where likeness to the old wording finds 10 — a bill often puts
+    a new clause before the old closing words."""
+    ks = range(1, len(lines))
+    short = [k for k in ks if widths[k - 1] < .8 * full
+             and not re.search(r"[.!?]\W*$", lines[k - 1])]
+    if len(short) == 1:
+        return short[0]
+    best, at = .6, None
+    for k in ks if was else ():
+        r = difflib.SequenceMatcher(None, norm(" ".join(lines[k:])), norm(was["text"]),
+                                    autojunk=False).ratio()
+        if r >= best:
+            best, at = r, k
+    return at
+
+
+def _rebuilt(jh: str, chunk: str, old: list[dict]) -> list[dict] | None:
+    """``jh`` and everything under it as njt would lay out the quoted
+    ``chunk`` (its line breaks kept): the § with its paragraphs, a paragraph
+    with its points, a point with its sub-points, each under its label, and a
+    list's closing text (``…@ZARO``, :func:`_closing_at`) apart from its last
+    item. A unit the current text has (``old``: its subtree, empty for a
+    provision new to the law) is matched by its label and keeps its id and
+    class.
+
+    None where the quote cannot be read this surely — it does not start with
+    the provision's own label, its lines do not add up to it, two units would
+    share an id, or the closing text the provision had cannot be told from its
+    last point's — and the caller keeps the quote as one run of text."""
+    last = jh.split("@")[-1]
+    tag = last[:2]
+    if tag not in ("SZ", "BE", "PO", "AP") or not chunk.strip():
+        return None
+    lines = [ln for ln in chunk.split("\n") if ln.strip()]
+    root_old = next((u for u in old if u["jh"] == jh), None)
+    m = (_LINE_SECTION if tag == "SZ" else _LINE_LABEL).match(lines[0])
+    want = {_label_norm(ref_label(last) or "")} | ({_label_norm(root_old["label"])} if root_old else set())
+    if not m or _label_norm(m.group(1)) not in want:
+        return None
+    label = m.group(1).strip()
+    rest = lines[0][m.end():].strip()
+    if tag == "SZ":
+        kind = "SZ"
+    elif tag == "BE":
+        kind = "BE"
+    elif tag == "PO":
+        kind = "PO-let" if label.endswith(")") else "PO-num"
+    else:
+        kind = "AP-dot" if label[0].isdigit() else "AP-let" if len(label) == 2 else "AP-let2"
+    old_by = {(u["jh"].rsplit("@", 1)[0], _label_norm(u["label"])): u
+              for u in old if u["jh"] and u["jh"] != jh and u["label"]}
+
+    out: list[dict] = []
+
+    def unit(jh_: str, kind_: str, label_: str, prefix: str) -> dict:
+        was = old_by.get((prefix, _label_norm(label_))) if prefix else root_old
+        # the bill's label, not njt's spelling of it ("1/a." for "1a."): the
+        # units read as the quote
+        u = {"jh": was["jh"] if was else jh_,
+             "cls": was["cls"] if was else _REBUILT_CLS[kind_],
+             "label": label_, "lines": [], "widths": [], "kind": kind_, "was": was}
+        out.append(u)
+        return u
+
+    root = unit(jh, kind, label, "")
+    nxt = 1                         # the first line not read yet
+    if kind == "SZ":
+        # its title ("[…]"): on the § number's line or the next, maybe wrapped
+        head = [rest] if rest else lines[1:2]
+        nxt = 1 if rest else 2
+        if head and head[0].strip().startswith("["):
+            while "]" not in " ".join(head) and nxt < len(lines):
+                head.append(lines[nxt])
+                nxt += 1
+            joined = norm(" ".join(head))
+            if "]" in joined:
+                end = joined.index("]") + 1
+                root["lines"].append(joined[:end])
+                root["widths"].append(0)
+                rest = joined[end:].strip()
+            else:
+                nxt = 1
+        else:
+            nxt = 1
+
+    # each open unit: [unit, its id prefix for children, its lists, the list
+    # fixed by its first child, that list's last label]
+    def frame(u: dict, prefix: str) -> list:
+        return [u, prefix, _child_schemes(u["kind"], _label_norm(u["label"])), None, None]
+
+    stack = [frame(root, root["jh"])]
+    sz_body: dict | None = None     # a § without paragraphs: its text (``@BE0``)
+    cur = root                      # the unit a line without a label goes on
+    # the closing texts the provision has now, by id (njt lists some empty)
+    old_close = {u["jh"]: u for u in old if u["jh"].endswith("@ZARO") and u["text"]}
+    lost: list[str] = []
+    lens = sorted(len(ln.strip()) for ln in lines)
+    full = lens[int(len(lens) * .9)]  # how long a line runs when it wraps
+
+    def body() -> dict:
+        nonlocal sz_body
+        sz_body = {"jh": f"{root['jh']}@BE0", "cls": "bekezdesNyito", "label": "",
+                   "lines": [], "widths": [], "kind": "BE", "was": next(
+                       (u for u in old if u["jh"] == f"{root['jh']}@BE0"), None)}
+        out.append(sz_body)
+        # its points are filed under the § itself (njt.canonical)
+        stack.append([sz_body, root["jh"], _child_schemes("BE", ""), None, None])
+        return sz_body
+
+    def close(frames: list) -> None:
+        """These units end here. A list's closing text (``…@ZARO``: "… a)
+        X, b) Y⏎ köteles teljesíteni.") stands after its last item on a line
+        of its own — the outermost list ending here owns it (a § never closes
+        its paragraphs) — and is told from that item's wrapped lines by where
+        a line stops short of the margin, or else by what it said before."""
+        f = next((f for f in frames if f[3] and f[3][0] != "par"), None)
+        if f is None:
+            return
+        zjh = f"{f[1]}@ZARO"
+        was = old_close.get(zjh) or next((u for u in old if u["jh"] == zjh), None)
+        at = _closing_at(cur["lines"], cur["widths"], old_close.get(zjh), full)
+        if at is None:
+            if zjh in old_close:
+                lost.append(zjh)
+            return
+        out.append({"jh": zjh, "cls": was["cls"] if was else (
+                        "pontZaro" if f[0]["kind"].startswith("PO") else "bekezdesZaro"),
+                    "label": "", "lines": cur["lines"][at:], "widths": cur["widths"][at:],
+                    "kind": "ZARO", "was": was})
+        del cur["lines"][at:], cur["widths"][at:]
+
+    def take(text: str, width: int) -> None:
+        nonlocal cur
+        if not text:
+            return
+        tok = _LINE_LABEL.match(text)
+        if tok:
+            lab = _label_norm(tok.group(1))
+            for depth in range(len(stack) - 1, -1, -1):
+                u, prefix, schemes, fixed, prev = stack[depth]
+                for scheme, sp in ([fixed] if fixed else schemes):
+                    if lab not in _list_next(scheme, sp, prev):
+                        continue
+                    close(stack[depth + 1:])
+                    del stack[depth + 1:]
+                    stack[depth][3], stack[depth][4] = (scheme, sp), lab
+                    pk = u["kind"] if u is not sz_body else "BE"
+                    ck = {"par": "BE", "num": "PO-num", "dot": "AP-dot"}.get(scheme) or (
+                        "PO-let" if pk in ("SZ", "BE") else "AP-let2" if pk == "PO-let" else "AP-let")
+                    child = unit(f"{prefix}@{_label_part(scheme, ck, lab)}", ck,
+                                 tok.group(1).strip(), prefix)
+                    child["lines"].append(text[tok.end():].strip())
+                    child["widths"].append(width)
+                    if not ck.startswith("AP"):
+                        stack.append(frame(child, child["jh"]))
+                    cur = child
+                    return
+        if cur is root and kind == "SZ" and stack[0][3] is None:
+            cur = body()
+        cur["lines"].append(text)
+        cur["widths"].append(width)
+
+    take(rest, len(lines[0].strip()))
+    for ln in lines[nxt:]:
+        take(ln.strip(), len(ln.strip()))
+    close(stack)
+    if lost:
+        # the provision had a closing text and the quote shows none like it
+        return None
+
+    rows = []
+    for u in out:
+        text = norm(" ".join(u["lines"]))
+        was = u["was"]
+        row = {k: v for k, v in (was or {}).items() if k != "repealed"}
+        row.update({"jh": u["jh"], "cls": u["cls"], "label": u["label"], "text": text})
+        if not was or was["text"] != text:
+            row["fn"] = []
+        rows.append(row)
+    ids = [r["jh"] for r in rows]
+    if len(set(ids)) != len(ids) or njt.flatten(rows, jh) != norm(chunk):
+        return None
+    return rows
+
+
+def _rebuilt_or_flat(jh: str, chunk: str, old: list[dict]) -> list[dict]:
+    return _rebuilt(jh, chunk, old) or [_new_unit(jh, norm(chunk))]
+
+
 def _insert_one(units: list[dict], jh: str, text: str) -> None:
     """Insert after the last sibling that sorts before it; a slot njt still
-    lists empty (a repealed number being refilled) is reused."""
+    lists empty (a repealed number being refilled) is reused. ``text``: the
+    quote, line breaks kept (:func:`_rebuilt`)."""
     if not units:
-        units.append(_new_unit(jh, text))
+        units.extend(_rebuilt_or_flat(jh, text, []))
         return
     idx = _subtree_idx(units, jh)
     if idx and not any(units[i]["text"] for i in idx):
-        units[idx[0]] = _new_unit(jh, text)
+        new = _rebuilt_or_flat(jh, text, [units[i] for i in idx])
         for i in reversed(idx[1:]):
             del units[i]
+        units[idx[0]:idx[0] + 1] = new
         return
     prefix = jh.rsplit("@", 1)[0] + "@" if "@" in jh else ""
     depth, kind = jh.count("@"), jh.split("@")[-1][:2]
@@ -1420,7 +1710,7 @@ def _insert_one(units: list[dict], jh: str, text: str) -> None:
     end, base = pos, units[pos]["jh"] or ""
     while end + 1 < len(units) and (units[end + 1]["jh"] or "").startswith(base + "@"):
         end += 1
-    units.insert(end + 1, _new_unit(jh, text))
+    units[end + 1:end + 1] = _rebuilt_or_flat(jh, text, [])
 
 
 def _spread(units: list[dict], ins: dict) -> tuple[list[str], list[str | None]]:
@@ -1592,7 +1882,7 @@ def _insert_sections(units: list[dict], full: list[str], new: str, res: dict) ->
             if head:
                 between[full[k + 1]] = _heading_units(head, full[k + 1][2:])
     for jh, chunk in zip(full, chunks):
-        _insert_one(units, jh, norm(chunk))
+        _insert_one(units, jh, chunk)
         res["touched"].append(jh)
     for jh, rows in between.items():
         # the subtitle a new § opens, before it
@@ -1689,9 +1979,10 @@ def apply(units: list[dict], instrs: list[dict], doc: str) -> tuple[list[dict], 
                     res["why"] = _not_found(ref, units)
                     continue
                 if op == "replace":
-                    chunk = split_units(ins["new"], refs)[k]
+                    raw = _split_raw(ins["new"], refs)[k]
                     if "@" in jh:   # "27. § (1) …" quoted for a paragraph of § 27
-                        chunk = re.sub(r"^(?:\d+:)?\d+(?:/[A-Z])?\. §\s*", "", chunk)
+                        raw = re.sub(r"^\s*(?:\d+:)?\d+(?:/[A-Z])?\. §\s*", "", raw)
+                    chunk = norm(raw)
                     idx = _subtree_idx(units, jh) if not part else _targets(units, jh, part)
                     if len(idx) == 1:
                         # one unit (a leaf, or only its opening/closing text or
@@ -1708,9 +1999,13 @@ def apply(units: list[dict], instrs: list[dict], doc: str) -> tuple[list[dict], 
                         if u["jh"] and u["jh"] != jh and not u["jh"].startswith(jh + "@"):
                             jh = u["jh"]    # a sub-chapter's title: the subtitle after it
                     elif idx:
-                        units[idx[0]] = _new_unit(jh, chunk)
+                        # several units: rebuilt from the quote, each in its
+                        # place (one run of text where that cannot be done)
+                        new = _rebuilt_or_flat(jh, raw, [units[i] for i in idx]) if not part \
+                            else [_new_unit(jh, chunk)]
                         for i in reversed(idx[1:]):
                             del units[i]
+                        units[idx[0]:idx[0] + 1] = new
                     hits += 1
                 elif op == "repeal":
                     span = _targets(units, jh, part)

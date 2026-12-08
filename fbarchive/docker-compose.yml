@@ -28,6 +28,11 @@
 # container starts and no complete run started in the last 20 h — first start,
 # a reboot over the scheduled time, a run killed halfway — it runs at once.
 # FBARCHIVE_AT= (empty) switches back to a pass every FBARCHIVE_INTERVAL (6h).
+# After a pass that went ok, the time until 3 h (FBARCHIVE_BACKFILL_MARGIN) before
+# the next goes to the history backfill: reaching every page's archive back to
+# FBARCHIVE_BACKFILL_UNTIL (2026-04-01; empty: off) with posts read straight from
+# the plugin feed, at most FBARCHIVE_BACKFILL_LOADS (400) loads per exit a day at
+# FBARCHIVE_BACKFILL_LOADS_PER_HOUR (40) — see README "History backfill".
 # Comments are read from the posts' own pages (FBARCHIVE_COMMENTS=permalink: the
 # page's own comments are among the first ones each page carries).
 #
@@ -50,6 +55,11 @@ services:
       FBARCHIVE_LOADS_PER_HOUR: ${FBARCHIVE_LOADS_PER_HOUR:-60}
       FBARCHIVE_PAGE_VIEW_EVERY: ${FBARCHIVE_PAGE_VIEW_EVERY:-7d}
       FBARCHIVE_QUIET_EVERY: ${FBARCHIVE_QUIET_EVERY:-7d}
+      # the history backfill in the daemon's spare time; FBARCHIVE_BACKFILL_UNTIL= (empty) turns it off
+      FBARCHIVE_BACKFILL_UNTIL: ${FBARCHIVE_BACKFILL_UNTIL-2026-04-01}
+      FBARCHIVE_BACKFILL_LOADS: ${FBARCHIVE_BACKFILL_LOADS:-400}
+      FBARCHIVE_BACKFILL_LOADS_PER_HOUR: ${FBARCHIVE_BACKFILL_LOADS_PER_HOUR:-40}
+      FBARCHIVE_BACKFILL_MARGIN: ${FBARCHIVE_BACKFILL_MARGIN:-3h}
       # empty: logged out. /config/cookies.txt: logged in with the export mounted below
       FBARCHIVE_COOKIES: ${FBARCHIVE_COOKIES:-}
       FBARCHIVE_PROXY: ${FBARCHIVE_PROXY:-}

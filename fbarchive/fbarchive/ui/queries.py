@@ -395,6 +395,8 @@ def pages(conn: sqlite3.Connection) -> list[dict]:
                   (SELECT verified FROM a.page_snapshots s WHERE s.page_url = p.page_url
                      AND s.verified IS NOT NULL ORDER BY s.id DESC LIMIT 1) AS verified,
                   (SELECT stop_reason FROM a.crawls c WHERE c.page_url = p.page_url
+                     AND (c.run_id IS NULL OR c.run_id NOT IN
+                          (SELECT id FROM a.runs WHERE mode = 'backfill'))
                      ORDER BY c.id DESC LIMIT 1) AS last_stop
            FROM a.pages p ORDER BY p.active DESC, p.page_url""").fetchall()
     out = []

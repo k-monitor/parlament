@@ -165,6 +165,8 @@ class MockFacebook:
         # Facebook ever checked that
         self.refuse_foreign: set[str] = set()
         self.ts_override: dict[str, int] = {}
+        # posts whose like button the feed's answer does not tie to an id
+        self.feed_without_ids: set[str] = set()
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self.base = f"http://127.0.0.1:{self._server.server_address[1]}"
         self.now = int(time.time())
@@ -194,6 +196,10 @@ class MockFacebook:
         if post_id in self.ts_override:
             return self.ts_override[post_id]
         return self.now - (int(post_id) % 1000) * 36000
+
+    def feed_text(self, post_id: str) -> str:
+        """A post's text as the plugin feed shows it (the post page's own, see fbfake)."""
+        return f"Poszt {post_id} szövege a feedben\nmásodik sor"
 
     def page_by_id(self, page_id: str) -> dict:
         return self.page(F.VANITY2 if page_id == F.PAGE_ID2 else F.VANITY)
@@ -322,23 +328,38 @@ class MockFacebook:
                     return self._send(200, F.plugin_renderer_body([], no_more=True),
                                       "application/x-javascript; charset=utf-8")
                 pg = mock.page(vanity)
-                n = int(cursor[3:]) if cursor else 0          # "AQH<n>"
+                try:
+                    n = int(cursor[3:]) if cursor else 0      # "AQH<n>"
+                except ValueError:                            # a cursor it never gave
+                    return self._send(200, "for (;;);" + json.dumps({
+                        "__ar": 1, "error": 1357004, "errorSummary": "Sajnáljuk, hiba történt"}),
+                        "application/x-javascript; charset=utf-8")
                 ids = [p for p in pg["posts"] if p not in mock.deleted]
                 chunk = ids[n * PLUGIN_PAGE_SIZE:(n + 1) * PLUGIN_PAGE_SIZE]
                 page_href = f"{mock.base}/{pg['vanity']}"
-                items = []
+                items, likes = [], []
                 for pid in chunk:
                     # a photo-less post links its permalink; the shared post 1003 also
-                    # carries the original's link and time inside it
+                    # carries the original's link and time inside it; the even ones
+                    # have a photo, 1004 a link preview; each its like button's id
                     shared = ((f"{mock.base}/masikoldal/posts/pfbid09003", mock.ts(pid) - 9999)
                               if pid == "1003" else None)
-                    items.append(F.plugin_feed_item(f"/{pg['vanity']}/posts/pfbid0{pid}?ref=embed_page",
-                                                    mock.ts(pid), name=pg["name"],
-                                                    page_href=page_href, shared=shared))
+                    dom = f"u_1_{pid}_lk"
+                    if pid not in mock.feed_without_ids:
+                        likes.append((dom, pg["id"], pid))
+                    items.append(F.plugin_feed_item(
+                        f"/{pg['vanity']}/posts/pfbid0{pid}?ref=embed_page", mock.ts(pid),
+                        name=pg["name"], page_href=page_href, shared=shared, like_dom=dom,
+                        text=mock.feed_text(pid),
+                        photo=f"5{pid}" if int(pid) % 2 == 0 and pid != "1004" else None,
+                        photo_src=f"{mock.base}/img/feed-{pid}.jpg",
+                        card=("https://pelda.hu/cikk", "Egy cikk") if pid == "1004" else None,
+                        likes=100 + int(pid) % 100, comments=int(pid) % 3, shares=None))
                 more = (n + 1) * PLUGIN_PAGE_SIZE < len(ids)
                 body = F.plugin_renderer_body(
                     items, cursor=f"AQH{n + 1}" if more else None, no_more=not more,
-                    module="PluginTabLoadMore" if n == 0 else "PluginTabLoadMore@70d78c439bf3")
+                    module="PluginTabLoadMore" if n == 0 else "PluginTabLoadMore@70d78c439bf3",
+                    likes=likes, hashed=n > 0)
                 if mock.plugin_js_wall:
                     # the headers now, the body only after the plugin page has gone to /login
                     data = body.encode("utf-8")

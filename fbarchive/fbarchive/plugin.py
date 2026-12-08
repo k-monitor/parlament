@@ -290,7 +290,8 @@ class PluginFeed:
         self._renderer_url: str | None = None
         self._headers: dict[str, str] = {}
         self.requests = 0
-        self.variant: str | None = None     # classic / embedded / none (see first())
+        self.variant: str | None = None     # classic / embedded / none / shared / resumed
+        self.last_text = ""                 # the raw answer of the last feed request
 
     def first(self) -> tuple[FeedPage, str]:
         """Open the plugin; its first five posts (and the raw response). The
@@ -363,6 +364,7 @@ class PluginFeed:
                 raise PluginUnavailable(f"plugin timeline: the answer could not be read "
                                         f"({e})") from e
             fp = parse_renderer(text, self.base)
+            self.last_text = text
         else:
             if not embedded:
                 self.variant = "none"           # no feed of its own: a personal profile, or new
@@ -417,7 +419,24 @@ class PluginFeed:
         if res.get("status") != 200:
             raise PluginUnavailable(f"plugin timeline: HTTP {res.get('status')}")
         text = res.get("text") or ""
+        self.last_text = text
         return parse_renderer(text, self.base), text
+
+    def resume(self, headers: dict[str, str] | None, cursor: str) -> tuple[FeedPage, str]:
+        """The five posts after ``cursor``, a position saved from an earlier read
+        of this feed: sent from the tab as it is (on any page's plugin) with that
+        plugin's session ``headers``. A cursor is not tied to the browser session
+        it came from: from a fresh profile, through another page's plugin, it
+        answered with the same posts (checked live 2026-12-08). One that answers
+        nothing is taken for stale."""
+        self.variant = "resumed"
+        if not self._renderer_url:
+            self._renderer_url = renderer_url(self.page_url)
+            self._headers = dict(headers or {})
+        fp, text = self._get(with_cursor(self._renderer_url, cursor))
+        if not fp.entries:
+            raise PluginUnavailable("the feed answered nothing after the saved position")
+        return fp, text
 
     def first_shared(self, headers: dict[str, str]) -> tuple[FeedPage, str]:
         """Like :meth:`first`, but without opening this page's plugin: the
@@ -455,6 +474,31 @@ class PluginTab:
         self._headers: dict[str, str] | None = None
         self.shared = True
         self._misses = 0
+
+    def resume(self, page_url: str, cursor: str) -> tuple[PluginFeed, FeedPage]:
+        """``page_url``'s feed from a saved ``cursor`` on: the feed object to page
+        on with, and the five posts after the cursor (with the raw response in
+        :attr:`PluginFeed.last_text`). The request goes out from the shared tab;
+        a tab without a plugin session yet (the browser session's first page),
+        or a request refused there, opens the page's own plugin first. Raises
+        :class:`PluginUnavailable` when the cursor does not answer even from
+        there — stale — and :class:`TemporarilyBlocked` on a login wall."""
+        if self.page is None:
+            self.page = self.session.new_page()
+        if self.shared and self._headers:
+            feed = PluginFeed(self.page, page_url, timeout_s=self.timeout_s, pacer=self.pacer)
+            try:
+                return feed, feed.resume(self._headers, cursor)[0]
+            except PluginUnavailable as e:
+                logger.info("%s: the saved feed position did not answer from the shared tab "
+                            "(%s); opening the page's own plugin", page_url, e)
+        feed = PluginFeed(self.page, page_url, timeout_s=self.timeout_s, pacer=self.pacer)
+        try:
+            feed.first()                    # its session (its first five posts are not wanted)
+        finally:
+            if feed._headers.get("x-fb-lsd"):
+                self._headers = dict(feed._headers)
+        return feed, feed.resume(None, cursor)[0]
 
     def open(self, page_url: str) -> tuple[PluginFeed, FeedPage, str]:
         """``page_url``'s feed: the feed object to page on with, its first five

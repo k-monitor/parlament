@@ -18,6 +18,10 @@
     # re-open the last two weeks' posts to catch deletions and edits
     python -m fbarchive verify --days 14
 
+    # logged out: reach every page's archive back to April, two hours of it now (the
+    # daemon does this by itself after each pass once FBARCHIVE_BACKFILL_UNTIL is set)
+    python -m fbarchive backfill --backfill-until 2026-04-01 --for 2h
+
     python -m fbarchive check-login --cookies cookies.txt
     python -m fbarchive status
     python -m fbarchive export --format jsonl --out posts.jsonl
@@ -135,6 +139,26 @@ def _crawl(p: argparse.ArgumentParser) -> None:
                    help="logged out: crawl quiet pages — not available, no plugin feed, or no "
                         "post for 14 days — only this often (default 7d, FBARCHIVE_QUIET_EVERY; "
                         "0 = every run), on their page-view day. Not with --only / a backfill")
+    g = p.add_argument_group("history backfill (logged out; the daemon's spare time after each pass)")
+    g.add_argument("--backfill-until", default=env("FBARCHIVE_BACKFILL_UNTIL"), metavar="DATE",
+                   help="reach every page's archive back to this date (YYYY-MM-DD), a little a "
+                        "day after each pass, reading posts straight from the plugin feed (5 a "
+                        "load; no comments, likes instead of reactions by type). Unset: no "
+                        "backfill [FBARCHIVE_BACKFILL_UNTIL]")
+    g.add_argument("--backfill-loads", type=int,
+                   default=int(env("FBARCHIVE_BACKFILL_LOADS", "400") or 400),
+                   help="Facebook loads per exit per day for it (default 400) "
+                        "[FBARCHIVE_BACKFILL_LOADS]")
+    g.add_argument("--backfill-loads-per-hour", type=float,
+                   default=float(env("FBARCHIVE_BACKFILL_LOADS_PER_HOUR", "40") or 40),
+                   help="its pace, per exit (default 40) [FBARCHIVE_BACKFILL_LOADS_PER_HOUR]")
+    g.add_argument("--backfill-margin", default=env("FBARCHIVE_BACKFILL_MARGIN", "3h") or "3h",
+                   help="stop this long before the next pass is due (default 3h) "
+                        "[FBARCHIVE_BACKFILL_MARGIN]")
+    g.add_argument("--backfill-step", type=int, default=20,
+                   help="feed requests (5 posts each) per page per turn, before the next page "
+                        "(default 20)")
+    g = p.add_argument_group("other")
     g.add_argument("--page-timeout", default="30m",
                    help="restart the browser and move on when one page takes longer than this "
                         "(default 30m; 0 = never)")
@@ -168,7 +192,10 @@ def _crawl_config(a) -> CrawlConfig:
         scroll_delay=parse_range(a.scroll_delay), max_pages=a.max_pages, debug=a.debug,
         page_timeout_s=parse_duration(a.page_timeout), loads_per_hour=a.loads_per_hour,
         page_view_every_s=parse_duration(a.page_view_every),
-        quiet_every_s=parse_duration(a.quiet_every))
+        quiet_every_s=parse_duration(a.quiet_every),
+        backfill_until=parse_date(a.backfill_until), backfill_loads=a.backfill_loads,
+        backfill_loads_per_hour=a.backfill_loads_per_hour,
+        backfill_margin_s=parse_duration(a.backfill_margin), backfill_step=a.backfill_step)
 
 
 def _browser_config(a) -> BrowserConfig:
@@ -225,6 +252,19 @@ def cmd_daemon(a) -> int:
     return 0
 
 
+def cmd_backfill(a) -> int:
+    import time
+    from .backfill import backfill_once
+    ccfg = _crawl_config(a)
+    if not ccfg.backfill_until:
+        raise SystemExit("backfill: give the date to reach back to (--backfill-until YYYY-MM-DD "
+                         "or FBARCHIVE_BACKFILL_UNTIL)")
+    res = backfill_once(Paths(Path(a.data)), _run_options(a), _browser_config(a), ccfg,
+                        deadline=time.time() + parse_duration(getattr(a, "for")))
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res.get("status") in ("ok", "done", "budget_spent") else 2
+
+
 def cmd_check_login(a) -> int:
     from .runner import check_login
     res = check_login(Paths(Path(a.data)), Path(a.cookies) if a.cookies else None,
@@ -246,7 +286,7 @@ def cmd_import_pages(a) -> int:
 
 
 def cmd_status(a) -> int:
-    from .store import Store
+    from .store import Store, ts_iso
     paths = Paths(Path(a.data))
     if not paths.db.exists():
         print("no archive yet")
@@ -289,6 +329,14 @@ def cmd_status(a) -> int:
                 print("  through " + ", ".join(
                     f"{e['via']}: {e['pages']} pages, {e['loads'] or 0} loads"
                     + (f", {e['blocked']} blocked" if e["blocked"] else "") for e in exits))
+        until = parse_date(a.backfill_until)
+        if until:
+            b = store.backfill_progress(int(until.timestamp()))
+            day = lambda ts: ts_iso(ts)[:10] if ts else "-"      # noqa: E731
+            print(f"history backfill back to {until.date()}: {b['pages'] - b['left']}/{b['pages']} "
+                  f"pages there; the rest reach back to {day(b['newest_frontier'])} at the newest, "
+                  f"{day(b['median_frontier'])} median, {day(b['oldest_frontier'])} at the oldest"
+                  f" ({b['never']} not started); {b['posts_from_feed']} posts read from the feed")
     store.close()
     return 0
 
@@ -361,6 +409,14 @@ def build_parser() -> argparse.ArgumentParser:
                    help="wait after Facebook asks for a login/checkpoint (default 6h)")
     p.set_defaults(func=cmd_daemon)
 
+    p = sub.add_parser("backfill", help="logged out: reach the archive further back in time now "
+                                        "(what the daemon does after each pass)")
+    _common(p), _browser(p), _crawl(p)
+    p.add_argument("--for", default="2h",
+                   help="stop after this long (default 2h); the day's --backfill-loads per exit "
+                        "count too")
+    p.set_defaults(func=cmd_backfill)
+
     p = sub.add_parser("verify", help="re-open recent posts to detect deletions and edits")
     _common(p), _browser(p), _crawl(p)
     p.add_argument("--days", type=float, default=14, help="how far back (default 14 days)")
@@ -379,6 +435,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("status", help="per-page overview")
     _common(p)
     p.add_argument("--json", action="store_true")
+    p.add_argument("--backfill-until", default=env("FBARCHIVE_BACKFILL_UNTIL"), metavar="DATE",
+                   help="also show how far the history backfill has got [FBARCHIVE_BACKFILL_UNTIL]")
     p.set_defaults(func=cmd_status)
 
     p = sub.add_parser("export", help="export posts as JSON Lines or CSV")

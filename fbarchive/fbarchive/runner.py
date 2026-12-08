@@ -8,7 +8,10 @@ goes to the others; the run is ``ok`` as long as every page got crawled.
 
 The daemon is the "automatic" part: it runs, sleeps ``interval`` (± jitter), and
 runs again — or, with ``at``, runs once a day at that time, catching up at once
-when it starts and no complete run happened in the last 20 hours. When Facebook asks for a login or a checkpoint it does **not** keep
+when it starts and no complete run happened in the last 20 hours. With
+``FBARCHIVE_BACKFILL_UNTIL`` set, the time between a pass that went ok and the
+next is first spent on the history backfill (:mod:`fbarchive.backfill`), up to a
+margin before the next pass. When Facebook asks for a login or a checkpoint it does **not** keep
 retrying — that is exactly how an account gets locked — it waits
 ``login_backoff`` and logs, loudly, that the cookies need refreshing. A
 "temporarily blocked" answer — logged out: a login wall — doubles the wait, up
@@ -468,12 +471,20 @@ def daemon(paths: Paths, opts: RunOptions, bcfg: BrowserConfig, ccfg: CrawlConfi
         logger.info("next run at %s (in %.0f min)", when.strftime("%Y-%m-%d %H:%M"), wait / 60)
         time.sleep(wait)
 
+    def spare_time(wait: float) -> float:
+        """Before sleeping ``wait``: the history backfill (FBARCHIVE_BACKFILL_UNTIL)
+        until its margin before the next run. Returns what is left of the wait."""
+        from .backfill import spare_time as backfill
+        started = time.time()
+        backfill(paths, opts, bcfg, ccfg, next_due=started + wait, jitter_s=jitter_s)
+        return until_next_slot() if at is not None else wait - (time.time() - started)
+
     if at is not None:
         logger.info("daily run at %s %s", at.strftime("%H:%M"), bcfg.timezone if zone else "local")
         if _daily_run_due(paths):
             logger.info("no complete run in the last 20 h — running now")
         else:
-            sleep(until_next_slot())
+            sleep(spare_time(until_next_slot()))
     blocked_backoff = interval_s
     while True:
         try:
@@ -499,6 +510,8 @@ def daemon(paths: Paths, opts: RunOptions, bcfg: BrowserConfig, ccfg: CrawlConfi
         else:
             blocked_backoff = interval_s
             wait = interval_s if at is None else until_next_slot()
+            if status == "ok":
+                wait = spare_time(wait)
         sleep(wait)
 
 

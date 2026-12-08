@@ -342,6 +342,11 @@ python -m fbarchive run --comments dialog
 # re-open the last two weeks' posts: flags deleted posts, catches late edits
 python -m fbarchive verify --days 14
 
+# logged out: reach the archive back to April, two hours of it now (the daemon does
+# this by itself after each pass once FBARCHIVE_BACKFILL_UNTIL is set; see below)
+python -m fbarchive backfill --backfill-until 2026-04-01 --for 2h
+python -m fbarchive status --backfill-until 2026-04-01   # … and how far it has got
+
 python -m fbarchive status                       # per-page overview
 python -m fbarchive export --format jsonl --out posts.jsonl
 python -m fbarchive export --format csv --out posts.csv --since 2026-11-01
@@ -415,6 +420,11 @@ Every flag has a default; the important ones:
 | `--page-view-every` | 7d | [`FBARCHIVE_PAGE_VIEW_EVERY`] logged out: open a page's own view (follower count, pictures, name) this often, on a weekday of its own; its posts are read every run regardless; `0`: every run |
 | `--quiet-every` | 7d | [`FBARCHIVE_QUIET_EVERY`] logged out: crawl quiet pages (not available, no plugin feed, or no post for 14 days) only this often, on their page-view day; `0`: every run |
 | `--extra-ssh-hosts` | – | [`FBARCHIVE_EXTRA_SSH_HOSTS`] logged out: more SSH hosts to crawl through at the same time, `[user@]host[:port][=keyfile]`, comma-separated (see [Several exits at once](#several-exits-at-once-logged-out)); `""`: none for this run |
+| `--backfill-until` | – | [`FBARCHIVE_BACKFILL_UNTIL`] logged out: reach every page's archive back to this date in the daemon's spare time (see [History backfill](#history-backfill-logged-out)); unset: no backfill |
+| `--backfill-loads` | 400 | [`FBARCHIVE_BACKFILL_LOADS`] Facebook loads per exit per day for the backfill |
+| `--backfill-loads-per-hour` | 40 | [`FBARCHIVE_BACKFILL_LOADS_PER_HOUR`] the backfill's pace, per exit |
+| `--backfill-margin` | 3h | [`FBARCHIVE_BACKFILL_MARGIN`] the backfill stops this long (plus the jitter) before the next pass is due |
+| `--backfill-step` | 20 | feed requests (5 posts each) a page gets per backfill turn before the next page's turn |
 | `--page-timeout` | 30m | a page still running after this (not counting `--loads-per-hour` waits) gets its browser killed and restarted; the run goes on with the next page |
 | `--debug` | off | dump every payload + screenshots to `<data>/debug/` |
 | `daemon --at` | – | one run a day at `HH:MM` (± `--jitter`, 30m) instead of every `--interval` (6h); catches up at start when no complete run started in the last 20 h |
@@ -423,7 +433,8 @@ Environment: `FBARCHIVE_DATA_DIR`, `FBARCHIVE_PAGES`, `FBARCHIVE_COOKIES` (unset
 `FBARCHIVE_COMMENTS` (`--comments`), `FBARCHIVE_LOADS_PER_HOUR` (`--loads-per-hour`),
 `FBARCHIVE_PAGE_VIEW_EVERY` (`--page-view-every`), `FBARCHIVE_QUIET_EVERY` (`--quiet-every`),
 `FBARCHIVE_AT` / `FBARCHIVE_INTERVAL` (the daemon's
-`--at` / `--interval`), `FBARCHIVE_EXTRA_SSH_HOSTS` (`--extra-ssh-hosts`), `FBARCHIVE_PROXY`, `FBARCHIVE_CHROMIUM`, `FBARCHIVE_HEADLESS`,
+`--at` / `--interval`), `FBARCHIVE_EXTRA_SSH_HOSTS` (`--extra-ssh-hosts`),
+`FBARCHIVE_BACKFILL_UNTIL` / `_LOADS` / `_LOADS_PER_HOUR` / `_MARGIN` (the `--backfill-*` flags), `FBARCHIVE_PROXY`, `FBARCHIVE_CHROMIUM`, `FBARCHIVE_HEADLESS`,
 `FBARCHIVE_LOCALE` (hu-HU), `FBARCHIVE_TIMEZONE` (Europe/Budapest; also the clock
 `--at` follows).
 
@@ -493,6 +504,66 @@ machine into one: a podman-compose sshd that lets the archiver's key forward to
 ports 443 and 80 on the internet and do nothing else. In Docker, a key other than the main one
 needs its own bind mount: add a line under `volumes:`, such as
 `- /home/me/.ssh/key3:/run/secrets/ssh_key_3:ro`.
+
+### History backfill (logged out)
+
+The daily pass keeps up with new posts; most pages' archives reach back only a month
+or two before it began. With `FBARCHIVE_BACKFILL_UNTIL=2026-04-01` the daemon spends
+the time between a pass and the next reaching every page's archive back to that date,
+a little every day:
+
+* It starts after a pass that went `ok`, and stops `FBARCHIVE_BACKFILL_MARGIN` (3h)
+  plus the jitter before the next pass is due — so the next day's pass is never in
+  question. With less than half an hour left, it does not start.
+* Each exit spends at most `FBARCHIVE_BACKFILL_LOADS` (400) Facebook loads a day on
+  it, at `FBARCHIVE_BACKFILL_LOADS_PER_HOUR` (40). The day's loads are counted from
+  the start of the latest pass, so restarting the daemon does not give it a fresh
+  budget. Why so careful: on 2026-12-06 the main exit was walled after 739 loads in
+  12 hours at 60 an hour, while a pass costs ~260 loads per exit (two exits, ~4.5 h).
+* An exit that met the login wall in the pass is left out; one walled during the
+  backfill stops for the day (`blocked` in its run), the others go on.
+
+**What it reads.** Each page's plugin feed, below what the archive already has, and it
+stores the posts **from the feed's own markup** — five posts a load, no post page
+opened (the daily crawl opens one per new post, ~1.2 loads). The feed's classic HTML
+carries a post's full text (the part behind "Továbbiak" is there, only hidden),
+photos (the same photo ids the full read keys media by), link previews, a shared
+post, a video's thumbnail and its like / comment / share counts; the numeric post id
+— the same `post_key` the full read gives — comes from the like button's setup in the
+answer's `jsmods` (whose element names sometimes carry an `@<hash>` the button's
+reference to them does not). Checked live on 2026-12-08 against posts the archive had
+read in full: the same ids, texts, photo and video ids, links and shared posts; the
+page id there is the page's `fb_id`, so the posts count as the page's own. A trial on
+one page that day: 144 posts back to mid-September in 62 loads, resumed from its saved
+cursor in a fresh browser. What these posts
+lack: reactions by type (the feed shows likes only, stored as `{"like": n}` with the
+total unknown), the page's own comments, mentions' ids, the raw Relay JSON (their
+markup is kept in `post_raw` instead, `source = 'plugin'`, and `reparse` reads it
+again). Their normalised JSON says `"read_from": "plugin_feed"`; should a post's own
+page ever be read later, that reading replaces the feed's (not counted as an edit),
+and the feed never overwrites a full reading. Posts younger than a week are left to
+the daily crawl, which reads their comments. A post the answer gives no id for is
+opened from its own page, as the daily crawl would.
+
+**In what order.** A page gets 20 feed requests (`--backfill-step`) a turn, then goes
+back in line; the page whose archive reaches back least far is always next, so the
+archive grows back evenly in time across the pages (all pages to October, then to
+September…). After every feed request the page's place in the feed is saved (its
+cursor, `pages.backfill_cursor`), and the next turn — the next day, from a fresh
+browser — goes on from there: a cursor answered the same five posts from a new profile
+through another page's plugin (checked live 2026-12-08). A cursor that no longer
+answers is dropped and the feed read again from the newest post (skipping what is
+archived), which the log says. On a page's first turn the feed is read from the top,
+past what the daily crawl archived (~17k posts across the pages on 2026-12-08, ~3,300
+feed requests once). A page is done when its archive reaches the date (two posts in a
+row older than it), or its feed ends (`pages.backfill_end`). Pages whose plugin feed no
+crawl has read (personal profiles, pages gone) are not backfilled. Each turn is a
+`crawls` row of a `runs` row with mode `backfill`; the page's own crawl state
+(`last_crawled_at`, `status`, the quiet-page rules) is left to the daily crawl.
+
+Roughly: ~200 pages × ~2.3 posts a day × the months since April ≈ 90–125k posts ≈
+20–25k feed requests; at 2 × 400 loads a day, about a month. `status --backfill-until
+DATE` shows how many pages are there and how far back the rest reach.
 
 ## Web UI
 
@@ -572,7 +643,7 @@ Everything lives in `<data>/fbarchive.db` (SQLite) plus files under `<data>/`:
 | `posts` | latest state of each post: text, URL, time, author/actors, privacy, hashtags, mentions (with ids), external links (unwrapped from `l.facebook.com`), link preview cards, attachments, shared post, place, tagged people, media count, latest stats, `unavailable_at` when it disappeared |
 | `post_versions` | every distinct content a post was seen with — edits are new versions |
 | `post_stats` | reactions (total and per type), comments, shares, views — a row whenever they change |
-| `post_raw` | the raw Facebook JSON of the post (compressed): with each new version and the first permalink visit |
+| `post_raw` | the raw Facebook JSON of the post (compressed): with each new version and the first permalink visit; for a post the history backfill read from the plugin feed, its markup there (`source = 'plugin'`) |
 | `media` | photos (best resolution, with Facebook's alt text), video thumbnails/metadata, link preview images, profile/cover pictures; the file is at `local_path` (content-addressed `media/ab/<sha256>.jpg`) |
 | `comments` | by default the page's own top-level comments only; `--author-replies` adds its replies in threads and the comments they answer, `--top-comments N` the first N others ("most relevant"); edits kept in `text_history_json`. `fbarchive prune-comments` deletes what a narrower policy no longer keeps |
 | `runs`, `crawls` | what each run did per page, stop reason, errors |

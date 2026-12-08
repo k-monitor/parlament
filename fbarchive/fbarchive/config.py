@@ -16,6 +16,14 @@ Environment variables (flags override them):
     FBARCHIVE_PAGE_VIEW_EVERY logged out: a page's own view this often  (7d; 0 = every run)
     FBARCHIVE_QUIET_EVERY     logged out: quiet pages crawled this often (7d; 0 = every run)
 
+History backfill — logged out, in the daemon's spare time after each pass, posts
+read straight from the plugin feed (see fbarchive/backfill.py):
+
+    FBARCHIVE_BACKFILL_UNTIL           reach back to this date, YYYY-MM-DD   (unset: off)
+    FBARCHIVE_BACKFILL_LOADS           loads per exit per day for it          (400)
+    FBARCHIVE_BACKFILL_LOADS_PER_HOUR  its pace, per exit                     (40)
+    FBARCHIVE_BACKFILL_MARGIN          stop this long before the next pass    (3h)
+
 SSH tunnel — the same variables as Parlamonitor's scraper, so its .env lines can
 be pasted unchanged. On once PARLAMONITOR_SSH_HOST is set; then everything the
 archiver fetches (browser, media, yt-dlp) leaves from the SSH host, and wins over
@@ -232,6 +240,13 @@ class CrawlConfig:
     page_view_every_s: float = 7 * 86400  # logged out: open a page's own view (its facts) this often (0: every run)
     quiet_every_s: float = 7 * 86400  # logged out: crawl quiet pages (see crawler.quiet_reason) this often (0: every run)
     quiet_after_s: float = 14 * 86400 # … quiet: no post for this long (or not available, or no plugin feed)
+    # --- history backfill (logged out; the daemon's spare time after each pass, see backfill.py) ---
+    backfill_until: datetime | None = None    # reach back to this date (None: no backfill)
+    backfill_loads: int = 400                 # Facebook loads per exit per day for it
+    backfill_loads_per_hour: float = 40.0     # … paced slower than a pass
+    backfill_margin_s: float = 3 * 3600       # stop this long before the next pass is due
+    backfill_step: int = 20                   # feed requests (5 posts each) per page per turn
+    backfill_min_age_s: float = 7 * 86400     # younger posts are the daily crawl's (comments read)
     # --- debugging ---
     debug: bool = False               # dump payloads + screenshots under debug/
     extra: dict = field(default_factory=dict)

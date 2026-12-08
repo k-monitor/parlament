@@ -1070,3 +1070,155 @@ def test_logged_out_quiet_pages_are_crawled_weekly(env, tmp_path):
     only = RunOptions(pages_csv=opts.pages_csv, cookies=None, only=[F.VANITY2])
     res = run_once(paths, only, bcfg, _fast())
     assert (res["pages_ok"], res["pages_skipped"]) == (1, 0), res
+
+
+# --- the history backfill ---------------------------------------------------------
+
+def _backfill_cfg(**kw) -> CrawlConfig:
+    from datetime import datetime, timedelta, timezone
+    base = dict(backfill_until=datetime.now(timezone.utc) - timedelta(days=30),
+                backfill_min_age_s=0, backfill_loads_per_hour=0, backfill_loads=100)
+    base.update(kw)
+    return _fast(**base)
+
+
+def _backfill(paths, opts, bcfg, cfg):
+    import time
+    from fbarchive.backfill import backfill_once
+    return backfill_once(paths, opts, bcfg, cfg, deadline=time.time() + 600)
+
+
+def _pass_of_two(fb, paths, opts, bcfg) -> str:
+    """A logged-out pass that archives only the page's newest two posts (its HTML's)."""
+    opts.cookies = None
+    assert run_once(paths, opts, bcfg, _fast(max_posts=2))["status"] == "ok"
+    page = f"{fb.base}/{F.VANITY}"
+    store = Store(paths.db)
+    assert sorted(store.known_posts(page)) == ["1001", "1002"]
+    store.close()
+    return page
+
+
+def test_backfill_reads_older_posts_from_the_feed_and_goes_on_where_it_stopped(env):
+    """After the pass, the backfill reads the feed on below what the archive has and
+    stores the posts from the feed's own markup — no post page opened — saving its
+    place; a day's load budget ends a turn, and the next day, from a fresh browser,
+    it goes on from the saved cursor until the feed ends. The page's own crawl
+    state stays the daily crawl's."""
+    fb, paths, opts, bcfg = env
+    page = _pass_of_two(fb, paths, opts, bcfg)
+    store = Store(paths.db)
+    before = dict(store.page(page))
+    store.close()
+    n_req, n_feed = len(fb.requests), len(fb.plugin_requests)
+
+    # the plugin page and its own feed request: 2 loads, today's whole budget
+    res = _backfill(paths, opts, bcfg, _backfill_cfg(backfill_step=1, backfill_loads=2))
+    assert res["status"] == "ok" and res["posts_new"] == 3 and res["loads"] == 2, res
+    assert [c for c, _ in fb.plugin_requests[n_feed:]] == [None]
+    assert not any("/posts/pfbid0100" in r for r in fb.requests[n_req:])
+    assert _no_graphql(fb)
+    store = Store(paths.db)
+    assert sorted(store.known_posts(page)) == ["1001", "1002", "1003", "1004", "1005"]
+    p = store.post("1004")
+    assert p["text"] == fb.feed_text("1004") and p["is_page_author"] == 1
+    assert json.loads(p["reactions_json"]) == {"like": 104} and p["reactions"] is None
+    assert json.loads(p["link_cards_json"])[0]["url"] == "https://pelda.hu/cikk"
+    assert json.loads(store.post("1003")["shared_json"])["text"] == "Megosztott eredeti"
+    assert {r[0] for r in store.db.execute("SELECT source FROM post_raw WHERE post_key IN "
+                                           "('1003', '1004', '1005')")} == {"plugin"}
+    row = store.page(page)
+    assert row["backfill_cursor"] == "AQH1" and not row["backfill_end"]
+    assert row["backfill_ts"] == fb.ts("1005")
+    for k in ("last_crawled_at", "last_success_at", "status", "page_viewed_at"):
+        assert row[k] == before[k], k
+    assert store.page_activity()[page][1] == "max_posts"      # the pass's, not the backfill's
+    run = store.db.execute("SELECT * FROM runs ORDER BY id DESC").fetchone()
+    assert run["mode"] == "backfill" and run["loads"] == 2 and run["status"] == "ok"
+    store.close()
+
+    # the day's budget is spent (counted since the pass began)
+    res = _backfill(paths, opts, bcfg, _backfill_cfg(backfill_step=1, backfill_loads=2))
+    assert res["status"] == "budget_spent", res
+
+    # "the next day": more budget, a fresh browser — on from the saved cursor
+    n_feed = len(fb.plugin_requests)
+    res = _backfill(paths, opts, bcfg, _backfill_cfg(backfill_step=5, backfill_loads=10))
+    assert res["status"] == "ok" and res["posts_new"] == 5 and res["left"] == 0, res
+    # (a fresh browser's tab has no plugin session yet: the page's own plugin first)
+    assert [c for c, _ in fb.plugin_requests[n_feed:]] == [None, "AQH1"]
+    store = Store(paths.db)
+    assert len(store.known_posts(page)) == 10
+    p = store.post("1006")
+    assert p["text"] == fb.feed_text("1006") and json.loads(p["reactions_json"]) == {"like": 106}
+    media = store.db.execute("SELECT * FROM media WHERE post_key='1006'").fetchone()
+    assert media["media_key"] == "51006" and media["downloaded_at"] is not None
+    row = store.page(page)
+    assert row["backfill_end"] == 1 and row["backfill_cursor"] is None
+    store.close()
+    assert not any("/posts/pfbid0100" in r or "/posts/pfbid01010" in r
+                   for r in fb.requests[n_req:])
+    assert _backfill(paths, opts, bcfg, _backfill_cfg())["status"] == "done"
+
+
+def test_backfill_stops_at_its_date(env):
+    """Two posts in a row older than the date: the page is done, nothing older stored."""
+    from datetime import datetime, timezone
+    fb, paths, opts, bcfg = env
+    page = _pass_of_two(fb, paths, opts, bcfg)
+    until = datetime.fromtimestamp(fb.ts("1006") - 60, timezone.utc)   # 1001–1006 are newer
+    res = _backfill(paths, opts, bcfg, _backfill_cfg(backfill_until=until))
+    assert res["status"] == "ok" and res["posts_new"] == 4 and res["left"] == 0, res
+    store = Store(paths.db)
+    assert sorted(store.known_posts(page)) == [str(1001 + i) for i in range(6)]
+    assert not store.page(page)["backfill_end"]
+    crawl = store.db.execute("SELECT * FROM crawls ORDER BY id DESC").fetchone()
+    assert crawl["stop_reason"] == "until"
+    store.close()
+
+
+def test_backfill_a_stale_cursor_reads_the_feed_again_from_the_top(env):
+    fb, paths, opts, bcfg = env
+    page = _pass_of_two(fb, paths, opts, bcfg)
+    store = Store(paths.db)
+    store.update_page(page, backfill_cursor="AQHgone", backfill_cursor_at="2026-12-01T00:00:00")
+    store.commit()
+    store.close()
+    n_feed = len(fb.plugin_requests)
+    res = _backfill(paths, opts, bcfg, _backfill_cfg())
+    assert res["status"] == "ok" and res["posts_new"] == 8, res
+    # refused from the shared tab and from the page's own plugin, then from the top
+    cursors = [c for c, _ in fb.plugin_requests[n_feed:]]
+    assert cursors.count("AQHgone") == 1 and cursors[-1] == "AQH1"
+    store = Store(paths.db)
+    assert len(store.known_posts(page)) == 10 and store.page(page)["backfill_end"] == 1
+    store.close()
+
+
+def test_backfill_opens_the_page_of_a_post_the_feed_gives_no_id_for(env):
+    fb, paths, opts, bcfg = env
+    page = _pass_of_two(fb, paths, opts, bcfg)
+    fb.feed_without_ids = {"1007"}
+    n_req = len(fb.requests)
+    res = _backfill(paths, opts, bcfg, _backfill_cfg())
+    assert res["status"] == "ok" and res["posts_new"] == 8, res
+    opened = [r for r in fb.requests[n_req:] if "/posts/pfbid0" in r]
+    assert opened == [f"GET /{F.VANITY}/posts/pfbid01007"]
+    store = Store(paths.db)
+    assert {r[0] for r in store.db.execute(
+        "SELECT source FROM post_raw WHERE post_key='1007'")} == {"permalink"}
+    assert len(store.known_posts(page)) == 10
+    store.close()
+
+
+def test_backfill_a_login_wall_stops_it_and_keeps_the_page_where_it_was(env):
+    fb, paths, opts, bcfg = env
+    page = _pass_of_two(fb, paths, opts, bcfg)
+    fb.plugin_wall = True
+    res = _backfill(paths, opts, bcfg, _backfill_cfg())
+    assert res["status"] == "blocked" and "login" in res["error"], res
+    store = Store(paths.db)
+    row = store.page(page)
+    assert row["backfill_cursor"] is None and row["backfill_ts"] is None
+    assert store.page_activity()[page][1] == "max_posts"
+    store.close()

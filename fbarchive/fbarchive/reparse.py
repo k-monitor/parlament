@@ -12,7 +12,8 @@ import json
 import logging
 
 from . import extract as X
-from .store import Store, _j, enrich, ts_iso, ungz
+from .feedposts import reparse_raw, story_for_store
+from .store import FEED_READ, Store, _j, enrich, ts_iso, ungz
 
 logger = logging.getLogger(__name__)
 
@@ -26,19 +27,33 @@ def reparse_all(store: Store, only: list[str] | None = None) -> int:
         if row is None:
             continue
         col = X.Collector()
-        for raw in db.execute("SELECT raw_gz FROM post_raw WHERE post_key=? ORDER BY id", (key,)):
-            frags = ungz(raw[0])
+        feed_raw = None
+        for source, raw in db.execute("SELECT source, raw_gz FROM post_raw WHERE post_key=? "
+                                      "ORDER BY id", (key,)):
+            if source == "plugin":
+                feed_raw = ungz(raw)        # the plugin feed's markup (fbarchive.feedposts)
+                continue
+            frags = ungz(raw)
             col.add_all(frags if isinstance(frags, list) else [frags])
         sid = row["story_id"] if row["story_id"] in col.story_frags else None
         if sid is None:
             tops = col.toplevel_stories()
             sid = tops[0] if tops else None
-        if sid is None:
-            continue
-        story = X.extract_story(col, sid)
-        story["post_key"] = key
         old = json.loads(row["normalized_json"] or "{}")
-        norm = enrich(old, story) if old else story
+        if sid is not None:
+            story = X.extract_story(col, sid)
+            norm = None
+        elif feed_raw is not None and old.get("read_from") == FEED_READ:
+            # only ever read from the feed: its markup read again replaces that reading
+            story = reparse_raw(feed_raw)
+            if story is None:
+                continue
+            story = norm = story_for_store(story)
+        else:
+            continue
+        story["post_key"] = key
+        if norm is None:
+            norm = enrich(old, story) if old else story
         actors = norm.get("actors") or []
         author = actors[0] if actors else {}
         db.execute(

@@ -64,7 +64,13 @@ CREATE TABLE IF NOT EXISTS pages (
     last_crawled_at   TEXT,
     last_success_at   TEXT,
     oldest_reached_ts INTEGER,            -- the oldest post a timeline crawl got down to (--before auto)
-    page_viewed_at    TEXT                -- the page's own view last opened (its facts; weekly logged out)
+    page_viewed_at    TEXT,               -- the page's own view last opened (its facts; weekly logged out)
+    -- the history backfill (backfill.py): where in the plugin feed it got to
+    backfill_cursor    TEXT,              -- the feed cursor of the next five posts to read
+    backfill_cursor_at TEXT,              -- … saved then
+    backfill_ts        INTEGER,           -- the oldest feed post it has gone past
+    backfill_end       INTEGER,           -- 1: the feed has nothing older
+    backfill_at        TEXT               -- its last turn on the page
 );
 
 CREATE TABLE IF NOT EXISTS page_representatives (
@@ -279,6 +285,10 @@ CREATE INDEX IF NOT EXISTS crawls_page ON crawls(page_url, started_at);
 
 _REASON_RANK = {"top": 1, "parent_of_page_reply": 2, "page_author": 3}
 
+# ``read_from`` of a post the history backfill read from the plugin feed's markup
+# (fbarchive.feedposts), in its normalised JSON
+FEED_READ = "plugin_feed"
+
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
@@ -380,10 +390,17 @@ class Store:
                            FROM posts""")
         self.db.commit()
 
+    # crawls of the history backfill (runs of mode 'backfill') are turns deep in a page's
+    # feed, not crawls of the page: whatever asks how a page's latest crawl went skips them
+    NOT_BACKFILL = "(run_id IS NULL OR run_id NOT IN (SELECT id FROM runs WHERE mode = 'backfill'))"
+
     # columns added after the first release; CREATE TABLE IF NOT EXISTS does not add them
     _ADDED_COLUMNS = {"posts": {"author_count": "INTEGER", "unavailable_at": "TEXT",
                                 "verified_at": "TEXT"},
-                      "pages": {"oldest_reached_ts": "INTEGER", "page_viewed_at": "TEXT"},
+                      "pages": {"oldest_reached_ts": "INTEGER", "page_viewed_at": "TEXT",
+                                "backfill_cursor": "TEXT", "backfill_cursor_at": "TEXT",
+                                "backfill_ts": "INTEGER", "backfill_end": "INTEGER",
+                                "backfill_at": "TEXT"},
                       "runs": {"loads": "INTEGER", "pages_skipped": "INTEGER"},
                       "crawls": {"loads": "INTEGER", "via": "TEXT"}}
 
@@ -511,7 +528,25 @@ class Store:
             norm = story
         else:
             old = json.loads(row["normalized_json"] or "{}")
-            if same_content(old, story):
+            from_feed, was_feed = (story.get("read_from") == FEED_READ,
+                                   old.get("read_from") == FEED_READ)
+            if from_feed and not was_feed:
+                # the feed's reading of a post read in full before adds nothing (its
+                # likes would even replace the reactions by type): only that it was
+                # seen, and where (a collaborative post, on another page's feed)
+                self.db.execute("UPDATE posts SET last_seen_at=? WHERE post_key=?", (now, key))
+                self.db.execute(
+                    """INSERT INTO post_pages(post_key, page_url, is_author, first_seen_at,
+                         last_seen_at) VALUES (?,?,?,?,?)
+                       ON CONFLICT(post_key, page_url) DO UPDATE SET last_seen_at=excluded.last_seen_at""",
+                    (key, page_url, is_author, now, now))
+                return "unchanged"
+            if was_feed and not from_feed:
+                # the first full read of a post the backfill read from the feed: the
+                # fuller reading replaces the feed's (its spacing, emoji, a missing
+                # link id differ), not an edit of the post
+                norm = story
+            elif same_content(old, story):
                 norm = enrich(old, story)
             else:
                 status = "changed"
@@ -895,7 +930,8 @@ class Store:
                 newest[url] = ts
         stops = dict(self.db.execute(
             """SELECT page_url, stop_reason FROM crawls WHERE id IN
-                 (SELECT max(id) FROM crawls WHERE status='ok' GROUP BY page_url)"""))
+                 (SELECT max(id) FROM crawls WHERE status='ok' AND """ + self.NOT_BACKFILL
+            + " GROUP BY page_url)"))
         return {url: (newest.get(url), stops.get(url)) for url in set(newest) | set(stops)}
 
     # the pages a logged-out crawl has read the plugin feed of: such a crawl's scrolls
@@ -903,6 +939,10 @@ class Store:
     # scrolls are the timeline's, which a page without a plugin feed has too.
     _FEED_READ = ("SELECT DISTINCT c.page_url FROM crawls c JOIN runs r ON r.id = c.run_id "
                   "WHERE r.account_id IS NULL AND c.scrolls > 0")
+
+    # … or whose plugin feed answered with posts, scrolled or not (the backfill's pages)
+    _FEED_ANSWERED = ("SELECT DISTINCT c.page_url FROM crawls c JOIN runs r ON r.id = c.run_id "
+                      "WHERE r.account_id IS NULL AND (c.scrolls > 0 OR c.posts_seen > 0)")
 
     def pages_with_feed(self) -> set[str]:
         """The pages whose plugin feed a logged-out crawl has read, ever. A later
@@ -914,6 +954,72 @@ class Store:
         """A logged-out crawl has read this page's plugin feed (see :meth:`pages_with_feed`)."""
         return self.db.execute(self._FEED_READ + " AND c.page_url=? LIMIT 1",
                                (page_url,)).fetchone() is not None
+
+    # --- the history backfill (backfill.py) ---------------------------------
+
+    def backfill_frontier(self, page_row) -> int | None:
+        """How far back the page's archive reaches: the oldest feed post the
+        backfill has gone past, or — before its first turn — where the daily crawl
+        got down to (:meth:`timeline_floor`, which skips an old pinned post).
+        None: nothing archived yet."""
+        if page_row["backfill_ts"]:
+            return int(page_row["backfill_ts"])
+        return self.timeline_floor(page_row["page_url"])
+
+    def backfill_pages(self, until_ts: int) -> list[tuple[sqlite3.Row, int | None]]:
+        """The active pages whose archive does not reach back to ``until_ts`` yet,
+        each with its frontier (:meth:`backfill_frontier`), the newest frontier
+        first — so the archive grows back evenly in time across the pages. Not the
+        pages whose feed has nothing older (``backfill_end``), nor the ones not
+        available, nor those whose plugin feed no crawl has read yet (no feed — a
+        personal profile, a page gone — or not crawled yet: the daily crawl tells).
+        Here a feed whose first answer held every post the crawl wanted counts as
+        read too (no scroll: :meth:`pages_with_feed` would leave it out)."""
+        rows = self.db.execute(
+            """SELECT p.*, group_concat(r.name, ', ') AS rep_names,
+                      group_concat(r.rep_id, ', ') AS rep_ids
+               FROM pages p
+               LEFT JOIN page_representatives pr ON pr.page_url = p.page_url
+               LEFT JOIN representatives r ON r.rep_id = pr.rep_id
+               WHERE p.active = 1 AND coalesce(p.backfill_end, 0) = 0
+                 AND coalesce(p.status, '') != 'unavailable'
+               GROUP BY p.page_url ORDER BY p.page_url""").fetchall()
+        fed = {r[0] for r in self.db.execute(self._FEED_ANSWERED)}
+        out = []
+        for r in rows:
+            if r["page_url"] not in fed:
+                continue
+            frontier = self.backfill_frontier(r)
+            if frontier is None or frontier > until_ts:
+                out.append((r, frontier))
+        out.sort(key=lambda rf: -(rf[1] if rf[1] is not None else float("inf")))
+        return out
+
+    def backfill_loads(self, since_iso: str) -> dict[str | None, int]:
+        """The Facebook loads the backfill has spent since then, per exit (``via``)."""
+        return {via: int(n or 0) for via, n in self.db.execute(
+            """SELECT c.via, sum(c.loads) FROM crawls c JOIN runs r ON r.id = c.run_id
+               WHERE r.mode = 'backfill' AND c.started_at >= ? GROUP BY c.via""",
+            (since_iso,))}
+
+    def last_pass(self) -> sqlite3.Row | None:
+        """The latest pass over the pages (mode ``run``), however it ended."""
+        return self.db.execute("SELECT * FROM runs WHERE mode='run' ORDER BY id DESC LIMIT 1"
+                               ).fetchone()
+
+    def backfill_progress(self, until_ts: int) -> dict:
+        """Where the backfill stands, for ``status``."""
+        active = self.db.execute("SELECT count(*) FROM pages WHERE active=1").fetchone()[0]
+        left = self.backfill_pages(until_ts)
+        fronts = sorted(f for _, f in left if f is not None)
+        return {"pages": active, "left": len(left),
+                "never": sum(1 for r, _ in left if not r["backfill_at"]),
+                "oldest_frontier": fronts[0] if fronts else None,
+                "median_frontier": fronts[len(fronts) // 2] if fronts else None,
+                "newest_frontier": fronts[-1] if fronts else None,
+                "posts_from_feed": self.db.execute(
+                    "SELECT count(DISTINCT post_key) FROM post_raw WHERE source='plugin'"
+                ).fetchone()[0]}
 
     def last_full_run(self) -> sqlite3.Row | None:
         """The latest crawl that covered every active page and finished ok

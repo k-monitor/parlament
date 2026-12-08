@@ -262,29 +262,78 @@ def html_page(payloads: list[dict], body: str = "", script: str = "") -> str:
 
 
 def plugin_feed_item(href: str, ts: int, *, name: str = PAGE_NAME, page_href: str = "",
-                     shared: tuple[str, int] | None = None) -> str:
-    """One post of the Page Plugin's timeline, in the plugin's "classic" markup:
-    the post's time (``data-utime``) inside its permalink. A shared post carries
-    the original's link and time deeper inside the same post."""
-    inner = ""
+                     shared: tuple[str, int] | None = None, like_dom: str | None = None,
+                     text: str = "Szöveg\nmásodik sor", photo: str | None = None,
+                     photo_src: str = "/img/feedphoto.jpg", card: tuple[str, str] | None = None,
+                     likes: int | None = 82, comments: int | None = 6,
+                     shares: int | None = None) -> str:
+    """One post of the Page Plugin's timeline, in the plugin's "classic" markup
+    as Facebook sends it (2026-12-08): a photo attachment above the header, the
+    header (the page's picture link, its name, the post's time — ``data-utime``
+    — inside its permalink), the text (``userContent``; the part behind
+    "Továbbiak" hidden but present), a shared post or link preview in an
+    attachment below it, and the like / comment / share footer, the like
+    button's DOM id (``like_dom``) being what the response's ``jsmods`` tie the
+    numeric post id to (:func:`plugin_renderer_body`). A shared post carries the
+    original's link and time deeper inside the same post."""
+    above = ""
+    if photo:
+        above = (f'<div class="_3x-2 _2p_a" data-ft="x"><div class="mtm"><div class="_2l7q">'
+                 f'<a href="https://www.facebook.com/photo.php?fbid={photo}&amp;set=a.1&amp;type=3">'
+                 f'<img class="_1p6f img" src="{photo_src}" alt=""></a></div></div></div>')
+    blocks = ["<p>" + para.replace("\n", "<br />") + "</p>" for para in text.split("\n\n")]
+    paras = "".join(blocks)
+    if len(blocks) > 1 and len(text) > 40:
+        # folded after the first paragraph: the rest is in the markup, hidden
+        paras = (f'<div class="text_exposed_root">{blocks[0]}<span class="text_exposed_hide">...'
+                 f'</span><div class="text_exposed_show">{"".join(blocks[1:])}</div>'
+                 f'<span class="text_exposed_hide"><span class="text_exposed_link">'
+                 f'<a class="see_more_link" href="{href}"><span class="see_more_link_inner">'
+                 f'Továbbiak</span></a></span></span></div>')
+    below = ""
     if shared:
-        inner = (f'<div class="mtm"><div class="_5r69"><span class="fcg">'
-                 f'<a href="{shared[0]}"><abbr data-utime="{shared[1]}">régebben</abbr></a>'
-                 f'</span><div class="_5pbx userContent">Megosztott eredeti</div></div></div>')
+        below = (f'<div class="_3x-2" data-ft="x"><div class="_5r69"><div class="mtm _5pcm">'
+                 f'<span class="fwb"><a href="https://www.facebook.com/masikoldal">Másik Oldal</a>'
+                 f'</span><span class="fcg"><a class="_5pcq" href="{shared[0]}">'
+                 f'<abbr data-utime="{shared[1]}" class="_5ptz">régebben</abbr></a></span>'
+                 f'<div class="mtm _5pco"><p>Megosztott eredeti</p></div></div></div></div>')
+    elif card:
+        target = "https://l.facebook.com/l.php?u=" + card[0].replace(":", "%3A").replace("/", "%2F")
+        below = (f'<div class="_3x-2" data-ft="x"><div class="mtm"><div class="_6m2 _1zpr clearfix">'
+                 f'<a href="{target}&amp;h=AT1" aria-label="{card[1]}"><div class="_6l-">'
+                 f'<img class="scaledImageFitWidth img" src="/img/card.jpg" alt=""></div></a>'
+                 f'<div class="_6m3"><div class="_6lz _6mb">pelda.hu</div><div class="_3n1k">'
+                 f'<div class="mbs _6m6"><a href="{target}">{card[1]}</a></div>'
+                 f'<div class="_6m7">Leírás</div></div></div></div></div></div>')
+    num = lambda n: "" if n is None else str(n)          # noqa: E731 — 0 shows no number
+    like_id = f' id="{like_dom}"' if like_dom else ""
     return (f'<div class="_4-u2 mbm _4mrt _5jmm _5pat" data-ft="&#123;&quot;fbfeed_location&quot;:50&#125;">'
-            f'<div class="_5pcr"><div class="clearfix"><a href="{page_href}?ref=embed_page">'
-            f'<img src="/img/avatar.jpg" alt=""></a><h5><a href="{page_href}?ref=embed_page">{name}</a>'
-            f'</h5><div class="_5pcp"><span class="_39g5"><a href="{href}" target="_blank">'
+            f'<div class="_3ccb"><div class="_5pcr userContentWrapper"><div class="_1dwg">{above}'
+            f'<div><div class="clearfix"><a class="_5pb8 _29h" title="{name}" href="{page_href}?ref=embed_page">'
+            f'<img src="/img/avatar.jpg" alt=""></a><div class="_6a"><div class="_2_79">{name}</div>'
+            f'<span class="_39g5"><a href="{href}" target="_blank">'
             f'<abbr data-utime="{ts}" class="timestamp"><span>3 órája</span></abbr></a></span></div>'
-            f'</div><div class="_5pbx userContent"><p>Szöveg<br/>második sor</p></div>{inner}'
-            f'<div class="_3x-2"><a href="{href}">82</a> <a href="{href}">6 hozzászólás</a></div></div></div>')
+            f'</div></div><div class="_5pbx userContent" data-testid="post_message">{paras}</div>{below}'
+            f'</div><div class="_2162"><table class="uiGrid"><tbody><tr>'
+            f'<td><span role="button" class="embeddedLikeButton"{like_id}><div title="Tetszik">'
+            f'<i></i>{num(likes) if likes else ""}</div></span></td>'
+            f'<td><a class="_29bd" href="{href}"><div title="Hozzászólás"><i></i>{num(comments) if comments else ""}</div></a></td>'
+            f'<td><a class="_29bd" href="/sharer/sharer.php?u=x"><div title="Megosztás"><i></i>{num(shares) if shares else ""}</div></a></td>'
+            f'</tr></tbody></table></div></div></div></div>')
 
 
 def plugin_renderer_body(items: list[str], *, cursor: str | None = None, no_more: bool = False,
-                         module: str = "PluginTabLoadMore") -> str:
+                         module: str = "PluginTabLoadMore",
+                         likes: list[tuple[str, str, str]] | None = None,
+                         hashed: bool = False) -> str:
     """``/platform/plugin/tab/renderer/``'s answer: ``for (;;);`` + JSON holding the
     feed's markup, and the cursor of the next page (or "no more") as a jsmods call.
-    Facebook names the module with a ``@<hash>`` suffix on later pages."""
+    Facebook names the module with a ``@<hash>`` suffix on later pages. ``likes``:
+    ``(like button DOM id, page id, post id)`` of the posts, set up as Facebook
+    does (an element handle in ``elements``, ``PluginFeedLikeButton`` with
+    ``"S:_I<page id>:<post id>:<post id>"``). ``hashed``: the element names in
+    ``elements`` and the like button's module carry an ``@<hash>`` suffix too, the
+    references to them do not (some answers since 2026-12-08)."""
     markup = ('<div class="_2ph-"><div class="_10b6"><div class="_5pcb" data-testid="newsFeedStream">'
               '<div role="feed">' + "".join(items) + '</div></div></div></div>')
     require = []
@@ -293,6 +342,13 @@ def plugin_renderer_body(items: list[str], *, cursor: str | None = None, no_more
     if no_more:
         require.append([module, "noMoreContent", [], []])
     require.append(["FeedTrackingAsync", "init", [], []])
+    elements = []
+    for i, (dom, page_id, post_id) in enumerate(likes or []):
+        handle = f"__elem_de92090e_1_{i}_xx"
+        elements.append([handle + ("@e8d21bd439ddabd8a7c8895cbb2230be" if hashed else ""), dom, 1])
+        require.append(["PluginFeedLikeButton" + ("@878e2816bec5" if hashed else ""),
+                        "loggedOutLikeButton", [handle],
+                        [f"S:_I{page_id}:{post_id}:{post_id}", 23, {"__m": handle}]])
     body = {"__ar": 1, "rid": "x", "payload": {"content": {"context": {}, "markup": {"__html": markup}}},
-            "jsmods": {"require": require}}
+            "jsmods": {"require": require, "elements": elements}}
     return "for (;;);" + json.dumps(body, ensure_ascii=False).replace("<", "\\u003C")

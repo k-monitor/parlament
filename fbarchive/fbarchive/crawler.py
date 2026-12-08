@@ -964,6 +964,164 @@ class Crawler:
                                              .strftime("%Y%m%dT%H%M%SZ") + ".png")))
         return "ok"
 
+    # --- the history backfill (fbarchive/backfill.py runs it) ------------------------
+
+    def backfill_page(self, page_row, run_id: int | None, until_ts: int, *,
+                      max_requests: int, keep_going=lambda: True) -> PageResult:
+        """One turn of the history backfill on a page, logged out: read its plugin
+        feed on from where the last turn stopped (the saved cursor; from the newest
+        post on the page's first turn, or when the cursor no longer answers) and
+        store each post not archived yet from the feed's own markup
+        (:mod:`fbarchive.feedposts`: five posts a load, no post page opened). After
+        every feed page the position is saved, so a turn can end anywhere: after
+        ``max_requests`` feed requests, when ``keep_going()`` says no (the exit's
+        day budget, the next pass), once two posts in a row are older than
+        ``until_ts``, or at the end of the feed.
+
+        The page's own crawl state (``last_crawled_at``, ``status``…) is left
+        alone: that is the daily crawl's. Posts younger than
+        ``backfill_min_age_s`` are left to the daily crawl too, which opens each
+        new post's page for its comments."""
+        url = page_row["page_url"]
+        res = PageResult()
+        crawl_id = self.store.start_crawl(run_id, url, self.via)
+        self._loads0 = self.pacer.loads
+        try:
+            self._backfill(page_row, res, until_ts, max_requests, keep_going)
+        except (LoginRequired, TemporarilyBlocked) as e:
+            res.status, res.error = "blocked", f"{type(e).__name__}: {e}"
+            res.loads = self.pacer.loads - self._loads0
+            self._finish(crawl_id, res)
+            raise
+        except Exception as e:                       # noqa: BLE001 — the next page still runs
+            logger.exception("%s: backfill turn failed", url)
+            res.status, res.error = "error", f"{type(e).__name__}: {e}"
+        self.store.update_page(url, backfill_at=now_iso())
+        res.loads = self.pacer.loads - self._loads0
+        self._finish(crawl_id, res)
+        return res
+
+    def _backfill(self, page_row, res: PageResult, until_ts: int, max_requests: int,
+                  keep_going) -> None:
+        from .feedposts import parse_feed_posts, raw_of, story_for_store
+        if not self.anonymous:
+            raise RuntimeError("the history backfill reads the plugin feed: logged out only")
+        url = page_row["page_url"]
+        cfg = self.cfg
+        page_ids = {i for i in (page_row["fb_id"], page_row["delegate_page_id"]) if i}
+        known = self.store.known_posts(url)
+        locate = _Locator(self.store.post_locators(url))
+        youngest = time.time() - cfg.backfill_min_age_s
+        cursor = page_row["backfill_cursor"]
+        frontier = self.store.backfill_frontier(page_row)
+        feed = fp = None
+        if cursor:
+            try:
+                feed, fp = self.plugin_tab.resume(url, cursor)
+            except PluginUnavailable as e:
+                logger.warning("%s: the backfill's saved feed position (from %s) no longer "
+                               "answers (%s); reading the feed again from the newest post",
+                               url, page_row["backfill_cursor_at"], e)
+                self.store.update_page(url, backfill_cursor=None, backfill_cursor_at=None)
+                self.store.commit()
+        if feed is None:
+            try:
+                feed, fp, _text = self.plugin_tab.open(url)
+            except PluginUnavailable as e:
+                logger.warning("%s: %s; nothing to backfill from", url, e)
+                res.stop_reason = "no_plugin"
+                return
+        logger.info("%s: backfill from %s (%s), back to %s", url,
+                    ts_iso(frontier) if frontier else "the newest post",
+                    "saved position" if feed.variant == "resumed" else "the top", ts_iso(until_ts))
+        older = 0
+        tab_page = self.plugin_tab.page
+        post_tab = None
+        try:
+            for idx in itertools.count(1):
+                res.scrolls = idx
+                try:
+                    posts = parse_feed_posts(feed.last_text, feed.base)
+                except Exception as e:                  # noqa: BLE001 — a markup Facebook changed
+                    logger.warning("%s: the feed's posts could not be read (%s); opening them "
+                                   "one by one", url, e)
+                    posts = [{"post_key": None, "url": en.url, "created_ts": en.ts}
+                             for en in fp.entries]
+                for p in posts:
+                    ts = p.get("created_ts")
+                    if ts and ts < until_ts:
+                        older += 1              # (one may be an old pinned post on top)
+                        if older >= 2:
+                            res.stop_reason = "until"
+                            break
+                        continue
+                    older = 0
+                    if ts and ts > youngest:
+                        continue                # the daily crawl's, with its comments
+                    entry = FeedEntry(url=p.get("url") or "", ts=ts or 0)
+                    if (p.get("post_key") and p["post_key"] in known) or locate.find(entry):
+                        res.posts_seen += 1
+                        continue
+                    if not p.get("post_key"):
+                        # no id for it in the feed's answer: its own page, as the daily crawl does
+                        if post_tab is None:
+                            post_tab = self.session.new_page()
+                        self.session.pause(cfg.permalink_delay, post_tab)
+                        stop = _StopState(backfill=True)
+                        self._fetch_new_post(post_tab, url, entry, locate, page_ids, stop, res,
+                                             None)
+                        continue
+                    status = self.store.upsert_post(url, story_for_store(p), raw_of(p),
+                                                    source="plugin", page_ids=page_ids)
+                    res.posts_seen += 1
+                    if status == "new":
+                        res.posts_new += 1
+                    known[p["post_key"]] = ts
+                    locate.add(p["post_key"], p.get("url"), ts)
+                # where the feed now stands: its last post (the feed is newest first, but
+                # for a pinned post on top) — saved with the cursor of the next five
+                if fp.entries:
+                    frontier = min(frontier or fp.entries[-1].ts, fp.entries[-1].ts)
+                done = res.stop_reason == "until"
+                self.store.update_page(url, backfill_ts=frontier,
+                                       backfill_cursor=None if done else fp.cursor,
+                                       backfill_cursor_at=now_iso(),
+                                       backfill_end=1 if not fp.cursor and not done else 0)
+                self.store.commit()
+                if done:
+                    break
+                if not fp.cursor:
+                    res.stop_reason = "end_of_timeline"
+                    break
+                if idx >= max_requests:
+                    res.stop_reason = "step"
+                    break
+                if not keep_going():
+                    res.stop_reason = "budget"
+                    break
+                self.session.pause(cfg.scroll_delay, tab_page)
+                try:
+                    fp, _text = feed.next(fp.cursor)
+                except PluginUnavailable as e:
+                    logger.warning("%s: %s; the backfill goes on from here next time", url, e)
+                    res.stop_reason = "plugin_failed"
+                    break
+        finally:
+            if post_tab is not None:
+                try:
+                    post_tab.close()
+                except Exception:                       # noqa: BLE001
+                    pass
+        if cfg.media != "off":
+            res.media_downloaded += download_pending(self.store, self.session.fetch,
+                                                     self.paths.media, page_url=url)
+        self.store.commit()
+        logger.info("%s: backfill turn: %d feed page(s), %d new post(s), %d already archived, "
+                    "%d files, %d loads (%s); now back to %s", url, res.scrolls, res.posts_new,
+                    res.posts_seen - res.posts_new, res.media_downloaded,
+                    self.pacer.loads - self._loads0, res.stop_reason,
+                    ts_iso(frontier) if frontier else "?")
+
     def verify_page(self, page_row, *, days: float, limit: int, run_id: int | None = None) -> PageResult:
         """Re-open recent archived posts one by one to notice deletions and silent
         edits the timeline crawl would miss (an edited post the timeline no longer

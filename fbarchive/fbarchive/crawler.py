@@ -1034,7 +1034,7 @@ class Crawler:
         logger.info("%s: backfill from %s (%s), back to %s", url,
                     ts_iso(frontier) if frontier else "the newest post",
                     "saved position" if feed.variant == "resumed" else "the top", ts_iso(until_ts))
-        older = 0
+        older = young = 0
         tab_page = self.plugin_tab.page
         post_tab = None
         try:
@@ -1057,6 +1057,7 @@ class Crawler:
                         continue
                     older = 0
                     if ts and ts > youngest:
+                        young += 1
                         continue                # the daily crawl's, with its comments
                     entry = FeedEntry(url=p.get("url") or "", ts=ts or 0)
                     if (p.get("post_key") and p["post_key"] in known) or locate.find(entry):
@@ -1117,8 +1118,9 @@ class Crawler:
                                                      self.paths.media, page_url=url)
         self.store.commit()
         logger.info("%s: backfill turn: %d feed page(s), %d new post(s), %d already archived, "
-                    "%d files, %d loads (%s); now back to %s", url, res.scrolls, res.posts_new,
-                    res.posts_seen - res.posts_new, res.media_downloaded,
+                    "%d younger than %g days (left to the daily crawl), %d files, %d loads (%s); "
+                    "now back to %s", url, res.scrolls, res.posts_new, res.posts_seen - res.posts_new,
+                    young, cfg.backfill_min_age_s / 86400, res.media_downloaded,
                     self.pacer.loads - self._loads0, res.stop_reason,
                     ts_iso(frontier) if frontier else "?")
 

@@ -921,7 +921,9 @@ _LAW_CHANGE_TABLES = ("amendment_point", "amendment_doc", "bill_evolution",
 # table from before gets them in place.
 _LAW_CHANGE_ADDED_COLUMNS = (("law_change", "after_units", "TEXT"),
                              ("law_change", "anchor", "TEXT"),
-                             ("bill_evolution", "provision_from", "TEXT"))
+                             ("bill_evolution", "provision_from", "TEXT"),
+                             ("law_change_law", "includes_json", "TEXT"),
+                             ("law_change", "before_units", "TEXT"))
 
 
 def _ensure_law_change_tables(conn: sqlite3.Connection) -> None:
@@ -983,25 +985,27 @@ def load_law_changes(conn: sqlite3.Connection, registry: dict) -> int:
             cur = conn.execute(
                 """INSERT INTO law_change_law(bill_id, period_number, ord, doc_id,
                        title, abbr, url, method, base_version, base_from, base_to,
-                       target_version, target_from, target_to)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       target_version, target_from, target_to, includes_json)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (bid, period, i, law.get("docId"), law.get("title"), law.get("abbr"),
                  law.get("url"), law.get("method"), base.get("version"),
                  base.get("from"), base.get("to"), target.get("version"),
-                 target.get("from"), target.get("to")))
+                 target.get("from"), target.get("to"), _json_or_none(law.get("includes"))))
             law_id = cur.lastrowid
             conn.executemany(
                 """INSERT INTO law_change(law_id, bill_id, period_number, ord, jh, ref,
                        ops, provisions, before_text, after_text, url, after_units,
-                       anchor)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       anchor, before_units)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 [(law_id, bid, period, j, c.get("jh"), c.get("ref"),
                   ",".join(c.get("ops") or []),
                   json.dumps(c.get("provisions") or [], ensure_ascii=False),
                   c.get("before"), c.get("after"), c.get("url"),
                   # [] is an answer (the unit is gone), not a missing one
                   json.dumps(c["afterUnits"], ensure_ascii=False)
-                  if c.get("afterUnits") is not None else None, c.get("anchor"))
+                  if c.get("afterUnits") is not None else None, c.get("anchor"),
+                  json.dumps(c["beforeUnits"], ensure_ascii=False)
+                  if c.get("beforeUnits") is not None else None)
                  for j, c in enumerate(law.get("changes") or [])])
         conn.executemany(
             """INSERT INTO law_change_unresolved(bill_id, period_number, ord, provision,

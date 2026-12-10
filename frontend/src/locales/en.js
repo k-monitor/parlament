@@ -1230,6 +1230,7 @@ export default {
     count: '{n} provision(s)',
     statesNjt: 'Compared: the text in force from {from} and from {to}.',
     stateComputed: 'Compared with the text in force from {from}.',
+    includes: 'The bills Parliament has already passed but njt.hu does not carry yet were applied to it first:',
     openNjt: 'The law on njt.hu',
     openUnit: 'This provision on njt.hu',
     byAct: 'amended by {act} {provisions}',

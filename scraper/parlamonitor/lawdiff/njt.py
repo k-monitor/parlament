@@ -60,13 +60,21 @@ EMPTY_RETRY_WAIT = 10.0
 #    are units; a § body njt
 #    numbers internally ("886") is addressed as the §'s ``@BE0``, a chapter's
 #    title as the chapter's ``@CIM``; ids are canonical (``canonical``).
-PARSE_VERSION = 11
+# 17: preamble paragraphs (``PB<n>``) and annexes (``ME<n>``: the annex's
+#    label, title, points and free text) are units; an annex's points are
+#    addressed by their labels (``ME16@MP3@MP3.1``), as njt's own ids flatten
+#    some of them.
+PARSE_VERSION = 17
 
+# An annex: its label ("16. melléklet a 2022. évi XXI. törvényhez"), title,
+# parts ("I."), numbered points ("3.", "3.1.") and lettered ones ("a)").
+ANNEX_CLASSES = frozenset({"mellekletCimke", "mellekletTitle", "mellekletTagolo",
+                           "mellekletPont", "mellekletBetusPont", "mellekletSzelet"})
 NODE_CLASSES = frozenset({
     "szakasz", "bekezdesNyito", "betusPontNyito", "szamosPontNyito",
     "ketbetusAlPont", "betusAlPont", "bekezdesZaro", "pontZaro", "alcim", "fejezet",
     "tagoloCim", "tagolo", "focim", "focimCim", "konyv", "konyvcim",
-    "fejezetCim", "resz", "reszcim", "preambulum"})
+    "fejezetCim", "resz", "reszcim", "preambulum", "preambulumbekezdes"}) | ANNEX_CLASSES
 _POINT_CLASSES = frozenset({"bekezdesNyito", "betusPontNyito", "szamosPontNyito"})
 # A heading's title is the unit after it, with no id of its own.
 _TITLE_OF = {"fejezetCim": "fejezet", "reszcim": "resz", "focimCim": "focim",
@@ -190,10 +198,12 @@ class _LawParser(HTMLParser):
         elif tag == "div":
             ident = a.get("id") or ""
             unit_cls = cls & NODE_CLASSES
-            if not unit_cls and "szelet" in cls and (self._pending_jh or "").startswith("SZ"):
+            if not unit_cls and "szelet" in cls:
                 # some laws set their provisions as "slices" (Mttv. 203. §);
-                # an annex's slices have numbers or "RR…" ids and stay out
-                unit_cls = {_slice_class(self._pending_jh)}
+                # an annex's free text is slices too, with numbers or "RR…"
+                # ids — kept for now, and only where an annex runs (`parse`)
+                pj = self._pending_jh or ""
+                unit_cls = {_slice_class(pj) if pj.startswith("SZ") else "szelet"}
             if unit_cls and ident.startswith("sc"):
                 self._unit = {"jh": self._pending_jh, "cls": next(iter(unit_cls)),
                               "text": [], "label": [], "fn": [], "sc": ident}
@@ -297,6 +307,18 @@ def parse(page: str, blocks: str = "") -> dict:
     raw = list(main.raw_units)
     if blocks.strip():
         raw += _feed(blocks).raw_units
+    # A slice without a § id is an annex's free text when an annex runs
+    # (its heading, paragraphs, lists — the Tpt. 3. számú melléklete is all
+    # slices); elsewhere it is not the law's text.
+    kept, in_annex = [], False
+    for r in raw:
+        if r["cls"] == "szelet":
+            if in_annex:
+                kept.append({**r, "cls": "mellekletSzelet"})
+            continue
+        in_annex = r["cls"] in ANNEX_CLASSES
+        kept.append(r)
+    raw = kept
 
     units: list[dict] = []
     last_jh = None
@@ -346,7 +368,79 @@ def parse(page: str, blocks: str = "") -> dict:
         if raw_jh and raw_jh != jh:
             unit["anchor"] = raw_jh      # what the page itself calls it
         units.append(unit)
+    _annex_ids(units)
     return {"title": main.title, "units": units}
+
+
+_ROMAN_LABEL = re.compile(r"^([IVXLCDM]+)\.$")
+# A point's label at the head of an annex's free text: "7.25. ", "25. ",
+# "3a. ", "a) ", "aa) ", a part's "I. " — not a year ("2026. január"), which has
+# four digits, nor a lettered heading ("C. "), which a roman one-letter
+# numeral would be read as.
+_SLICE_LABEL = re.compile(r"^(\d{1,3}(?:\.\d{1,3})*(?:[a-z]|/[A-Z])?\.|[a-z]{1,3}\)|(?:[IVX]+|[IVXLCDM]{2,})\.)"
+                          r"(?:\s+|$)")
+_NUMBERED_LABEL = re.compile(r"^(\d+[a-z]?(?:/[A-Za-z])?(?:\.\d+[a-z]?)*)\.$")
+_LETTERED_LABEL = re.compile(r"^([a-z]{1,3})\)$")
+
+
+def _annex_part(label: str) -> tuple[int, str] | None:
+    """An annex unit's place under its annex, from its label: a part ("II.")
+    is the top level, a numbered point ("3.", "3.1.") one level deeper per
+    number, a lettered point ("a)", "ba)") under those."""
+    m = _ROMAN_LABEL.match(label)
+    if m:
+        return 0, f"RE{m.group(1)}"
+    m = _NUMBERED_LABEL.match(label)
+    if m:
+        num = m.group(1).replace("/", "")
+        return 1 + num.count("."), f"MP{num.upper()}"
+    m = _LETTERED_LABEL.match(label)
+    if m:
+        return 9 + len(m.group(1)), f"MP{m.group(1).upper()}"
+    return None
+
+
+def _annex_ids(units: list[dict]) -> None:
+    """Address an annex's units by their labels, as a bill cites them —
+    ``ME16@MP3@MP3.1`` for "16. melléklet 3.1. pont", ``ME1@REII@MP3`` for
+    "1. melléklet II. pont 3. alpont", ``ME16@CIM`` for its title. njt's own
+    ids file some nested points flat (``ME16@MP3.1``) and others with stray
+    dots (``ME2@MP1.@MP1.14.@MPA``); the page's id stays the unit's
+    ``anchor``. A unit with no label of its own keeps njt's id."""
+    annex, stack, free = None, [], 0
+    for u in units:
+        if u["cls"] not in ANNEX_CLASSES:
+            annex = None
+            continue
+        raw = u.get("anchor") or u["jh"] or ""
+        if u["cls"] == "mellekletCimke":
+            annex = "ME" + re.sub(r"[^0-9A-Z]", "", raw.split("@")[0][2:])     # "ME3/B." → "ME3B"
+            stack, free = [], 0
+            u["jh"] = annex
+        elif annex is None:
+            continue
+        elif u["cls"] == "mellekletTitle":
+            u["jh"] = f"{annex}@CIM"
+        elif u["cls"] == "mellekletSzelet" and not _SLICE_LABEL.match(u["text"]):
+            # free text: part of the numbered point it follows (or of the
+            # annex) — after lettered points it is that point's closing words
+            free += 1
+            u["jh"] = "@".join([annex] + [p for lvl, p in stack if lvl < 10] + [f"SZL{free}"])
+        else:
+            if u["cls"] == "mellekletSzelet":
+                # a point the annex sets as free text ("7.25. a dízelüzemű …",
+                # the Szja's 1. melléklet): its number is its label
+                m = _SLICE_LABEL.match(u["text"])
+                u["label"], u["text"] = m.group(1), u["text"][m.end():]
+            place = _annex_part(u["label"])
+            if place is None:
+                continue
+            while stack and stack[-1][0] >= place[0]:
+                stack.pop()
+            stack.append(place)
+            u["jh"] = "@".join([annex] + [p for _, p in stack])
+        if raw and raw != u["jh"]:
+            u["anchor"] = raw
 
 
 def canonical(jh: str | None) -> str | None:
@@ -387,22 +481,45 @@ def flatten(units: list[dict], jh: str) -> str:
     nothing but labels left reads as empty: a repealed § is gone, and one
     whose number is refilled is new."""
     sub = subtree(units, jh)
-    # a chapter's number is its text ("III. Fejezet"): it stays when the
-    # chapter is repealed, as a § keeps its bare number
-    if not any(u["text"] for u in sub if u["cls"] != "fejezet"):
+    # a chapter's number is its text ("III. Fejezet"), and an annex's label
+    # ("3. számú melléklet a … törvényhez"): it stays when the chapter or
+    # annex is repealed, as a § keeps its bare number
+    if not any(u["text"] for u in sub if u["cls"] not in ("fejezet", "mellekletCimke")):
         return ""
     parts = [f"{u['label']} {u['text']}".strip() for u in sub
              if u["text"] or (u["cls"] == "szakasz" and u["label"])]
     return re.sub(r"\s+", " ", " ".join(parts)).strip()
 
 
-_LABEL_PARTS = re.compile(r"^(SZ|BE|PO|AP|FE|AC|RE)((?:\d+:)?\d*)([A-Z]*)$")
+_LABEL_PARTS = re.compile(r"^(SZ|BE|PO|AP|FE|AC|RE)((?:\d+:)?\d*(?:\.\d+)*)([A-Z]*)$")
+
+
+def _annex_label(parts: list[str]) -> str:
+    """``ME16@MP3@MP3.1`` → ``16. melléklet 3. pont 3.1. alpont``."""
+    num = re.sub(r"^(\d+)([A-Z])$", r"\1/\2", parts[0][2:])     # "4A" → "4/A"
+    out = [f"{num}. melléklet" if num else "melléklet"]
+    points = 0
+    for part in parts[1:]:
+        if part == "CIM":
+            out.append("címe")
+        elif part.startswith("RE"):
+            out.append(f"{part[2:]}. pont")
+            points += 1
+        elif part.startswith("MP"):
+            lab = part[2:]
+            word = "pont" if not points else "alpont"
+            out.append(f"{lab.lower()}) {word}" if lab.isalpha() else f"{lab.lower()}. {word}")
+            points += 1
+    return " ".join(out)
 
 
 def unit_label(jh: str) -> str:
     """Human label of a unit id: ``SZ14D@BE4A@POB`` → ``14/D. § (4a) bekezdés b) pont``."""
+    parts = (jh or "").split("@")
+    if re.fullmatch(r"ME[0-9A-Z]*", parts[0]):
+        return _annex_label(parts)
     out = []
-    for part in (jh or "").split("@"):
+    for part in parts:
         if part == "ZARO":
             out.append("záró szövegrész")
             continue
@@ -411,6 +528,9 @@ def unit_label(jh: str) -> str:
             continue
         if part == "PR":
             out.append("preambulum")
+            continue
+        if re.fullmatch(r"PB\d+", part):
+            out.append(f"[{part[2:]}] preambulumbekezdés")
             continue
         if re.fullmatch(r"TA\d+", part):      # a subtitle without a number
             out.append("alcím")
@@ -438,7 +558,8 @@ def unit_label(jh: str) -> str:
         elif kind == "AP":
             out.append(f"{num}. alpont" if num else f"{let.lower()}) alpont")
         elif kind == "FE":
-            out.append(f"{let}. Fejezet")
+            # "II/B. Fejezet" is filed as FEIIB: a letter no roman numeral has
+            out.append(f"{re.sub(r'^([IVXLCDM]+)([ABEFGHJKNOPQRSTUWYZ])$', r'\1/\2', let)}. Fejezet")
         elif kind == "AC":
             out.append(f"{num}{'/' + let if let else ''}. alcím")
         elif kind == "RE":
@@ -670,6 +791,25 @@ def latest_version(versions: list[dict]) -> dict | None:
     already promulgated is in force."""
     vs = real_versions(versions)
     return max(vs, key=lambda v: (v.get("comingIntoForce") or "", v["version"])) if vs else None
+
+
+# The day njt files a state under when its start is not known yet: amendments
+# promulgated to start on a day still to be set (by a decree, by a treaty's
+# entry into force) — a state that may never come.
+UNSCHEDULED = "3000-"
+
+
+def newest_scheduled(versions: list[dict]) -> dict | None:
+    """The future-most state with a real start date: the law as it will read
+    once every amendment already scheduled is in force. A bill still in
+    Parliament is drafted against that text, not against njt's
+    ``3000-01-01`` state, which also carries amendments whose start is still
+    unknown (and has, say, repealed a paragraph the bill amends)."""
+    vs = [v for v in real_versions(versions)
+          if not (v.get("comingIntoForce") or "").startswith(UNSCHEDULED)]
+    if not vs:
+        return latest_version(versions)
+    return max(vs, key=lambda v: (v.get("comingIntoForce") or "", v["version"]))
 
 
 def version_on(versions: list[dict], day: str) -> dict | None:

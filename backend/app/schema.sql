@@ -494,7 +494,9 @@ CREATE TABLE law_change_law (           -- one amended law of a bill
     url            TEXT,
     method         TEXT,                -- 'njt' (official time states) | 'computed'
     base_version   INTEGER, base_from TEXT, base_to TEXT,        -- the state compared from
-    target_version INTEGER, target_from TEXT, target_to TEXT     -- njt: the state compared to
+    target_version INTEGER, target_from TEXT, target_to TEXT,    -- njt: the state compared to
+    includes_json  TEXT                 -- computed: the passed bills not in njt yet that were
+                                        -- applied to that state first ([{billId, number, act}])
 );
 CREATE INDEX idx_law_change_law_bill ON law_change_law(bill_id);
 -- "Which bills change this law?" — the way in from a law rather than a bill.
@@ -515,8 +517,10 @@ CREATE TABLE law_change (               -- one changed provision of that law
     url           TEXT,                 -- the unit on njt.hu
     after_units   TEXT,                 -- JSON [[jh, cls, label, text], …]: the unit and
                                         -- everything under it as it would read
-    anchor        TEXT                  -- a unit new to the law: the unit of the base
+    anchor        TEXT,                 -- a unit new to the law: the unit of the base
                                         -- text it follows ("" = before the first)
+    before_units  TEXT                  -- JSON, like after_units: the unit as a passed bill
+                                        -- (includes_json) left it, when not as njt has it
 );
 CREATE INDEX idx_law_change_law ON law_change(law_id);
 CREATE INDEX idx_law_change_bill_id ON law_change(bill_id);

@@ -40,3 +40,5 @@ captures/
 data/
 # Derived NLP-experimentation exports (regenerable via backend/export_nlp_datasets.py)
 exports/
+backend/csv
+fbarchive/fbdata

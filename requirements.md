@@ -2618,9 +2618,11 @@ reader actually brings to a bill page.
     fold the text away from the changes (each fold opening on click). The text
     is the njt state the changes were read against. A provision the machine
     rebuilt from a pending bill's own wording whole (a § or a paragraph with
-    points of its own) has no layout to show, so it reads as one run of text
-    and says so (TRUST-1); a single paragraph, point or title reworded keeps
-    its place and label.
+    points of its own) is laid out from the labels its quote's lines open with
+    — each paragraph, point, sub-point and closing text on its own, as the law
+    will read; one whose quote cannot be read that surely reads as one run of
+    text and says so (TRUST-1). A single paragraph, point or title reworded
+    keeps its place and label.
 - **BILL-15 (SHOULD).** The detail view shows **how the bill changed on its way
   through the House**: the text as submitted against the latest egységes
   javaslat — Parliament's own consolidation of the bill with the adopted

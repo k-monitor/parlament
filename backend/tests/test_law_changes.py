@@ -194,9 +194,12 @@ def test_a_db_from_before_the_full_view_gets_its_columns_in_place(lc_db):
     c.execute("DROP TABLE law_text")
     c.execute("ALTER TABLE law_change DROP COLUMN after_units")
     c.execute("ALTER TABLE law_change DROP COLUMN anchor")
+    c.execute("ALTER TABLE law_change DROP COLUMN before_units")
+    c.execute("ALTER TABLE law_change_law DROP COLUMN includes_json")
     loader.load_law_changes(c, _law_changes_registry())
     c.close()
     assert _q(lc_db, "SELECT anchor FROM law_change ORDER BY ord") == [(None,), ("SZ26@BE4",)]
+    assert _q(lc_db, "SELECT includes_json FROM law_change_law") == [(None,)]
     assert _q(lc_db, "SELECT COUNT(*) FROM law_text")[0][0] == 0
 
 
@@ -336,6 +339,29 @@ def test_full_text_flag_and_endpoint(lc_client):
     assert mod["op"] == "mod" and mod["label"] == "(4)" and ["ins", "törvényes "] in mod["diff"]
     (new,) = r["blocks"][3]["units"]
     assert new["op"] == "ins" and new["diff"] == [["ins", "A helyettest a miniszter bízza meg."]]
+
+
+def test_a_base_with_passed_bills_applied_first(lc_client, lc_db):
+    """A pending bill applied on top of the bills passed but not in njt yet:
+    the law names them, and a unit one of them rewrote shows this bill's
+    change from that bill's text, not from njt's."""
+    reg = _law_changes_registry()
+    law = reg["data"][0]["laws"][0]
+    law["includes"] = [{"billId": "bill-uuid-2", "number": "T/914", "act": None}]
+    law["changes"][0]["before"] = "(4) A főigazgató felel a centrum gazdálkodásáért."
+    law["changes"][0]["beforeUnits"] = [["SZ26@BE4", "bekezdesNyito", "(4)",
+                                         "A főigazgató felel a centrum gazdálkodásáért."]]
+    c = loader.connect(lc_db)
+    loader.load_law_changes(c, reg)
+    c.close()
+    r = lc_client.get("/api/v1/bills/bill-uuid-1/changes").json()
+    assert r["laws"][0]["includes"] == law["includes"]
+    full = lc_client.get("/api/v1/bills/bill-uuid-1/changes/full",
+                         params={"law": "2019-80-00-00"}).json()
+    assert full["law"]["includes"] == law["includes"]
+    (mod,) = full["blocks"][2]["units"]
+    assert ["del", "gazdálkodásáért."] in mod["diff"]
+    assert ["ins", "törvényes működéséért."] in mod["diff"]
 
 
 def test_full_view_unavailable_without_the_text(lc_client, lc_db):

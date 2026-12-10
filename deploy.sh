@@ -67,8 +67,17 @@ else
 fi
 
 # --- pick a compose command (runs caddy / init / sync) ----------------------
+# On podman, prefer the podman-compose binary over `podman compose`. The latter
+# is only a wrapper: it runs the FIRST provider it finds, which is the
+# docker-compose plugin whenever one is installed. docker-compose refuses to use
+# a project network podman-compose created, because that network lacks its
+# com.docker.compose.* labels ("network parlament_default was found but has
+# incorrect label"), and init fails before the swap starts. podman-compose
+# accepts a network made by either provider, so it is the safe default.
 if [ -n "${COMPOSE:-}" ]; then
   :
+elif [ "$ENGINE" = "podman" ] && command -v podman-compose >/dev/null 2>&1; then
+  COMPOSE="podman-compose"
 elif [ "$ENGINE" = "podman" ] && podman compose version >/dev/null 2>&1; then
   COMPOSE="podman compose"
 elif command -v podman-compose >/dev/null 2>&1; then

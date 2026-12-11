@@ -8,8 +8,13 @@ predating the load_state bookkeeping degrades to a full rebuild.
 
 from __future__ import annotations
 
+import errno
 import json
+import os
+import shutil
 import sqlite3
+
+import pytest
 
 from app import loader
 
@@ -372,3 +377,77 @@ def test_update_reloads_changed_minutes_only(data_dir, db_path):
     assert "teljesen új mondattal" in texts[2]
     # A reload replaces, never duplicates (ING-4).
     assert _count(db_path, "SELECT COUNT(*) FROM committee_speech") == 3
+
+
+def _add_sitting(data_dir):
+    new = _session_record(session="43002", sitting=2, date="2026-05-16")
+    (data_dir / "processed" / "43002-session.json").write_text(
+        json.dumps(new, ensure_ascii=False))
+
+
+def test_update_refuses_snapshot_without_room_and_leaves_live_db(
+        data_dir, db_path, monkeypatch):
+    """Too little free space for the snapshot copy fails up front with a message
+    that says how much is missing, instead of SQLite's bare "disk is full" after
+    writing GBs, and the live DB is untouched."""
+    _add_sitting(data_dir)
+    before = db_path.stat().st_mtime_ns
+    usage = shutil.disk_usage(db_path.parent)
+    monkeypatch.setattr(loader.shutil, "disk_usage",
+                        lambda _p: usage._replace(free=db_path.stat().st_size - 1))
+
+    with pytest.raises(OSError) as err:
+        loader.update_database(data_dir, db_path)
+
+    assert err.value.errno == errno.ENOSPC
+    assert "GB free" in str(err.value)
+    assert db_path.stat().st_mtime_ns == before
+    assert not db_path.with_suffix(db_path.suffix + ".building").exists()
+
+
+def test_failed_snapshot_deletes_its_partial_copy(data_dir, db_path, monkeypatch):
+    """A copy that fails part-way (in production: SQLITE_FULL) must not leave a
+    DB-sized partial file behind until the next run clears it."""
+    _add_sitting(data_dir)
+    real_connect = loader.connect
+
+    def closed_target(path):
+        c = real_connect(path)
+        c.execute("CREATE TABLE half_written (x)")  # make sure the file exists
+        c.commit()
+        c.close()
+        return c
+
+    monkeypatch.setattr(loader, "connect", closed_target)
+    with pytest.raises(sqlite3.ProgrammingError):
+        loader.update_database(data_dir, db_path)
+
+    tmp = db_path.with_suffix(db_path.suffix + ".building")
+    assert not tmp.exists()
+    assert _count(db_path, "SELECT COUNT(*) FROM session") == 1
+
+
+def test_idle_worker_releases_swapped_out_db(db_path, monkeypatch):
+    """A pooled connection to a swapped-out DB keeps its disk in use. The
+    janitor's release closes it without waiting for the worker's next request."""
+    from app import db
+    # db.settings, not app.config's: other tests can leave them different objects.
+    monkeypatch.setattr(db.settings, "db_path", str(db_path))
+    monkeypatch.setattr(db, "_pool", [])
+    monkeypatch.setattr(db, "_pool_ident", None)
+
+    gen = db.get_db()
+    conn = next(gen)
+    gen.close()                                   # request done: back to the pool
+    assert db._pool == [conn]
+    assert db.release_stale_connections() == 0    # nothing swapped yet
+
+    newer = db_path.with_name("newer.db")
+    shutil.copyfile(db_path, newer)
+    os.replace(newer, db_path)                    # the loader's swap (new inode)
+
+    assert db.release_stale_connections() == 1
+    assert db._pool == []
+    with pytest.raises(sqlite3.ProgrammingError):
+        conn.execute("SELECT 1")                  # really closed
+    assert db.release_stale_connections() == 0

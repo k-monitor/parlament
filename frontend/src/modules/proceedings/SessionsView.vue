@@ -1,14 +1,17 @@
 <script setup>
-// The sittings page (use case 1). Two tabs over the same question — "when did
+// The sittings page (use case 1). Two lists over the same question — "when did
 // the House sit, and what is there to read" — asked of its two chambers of
 // work: the **plenary** sitting days, and the **committee** sittings (§6F /
 // BIZ-24). They are the same kind of object, a dated sitting with a record, and
 // until now the committee ones existed only inside one committee's own page,
 // which answers "when did this body meet" and never "what met this week".
 //
-// The tab is URL state (§CYC-5) so either list can be linked, and each keeps its
-// own paging — switching tabs starts at the top rather than at page 7 of a list
-// that has no page 7.
+// Which list is shown is URL state (`?tab=committees`, §CYC-5) so either can be
+// linked. The choice between them is the section's sub-menu bar (App.vue,
+// NAV_SECTIONS.sessions), not a control of this page: they are two sub-pages,
+// not a filter on one. Its links carry a fresh query, so each list keeps its own
+// paging — switching starts at the top rather than at page 7 of a list that has
+// no page 7 — and the committee-only filter does not ride along to the other.
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRoute, useRouter, RouterLink } from 'vue-router'
 import { api } from '../../api.js'
@@ -27,9 +30,9 @@ const data = ref(null)
 const loading = ref(false)
 const error = ref(false)
 
-// The committee tab is offered only where the module is on (EXT-6): a
-// deployment with committees switched off shows the plenary list alone rather
-// than an empty second tab. A DB that has the module but no committee tables
+// The committee list is offered only where the module is on (EXT-6): a
+// deployment with committees switched off shows the plenary list alone (and the
+// sub-menu bar drops its second tab) rather than an empty second list. A DB that has the module but no committee tables
 // yet answers `tablesReady: false`, which the empty state below covers.
 const committeesOn = computed(() => store.moduleEnabled('committees'))
 const tab = computed(() =>
@@ -40,17 +43,6 @@ const totalPages = computed(() => (data.value ? Math.ceil(data.value.total / PAG
 
 function gotoPage(p) {
   router.push({ name: 'sessions', query: { ...route.query, offset: p * PAGE } })
-}
-
-function setTab(name) {
-  closePreview()
-  agenda.value?.close()
-  router.push({ name: 'sessions',
-                query: { ...route.query, tab: name === 'plenary' ? undefined : name,
-                         // The filter belongs to the committee list; a plenary
-                         // URL carrying it would only be a duplicate address.
-                         available: name === 'committees' ? route.query.available : undefined,
-                         offset: undefined } })
 }
 
 // "Only with video or minutes": hides the inert cards — the sittings that left
@@ -212,6 +204,10 @@ function peekAgenda(m, ev) {
   if (m.speeches) agenda.value?.open(m.id, ev.currentTarget)
 }
 
+// Switching lists (from the sub-menu bar) leaves no card under the pointer to
+// fire its own mouseleave, so the popups of the list being left go here.
+watch(tab, () => { closePreview(); agenda.value?.close() })
+
 // A fixed-position popup goes stale on scroll (it doesn't track the card), so just
 // dismiss it; the next hover re-opens it in the right place.
 onMounted(() => window.addEventListener('scroll', closePreview, { passive: true }))
@@ -222,36 +218,18 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <!-- The tabs ride on the title line: this is one page with a choice in it,
-       not two sections stacked under a heading. They drop below the title when
-       the line is too narrow to hold both. -->
+  <!-- The committee list's one filter rides on the title line; it drops below
+       the title when the line is too narrow to hold both. Outside the
+       StateBlock so it stays reachable while loading and, above all, when the
+       filter itself emptied the list. -->
   <div class="titlebar">
     <h1>{{ $t('sessions.title') }}</h1>
-
-    <!-- The House's two chambers of work, as two lists of the same kind of thing.
-         Hidden entirely where the committees module is off, so the page is exactly
-         what it was before rather than a tab bar with one tab in it. -->
-    <div v-if="committeesOn" class="tabs" role="tablist">
-      <button
-        type="button" role="tab" class="btn secondary"
-        :class="{ on: tab === 'plenary' }" :aria-selected="tab === 'plenary'"
-        @click="setTab('plenary')"
-      >{{ $t('sessions.tabPlenary') }}</button>
-      <button
-        type="button" role="tab" class="btn secondary"
-        :class="{ on: tab === 'committees' }" :aria-selected="tab === 'committees'"
-        @click="setTab('committees')"
-      >{{ $t('sessions.tabCommittees') }}</button>
-    </div>
+    <label v-if="tab === 'committees'" class="small onlyavail">
+      <input type="checkbox" :checked="onlyAvailable"
+             @change="setOnlyAvailable($event.target.checked)" />
+      {{ $t('sessions.onlyAvailable') }}
+    </label>
   </div>
-
-  <!-- Outside the StateBlock so it stays reachable while loading and, above
-       all, when the filter itself emptied the list. -->
-  <label v-if="tab === 'committees'" class="small onlyavail">
-    <input type="checkbox" :checked="onlyAvailable"
-           @change="setOnlyAvailable($event.target.checked)" />
-    {{ $t('sessions.onlyAvailable') }}
-  </label>
 
   <!-- `empty` is keyed on the TOTAL, not on this page being empty: paging past
        the end (only reachable by editing the URL) would otherwise claim the
@@ -366,12 +344,7 @@ onBeforeUnmount(() => {
 .titlebar { display: flex; align-items: center; justify-content: space-between;
   gap: .75rem 1rem; flex-wrap: wrap; margin: 0 0 1rem; }
 .titlebar h1 { margin-bottom: 0; }
-.tabs { display: flex; flex-wrap: wrap; gap: .4rem; }
-.tabs .on { background: var(--accent); color: #fff; border-color: var(--accent); }
-.onlyavail { display: flex; align-items: center; gap: .35rem; width: fit-content;
-  margin: -.25rem 0 1rem auto; }
-/* Once the tabs drop under the title they line up on the left; so does this. */
-@media (max-width: 720px) { .onlyavail { margin-left: 0; } }
+.onlyavail { display: flex; align-items: center; gap: .35rem; }
 .sgrid { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
 /* A committee's name is the card's subject and runs long, so it wraps rather
    than being clipped — unlike a plenary day, where the line is "12. ülésnap". */

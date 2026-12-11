@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import bisect
 import contextlib
+import errno
 import glob
 import gzip
 import hashlib
@@ -34,6 +35,7 @@ import logging
 import lzma
 import os
 import re
+import shutil
 import sqlite3
 import unicodedata
 import zlib
@@ -6019,6 +6021,52 @@ def _remove_db_files(base: Path) -> None:
     _remove_db_side_files(base)
 
 
+def _snapshot_live_db(db_path: Path, tmp_path: Path) -> sqlite3.Connection:
+    """Copy the live DB to ``tmp_path``, the private copy an update changes
+    before swapping it in (DB-4), and return a writable connection to the copy.
+
+    The copy needs as much free space as the live file, in the same directory,
+    while the live file stays in place. Running out part-way through surfaces
+    only as SQLite's "database or disk is full", and it used to leave a
+    multi-GB partial copy behind until the next run cleared it. So the free
+    space is checked first, the error says how much is missing, and a failed
+    copy is deleted.
+
+    One cause of a shortfall that ``du`` will not show is a DB that was already
+    swapped out but is still held open by a process: its blocks are only freed
+    once the last descriptor closes (``lsof +L1`` lists such files). Idle API
+    workers' pooled connections used to do that; see
+    ``db.release_stale_connections``.
+    """
+    _remove_db_files(tmp_path)
+    need = db_path.stat().st_size
+    free = shutil.disk_usage(tmp_path.parent).free
+    # Every run, so the sync log keeps a free-space history: a shortfall is
+    # often transient and gone by the time anyone looks at the disk.
+    logger.info("Snapshotting the %.2f GB DB; %.2f GB free beside it",
+                need / 1e9, free / 1e9)
+    if free < need:
+        raise OSError(errno.ENOSPC, (
+            f"not enough disk space to snapshot {db_path.name}: the copy needs "
+            f"{need / 1e9:.2f} GB, {tmp_path.parent} has {free / 1e9:.2f} GB free "
+            "(deleted files still held open count as used: `lsof +L1`)"))
+    if free < 2 * need:
+        logger.warning("Disk is getting tight: %.2f GB free beside a %.2f GB DB; "
+                       "the update's snapshot leaves %.2f GB", free / 1e9,
+                       need / 1e9, (free - need) / 1e9)
+    src = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+    conn = connect(tmp_path)
+    try:
+        src.backup(conn)
+    except BaseException:
+        conn.close()
+        _remove_db_files(tmp_path)
+        raise
+    finally:
+        src.close()
+    return conn
+
+
 def update_database(data_dir: str | Path, db_path: str | Path, *,
                     skip_wordcloud: bool = False) -> bool:
     """Incrementally reconcile the live DB to the scraper's processed JSON.
@@ -6092,13 +6140,7 @@ def _update_database(data_dir: str | Path, db_path: str | Path, *,
 
     # Snapshot the live DB into a temp copy we mutate in place, then swap it in.
     tmp_path = db_path.with_suffix(db_path.suffix + ".building")
-    _remove_db_files(tmp_path)
-    src = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
-    conn = connect(tmp_path)
-    try:
-        src.backup(conn)
-    finally:
-        src.close()
+    conn = _snapshot_live_db(db_path, tmp_path)
 
     loaded_sessions: list[str] = []
     ok = False
@@ -6338,13 +6380,7 @@ def _reextract_entities(db_path: str | Path, *, period: int | None = None) -> bo
         return False
 
     tmp_path = db_path.with_suffix(db_path.suffix + ".building")
-    _remove_db_files(tmp_path)
-    src = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
-    conn = connect(tmp_path)
-    try:
-        src.backup(conn)
-    finally:
-        src.close()
+    conn = _snapshot_live_db(db_path, tmp_path)
 
     ok = False
     try:
@@ -6407,13 +6443,7 @@ def _remeasure_speeches(db_path: str | Path, *, period: int | None = None) -> bo
         return False
 
     tmp_path = db_path.with_suffix(db_path.suffix + ".building")
-    _remove_db_files(tmp_path)
-    src = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
-    conn = connect(tmp_path)
-    try:
-        src.backup(conn)
-    finally:
-        src.close()
+    conn = _snapshot_live_db(db_path, tmp_path)
 
     ok = False
     try:
@@ -6480,13 +6510,7 @@ def _reclassify_topics(db_path: str | Path, *, period: int | None = None,
         return False
 
     tmp_path = db_path.with_suffix(db_path.suffix + ".building")
-    _remove_db_files(tmp_path)
-    src = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
-    conn = connect(tmp_path)
-    try:
-        src.backup(conn)
-    finally:
-        src.close()
+    conn = _snapshot_live_db(db_path, tmp_path)
 
     ok = False
     try:

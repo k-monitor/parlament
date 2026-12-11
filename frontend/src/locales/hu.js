@@ -27,6 +27,9 @@ export default {
     submenu: 'almenü',
     search: 'Keresés',
     sessions: 'Ülésnapok',
+    // Az Ülésnapok szekció két almenüfüle: ugyanaz az oldal, két listával.
+    sessionsPlenary: 'Plenáris ülésnapok',
+    sessionsCommittees: 'Bizottsági ülések',
     // A Felszólalók oldal a képviselőket, a nemzetiségi szószólókat és az egyéb
     // felszólalókat egy listában mutatja, kategóriacsipekkel (REP-1).
     representatives: 'Felszólalók',
@@ -523,8 +526,6 @@ export default {
     timeMarker: 'Időpont a jegyzőkönyvben',
   },
   sessions: {
-    tabPlenary: 'Plenáris ülésnapok',
-    tabCommittees: 'Bizottsági ülések',
     noCommitteeMeetings: 'Ebben a ciklusban nincs rögzített bizottsági ülés.',
     onlyAvailable: 'Csak videóval vagy jegyzőkönyvvel',
     noAvailableCommitteeMeetings: 'Ebben a ciklusban nincs videóval vagy jegyzőkönyvvel rendelkező bizottsági ülés.',

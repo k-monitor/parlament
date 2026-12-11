@@ -1099,15 +1099,32 @@ CREATE TABLE load_state (
 -- Per-sitting topical term frequencies for the word cloud (WCLOUD-2), precomputed
 -- at load time so the expensive lemmatization / entity extraction never runs at
 -- request time. A `word` is a HuSpaCy lemma (inflected forms collapsed) or a
--- multi-word named entity; `kind` is 'entity' for recognized named entities, else
--- 'term'. The endpoint reads these rows as the per-day term frequency, and the
--- corpus-side `word_doc_freq`/`word_doc_total` below are derived from this table.
+-- multi-word named entity; `kind` is 'entity' for recognized named entities,
+-- 'unknown' for a lower-case form the Hunspell dictionary could not confirm as a
+-- lemma (counted in the cloud, kept out of the new-words list), 'participle' for a
+-- lemmatizer's past participle that is also a finite verb (likewise), else 'term'. The
+-- words are normalized through the dictionary when written (WCLOUD-7,
+-- app/morph.py), so lemmas and regex tokens share one vocabulary. The endpoint
+-- reads these rows as the per-day term frequency, and the corpus-side
+-- `word_doc_freq`/`word_doc_total` below are derived from this table.
 CREATE TABLE session_word_count (
     session_id TEXT NOT NULL REFERENCES session(id),
     word       TEXT NOT NULL,
     count      INTEGER NOT NULL,
     kind       TEXT NOT NULL DEFAULT 'term',
     PRIMARY KEY (session_id, word)
+) WITHOUT ROWID;
+
+-- Which extractor produced each sitting's `session_word_count` rows, and which
+-- normalization they went through (WCLOUD-7). `model` is the HuSpaCy model name
+-- or 'regex'; it decides whether the words are lemmas (repairable) or surface
+-- tokens, and its per-model tally is reported in /meta as
+-- `build.wordcloud_models` — so an archive silently falling back to the regex
+-- tokenizer shows up there instead of only in the clouds.
+CREATE TABLE session_word_model (
+    session_id TEXT PRIMARY KEY,
+    model      TEXT NOT NULL,
+    norm       TEXT NOT NULL
 ) WITHOUT ROWID;
 
 -- Per-cycle word document-frequency for the sitting-day word cloud (WCLOUD-2):

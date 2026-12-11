@@ -48,7 +48,7 @@ try:                                    # POSIX only; the writer lock degrades t
 except ImportError:                     # pragma: no cover - non-POSIX
     fcntl = None
 
-from . import (interjections, kmonitor, lemma_cache, nlp, nlp_modal, parlacap,
+from . import (interjections, kmonitor, lemma_cache, morph, nlp, nlp_modal, parlacap,
                portfolios, readability, settlements, valasztas, wikidata)
 from .config import settings
 from .parlament_links import bill_page_url
@@ -2189,6 +2189,8 @@ def _delete_session(conn: sqlite3.Connection, sid: str) -> None:
     # rebuilt wholesale by rebuild_aggregates after loading).
     conn.execute("DELETE FROM person_session_stats WHERE session_id = ?", (sid,))
     conn.execute("DELETE FROM session_word_count WHERE session_id = ?", (sid,))
+    if _table_exists(conn, "session_word_model"):
+        conn.execute("DELETE FROM session_word_model WHERE session_id = ?", (sid,))
     conn.execute("DELETE FROM session WHERE id = ?", (sid,))
 
 
@@ -2796,6 +2798,101 @@ def _richer_cache_hit(entry: dict | None, model: str, texts: list[str]) -> bool:
     return entry.get("fp") == _session_fingerprint(method, texts)
 
 
+def _is_huspacy_entry(entry: dict | None) -> bool:
+    """Whether a word-cloud cache entry came from a HuSpaCy model rather than the
+    regex tokenizer. Entries written before the cache recorded its producer have
+    neither ``model`` nor ``method``; a lemmatized one is told apart by its named
+    entities, which the tokenizer never emits."""
+    if not entry:
+        return False
+    method = entry.get("method") or ""
+    if entry.get("model") == "regex" or method.startswith("regex"):
+        return False
+    if method.startswith("huspacy") or entry.get("model"):
+        return True
+    return any(isinstance(v, list) and len(v) > 1 and v[1] == "entity"
+               for v in (entry.get("words") or {}).values())
+
+
+def _entry_model(entry: dict) -> str:
+    """The extractor behind a cache entry: its recorded model, else what its
+    method or contents give away (see :func:`_is_huspacy_entry`)."""
+    if entry.get("model"):
+        return entry["model"]
+    method = entry.get("method") or ""
+    if method.startswith("huspacy:"):
+        return method.split(":")[1]
+    return "huspacy" if _is_huspacy_entry(entry) else "regex"
+
+
+def _text_stats(texts: list[str]) -> tuple[int, int]:
+    return len(texts), sum(len(t or "") for t in texts)
+
+
+# How far a sitting's text may have drifted from the text a cached HuSpaCy cloud
+# was made from, and still have that cloud preferred over a fresh regex one.
+_STALE_CLOUD_TOLERANCE = 0.03
+
+
+def _close_enough(entry: dict | None, texts: list[str]) -> bool:
+    """Whether a HuSpaCy cloud made for *slightly different* text is still the
+    better answer than the regex tokenizer — the only alternative on a sitting
+    outside the Modal scope.
+
+    A cloud cached by fingerprint dies with the first byte that changes in its
+    sitting, and archive sittings change for reasons that have nothing to do with
+    their content: a better paren segmenter, a dedup fix, a procedural flag. That
+    is how the whole archive lost its lemmatized clouds in 2026. A cloud whose
+    sentence count and text length are both within a few percent of today's is
+    still a faithful summary, so it is kept. Entries written before the stats
+    were recorded (``n``/``chars``) cannot be judged and are not kept."""
+    if not _is_huspacy_entry(entry) or "n" not in entry or "chars" not in entry:
+        return False
+    n, chars = _text_stats(texts)
+    for old, new in ((entry["n"], n), (entry["chars"], chars)):
+        if max(old, new) and abs(old - new) / max(old, new) > _STALE_CLOUD_TOLERANCE:
+            return False
+    return True
+
+
+def _ensure_word_model_table(conn: sqlite3.Connection) -> None:
+    """``session_word_model`` in place, for a DB built before WCLOUD-7 (the
+    incremental update snapshots the live DB rather than running schema.sql)."""
+    conn.execute("""CREATE TABLE IF NOT EXISTS session_word_model (
+                        session_id TEXT PRIMARY KEY,
+                        model      TEXT NOT NULL,
+                        norm       TEXT NOT NULL
+                    ) WITHOUT ROWID""")
+
+
+_WORD_NORM_KEY = "word_norm"
+
+
+def _word_norm_stale(conn: sqlite3.Connection) -> bool:
+    """Whether the stored words were normalized differently from how this code
+    would (a rule change, a dictionary that appeared, the layer switched off) —
+    a change no processed file reflects, so `--update` checks it explicitly."""
+    try:
+        row = conn.execute("SELECT value FROM build_meta WHERE key = ?",
+                           (_WORD_NORM_KEY,)).fetchone()
+    except sqlite3.OperationalError:
+        return True
+    return (row[0] if row else None) != morph.norm_tag()
+
+
+def _stamp_word_models(conn: sqlite3.Connection, *, normalized: bool) -> None:
+    """Publish the per-extractor tally (``build.wordcloud_models`` in /meta) and,
+    after a pass that normalized *every* stored sitting, the normalization stamp."""
+    if _table_exists(conn, "session_word_model"):
+        tally = {m: n for m, n in conn.execute(
+            "SELECT model, COUNT(*) FROM session_word_model GROUP BY model ORDER BY model")}
+        conn.execute("INSERT OR REPLACE INTO build_meta(key, value) VALUES (?,?)",
+                     ("wordcloud_models", json.dumps(tally, sort_keys=True)))
+    if normalized:
+        conn.execute("INSERT OR REPLACE INTO build_meta(key, value) VALUES (?,?)",
+                     (_WORD_NORM_KEY, morph.norm_tag()))
+
+
 def rebuild_session_word_counts(conn: sqlite3.Connection,
                                 cache_dir: str | Path | None = None,
                                 only_sessions: set[str] | None = None) -> None:
@@ -2835,10 +2932,21 @@ def rebuild_session_word_counts(conn: sqlite3.Connection,
     (``settings.modal_cycles``, default: the newest cycle only) so that
     backfilling the archive never spends the live cycle's Modal budget. A sitting
     that is out of scope uses a local model when one is installed and the regex
-    tokenizer otherwise — except that a cached HuSpaCy result for unchanged text
-    is kept rather than overwritten with a poorer one (``_richer_cache_hit``).
+    tokenizer otherwise — except that a cached HuSpaCy result is kept rather than
+    overwritten with a poorer one: for unchanged text (``_richer_cache_hit``) and
+    for text that changed only marginally (``_close_enough``). A regex result
+    computed for such a sitting is cached apart (``fallback``), so it can never
+    displace the HuSpaCy entry — which is how the archive once lost its lemmas.
+
+    Every sitting's words are **normalized as they are written** (WCLOUD-7,
+    :class:`app.morph.Normalizer`): stemmed and part-of-speech filtered through a
+    Hunspell dictionary, so that lemmas and regex tokens share one vocabulary.
+    The cache keeps the extractor's raw output; normalization is cheap and
+    re-derived on every write, never a reason to re-run a model. Which extractor
+    produced each sitting is recorded in ``session_word_model``.
     """
     plan = _session_plan(conn)
+    _ensure_word_model_table(conn)
     # (model, modal_ok) → (backend, method)
     resolved: dict[tuple[str, bool], tuple[str, str]] = {}
 
@@ -2852,15 +2960,18 @@ def rebuild_session_word_counts(conn: sqlite3.Connection,
         return resolved[(model, modal_ok)]
 
     cache_path = _wordcloud_cache_path(cache_dir) if cache_dir else None
-    cache: dict = {"sessions": {}}
+    # "fallback" holds regex results for sittings whose "sessions" entry is a
+    # HuSpaCy one (see _emit): the better entry is never overwritten by a worse.
+    cache: dict = {"sessions": {}, "fallback": {}}
     if cache_path and cache_path.exists():
         try:
             loaded = json.loads(cache_path.read_text())
             # The method is part of each entry's fingerprint, so entries made
             # with another model/method simply miss — no whole-file staleness
             # gate needed (legacy files with a top-level "method" load fine).
-            if isinstance(loaded.get("sessions"), dict):
-                cache["sessions"] = loaded["sessions"]
+            for part in ("sessions", "fallback"):
+                if isinstance(loaded.get(part), dict):
+                    cache[part] = loaded[part]
         except (OSError, ValueError):
             logger.warning("Could not read word-cloud cache %s; recomputing", cache_path)
 
@@ -2874,6 +2985,7 @@ def rebuild_session_word_counts(conn: sqlite3.Connection,
 
     if only_sessions is None:
         conn.execute("DELETE FROM session_word_count")
+        conn.execute("DELETE FROM session_word_model")
         # Latest sittings first (id desc) so the current cycle's clouds are ready
         # first when a from-scratch lemmatization pass is long.
         sids = [r[0] for r in conn.execute("SELECT id FROM session ORDER BY id DESC")]
@@ -2882,6 +2994,17 @@ def rebuild_session_word_counts(conn: sqlite3.Connection,
                 if r[0] in only_sessions]
         conn.executemany("DELETE FROM session_word_count WHERE session_id = ?",
                          [(s,) for s in sids])
+        conn.executemany("DELETE FROM session_word_model WHERE session_id = ?",
+                         [(s,) for s in sids])
+
+    normalizer = morph.Normalizer(cache_dir)
+    # Analyse the cached sittings' vocabulary in one parallel batch up front, so
+    # the per-sitting writes below are dictionary lookups (a from-scratch pass
+    # over the full corpus meets ~1.1 M distinct words; an update, a few hundred).
+    normalizer.prefill({w for sid in sids
+                        for part in ("sessions", "fallback")
+                        for w, v in ((cache[part].get(sid) or {}).get("words") or {}).items()
+                        if v[1] != "entity"})
 
     def _fetch(sid):
         """The sitting's non-procedural sentences as ``[(sentence_id, text), …]``.
@@ -2900,13 +3023,17 @@ def rebuild_session_word_counts(conn: sqlite3.Connection,
 
     done: set[str] = set()      # sittings whose rows are in (cached or computed)
 
-    def _write(sid, words):
+    def _write(sid, words, model, rows):
         done.add(sid)
+        words = normalizer.normalize(words, lemmatized=model != "regex",
+                                     texts=lambda: [t for (_i, t) in rows])
         if words:
             conn.executemany(
                 "INSERT INTO session_word_count(session_id, word, count, kind) "
                 "VALUES (?, ?, ?, ?)",
                 [(sid, w, c, k) for w, (c, k) in words.items()])
+        conn.execute("INSERT OR REPLACE INTO session_word_model(session_id, model, norm) "
+                     "VALUES (?, ?, ?)", (sid, model, morph.norm_tag()))
 
     def _keep_lemmas(sid, rows, streams, model):
         """Hand this sitting's diversity lemma streams to the shared store.
@@ -2931,16 +3058,23 @@ def rebuild_session_word_counts(conn: sqlite3.Connection,
 
     reused = recomputed = kept = 0
 
-    def _emit(sid, fp, words, model, method):
+    def _emit(sid, fp, words, model, method, rows):
         # Store a freshly-computed sitting: cache it, write its rows, and commit +
         # flush the cache periodically so a long pass is resumable (a re-run skips
         # what's already done rather than losing everything). ``model``/``method``
         # record which HuSpaCy model (or ``"regex"``) produced the entry, so the
         # cache is self-describing — no need to recompute fingerprints to tell.
+        # ``n``/``chars`` describe the text it was made from (_close_enough).
         nonlocal recomputed
-        cache["sessions"][sid] = {"fp": fp, "words": words,
-                                  "model": model, "method": method}
-        _write(sid, words)
+        n, chars = _text_stats([t for (_i, t) in rows])
+        entry = {"fp": fp, "words": words, "model": model, "method": method,
+                 "n": n, "chars": chars}
+        if model == "regex" and _is_huspacy_entry(cache["sessions"].get(sid)):
+            cache["fallback"][sid] = entry
+        else:
+            cache["sessions"][sid] = entry
+            cache["fallback"].pop(sid, None)
+        _write(sid, words, model, rows)
         recomputed += 1
         if recomputed % 10 == 0:
             conn.commit()
@@ -2959,15 +3093,20 @@ def rebuild_session_word_counts(conn: sqlite3.Connection,
             texts = [t for (_sentence_id, t) in rows]
             fp = _session_fingerprint(method, texts)
             entry = cache["sessions"].get(sid)
+            fallback = cache["fallback"].get(sid)
             if entry and entry.get("fp") == fp:
-                _write(sid, entry["words"])
+                _write(sid, entry["words"], _entry_model(entry), rows)
                 reused += 1
-            elif backend == "regex" and _richer_cache_hit(entry, model, texts):
+            elif backend == "regex" and (_richer_cache_hit(entry, model, texts)
+                                         or _close_enough(entry, texts)):
                 # Nothing better is reachable for this sitting right now; keep the
                 # HuSpaCy cloud it already has instead of downgrading it to regex.
-                _write(sid, entry["words"])
+                _write(sid, entry["words"], _entry_model(entry), rows)
                 reused += 1
                 kept += 1
+            elif fallback and fallback.get("fp") == fp:
+                _write(sid, fallback["words"], "regex", rows)
+                reused += 1
             elif backend == "modal":
                 modal_misses.setdefault(model, []).append((sid, fp, rows))
             elif backend == "huspacy":
@@ -2976,11 +3115,11 @@ def rebuild_session_word_counts(conn: sqlite3.Connection,
                 # second full lemmatization for (app/lemma_cache.py).
                 counts, entity_words, streams = nlp.analyze_all(texts, model=model)
                 _keep_lemmas(sid, rows, streams, model)
-                _emit(sid, fp, _words_map(counts, entity_words), model, method)
+                _emit(sid, fp, _words_map(counts, entity_words), model, method, rows)
             else:
                 # Regex fallback: no HuSpaCy model was used, so record it as such.
                 counts, entity_words = count_words(texts), set()
-                _emit(sid, fp, _words_map(counts, entity_words), "regex", method)
+                _emit(sid, fp, _words_map(counts, entity_words), "regex", method, rows)
         conn.commit()
         for model, misses in modal_misses.items():
             _backend, method = _resolve(model, True)
@@ -2993,7 +3132,7 @@ def rebuild_session_word_counts(conn: sqlite3.Connection,
                 # pass simply lemmatizes for itself, as it always did.
                 if streams is not None:
                     _keep_lemmas(sid, by_sid[sid], streams, model)
-                _emit(sid, fp, words, model, method)
+                _emit(sid, fp, words, model, method, by_sid[sid])
     except Exception as exc:  # enrichment must never break the build (SCR-5)
         # The cloud is enrichment; the transcript it was derived from is the
         # product. An NLP backend that dies mid-pass (Modal workspace disabled,
@@ -3012,6 +3151,11 @@ def rebuild_session_word_counts(conn: sqlite3.Connection,
 
     conn.commit()
     _flush_cache()
+    normalizer.close()
+    # A full pass rewrote every sitting through the current normalization; a
+    # scoped one only its own, so it leaves the stamp to renormalize_word_counts.
+    _stamp_word_models(conn, normalized=only_sessions is None)
+    conn.commit()
     logger.info("session_word_count: %d sittings (%d processed, %d cached%s)",
                 len(sids), recomputed, reused,
                 f", {kept} of them kept from a now-unreachable model" if kept else "")
@@ -3407,6 +3551,73 @@ def rebuild_word_first_seen(conn: sqlite3.Connection) -> None:
                JOIN session ss ON ss.id = swc.session_id
            ) WHERE rn = 1""")
     conn.commit()
+
+
+def renormalize_word_counts(conn: sqlite3.Connection,
+                            cache_dir: str | Path | None = None) -> None:
+    """Re-run the WCLOUD-7 normalization over every stored sitting, in place.
+
+    What makes a new normalization reach a DB that already exists: an update only
+    rewrites the sittings whose source file changed, and the archive's never do.
+    ``--update`` runs this once whenever the ``word_norm`` stamp differs from
+    :func:`app.morph.norm_tag` (see ``_word_norm_stale``) — so deploying the
+    change, or installing the dictionary on a host that ran without one, needs
+    nothing beyond the next sync. No model is involved: it reads the stored rows,
+    not the transcript, and the normalization is idempotent, so rows written by
+    an earlier version come out as if normalized from the raw words.
+
+    Which extractor produced a sitting decides whether its words are lemmas (and
+    may be repaired) or surface tokens; it comes from ``session_word_model`` where
+    recorded, otherwise from the rows themselves — the regex tokenizer never
+    emits a named entity."""
+    _ensure_word_model_table(conn)
+    models = {sid: m for sid, m in conn.execute(
+        "SELECT session_id, model FROM session_word_model")}
+    sids = [r[0] for r in conn.execute(
+        "SELECT DISTINCT session_id FROM session_word_count ORDER BY session_id")]
+    tag = morph.norm_tag()
+    normalizer = morph.Normalizer(cache_dir)
+    before = after = 0
+    try:
+        normalizer.prefill(r[0] for r in conn.execute(
+            "SELECT DISTINCT word FROM session_word_count WHERE kind != 'entity'"))
+        for i, sid in enumerate(sids, 1):
+            rows = [tuple(r) for r in conn.execute(
+                "SELECT word, count, kind FROM session_word_count WHERE session_id = ?",
+                (sid,))]
+            model = models.get(sid) or (
+                "huspacy" if any(k == "entity" for _w, _c, k in rows) else "regex")
+
+            def texts(sid=sid):
+                return [r[0] for r in conn.execute(
+                    "SELECT se.text FROM sentence se "
+                    "JOIN speech sp ON sp.uid = se.speech_id "
+                    "WHERE sp.session_id = ? AND sp.procedural = 0 "
+                    "AND se.text IS NOT NULL", (sid,))]
+
+            words = normalizer.normalize(rows, lemmatized=model != "regex", texts=texts)
+            conn.execute("DELETE FROM session_word_count WHERE session_id = ?", (sid,))
+            conn.executemany(
+                "INSERT INTO session_word_count(session_id, word, count, kind) "
+                "VALUES (?, ?, ?, ?)",
+                [(sid, w, c, k) for w, (c, k) in words.items()])
+            conn.execute("INSERT OR REPLACE INTO session_word_model(session_id, model, norm) "
+                         "VALUES (?, ?, ?)", (sid, model, tag))
+            before += len(rows)
+            after += len(words)
+            if i % 200 == 0:
+                conn.commit()
+                logger.info("word-count normalization: %d/%d sittings", i, len(sids))
+                # Bound the WAL: rewriting the whole table in one go would grow it
+                # by the table's size on a host where disk is the scarce thing.
+                if i % 1000 == 0:
+                    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    finally:
+        normalizer.close()
+    _stamp_word_models(conn, normalized=True)
+    conn.commit()
+    logger.info("word-count normalization %s: %d sittings, %d → %d rows",
+                tag, len(sids), before, after)
 
 
 # ---------------------------------------------------------------------------
@@ -5842,6 +6053,8 @@ def _build_database(data_dir: str | Path, db_path: str | Path, *,
         # dir is mounted read-only) so unchanged sittings aren't reprocessed.
         if skip_wordcloud:
             logger.info("Skipping word-cloud term extraction (--skip-wordcloud)")
+            # Nothing stored, so nothing to normalize later either.
+            _stamp_word_models(conn, normalized=True)
         else:
             rebuild_session_word_counts(conn, db_path.parent)
         # Entity NEL (§10): extract PERSON + ORG mentions, then resolve names to
@@ -6119,6 +6332,10 @@ def _update_database(data_dir: str | Path, db_path: str | Path, *,
         # The same blind spot for a change to how links are derived (see
         # `repair_links`): it reaches rows no processed file will ever reload.
         repairs_stale = _link_repairs_stale(live)
+        # And for how the word counts are normalized (WCLOUD-7): a rule change or
+        # a newly installed dictionary reaches every stored sitting, archive
+        # included, which no processed file will ever reload.
+        norm_stale = _word_norm_stale(live)
     finally:
         live.close()
 
@@ -6126,13 +6343,14 @@ def _update_database(data_dir: str | Path, db_path: str | Path, *,
     removed = _removed_sessions(processed, prev)
     n_changed = sum(len(v) for v in changed.values())
     if n_changed == 0 and not removed:
-        if not portfolios_stale and not repairs_stale:
+        if not portfolios_stale and not repairs_stale and not norm_stale:
             logger.info("No processed file changed since last load; DB is up to date")
             return False
         logger.info("No processed file changed, but %s did — updating",
                     " and ".join(what for what, stale in (
                         ("the portfolio mapping", portfolios_stale),
-                        ("the link derivation", repairs_stale)) if stale))
+                        ("the link derivation", repairs_stale),
+                        ("the word normalization", norm_stale)) if stale))
     else:
         logger.info("Incremental update: %d changed file(s), %d removed sitting(s) — %s",
                     n_changed, len(removed),
@@ -6267,6 +6485,10 @@ def _update_database(data_dir: str | Path, db_path: str | Path, *,
         if reloaded_bill_periods:
             rebuild_bill_topics(conn, db_path.parent, data_dir=data_dir,
                                 only_periods=reloaded_bill_periods)
+        # Once per normalization version, every stored sitting (WCLOUD-7) — after
+        # the changed sittings above were written, before the aggregates read them.
+        if norm_stale:
+            renormalize_word_counts(conn, db_path.parent)
         # A removal needs no per-sitting pass (its rows are gone) but does need the
         # corpus-wide aggregates — word document frequencies and the §6C portfolio
         # links among them — recomputed from what remains.
@@ -6302,6 +6524,11 @@ def _update_database(data_dir: str | Path, db_path: str | Path, *,
                 or changed["representatives-*.json"]
                 or changed["advocates-*.json"] or changed["officeholders.json"]):
             rebuild_portfolios(conn)
+        # The word aggregates follow the renormalized rows even when no sitting
+        # changed (the branch above rebuilds them along with everything else).
+        if norm_stale and not (loaded_sessions or removed):
+            rebuild_word_doc_freq(conn)
+            rebuild_word_first_seen(conn)
         # Day ids for the sittings just loaded from records that predate
         # `meta.dayId` — or, once per link-repair version, everything.
         if repairs_stale:

@@ -37,6 +37,15 @@ const newWords = ref(null)
 // The new-words list is a secondary curiosity, not the main event — start it
 // collapsed so it doesn't push the toplist below the fold (NEW-2).
 const newWordsOpen = ref(false)
+// The whole list is fetched (a big day has ~150 genuine debuts) but only the most
+// said are shown until asked: ranked by count, then alphabetically, a fixed cut
+// would otherwise show the a–k half of the once-said words and hide the rest.
+const NEW_WORDS_SHOWN = 60
+const newWordsAll = ref(false)
+const shownNewWords = computed(() => {
+  const words = newWords.value?.words || []
+  return newWordsAll.value ? words : words.slice(0, NEW_WORDS_SHOWN)
+})
 // Speaker toplist (TOPSPK-1): likewise a separate, non-blocking request (TOPSPK-5).
 const topSpeakers = ref(null)
 // Longest single speaking time, for sizing the (decorative) bars (TOPSPK-4).
@@ -104,6 +113,7 @@ let loadSeq = 0
 async function load() {
   const seq = ++loadSeq
   loading.value = true; error.value = false; cloud.value = null; newWords.value = null; topSpeakers.value = null
+  newWordsAll.value = false
   interjections.value = null; interjectionsOpen.value = false
   try {
     const res = await api.session(props.id)
@@ -114,7 +124,7 @@ async function load() {
     if (seq === loadSeq) loading.value = false
   }
   api.sessionWordcloud(props.id).then((c) => { if (seq === loadSeq) cloud.value = c }).catch(() => {})
-  api.sessionNewWords(props.id).then((n) => { if (seq === loadSeq) newWords.value = n }).catch(() => {})
+  api.sessionNewWords(props.id, 400).then((n) => { if (seq === loadSeq) newWords.value = n }).catch(() => {})
   api.sessionTopSpeakers(props.id).then((t) => { if (seq === loadSeq) topSpeakers.value = t }).catch(() => {})
   // A switched-off module, or a DB without the table (503), simply offers no button.
   if (store.moduleEnabled('interjections')) {
@@ -245,13 +255,18 @@ function searchWord(word) {
               <HelpTip :label="$t('sessions.newWords')"><p>{{ $t('sessions.newWordsCaption') }}</p></HelpTip>
             </div>
             <ul v-show="newWordsOpen" class="chips">
-              <li v-for="w in newWords.words" :key="w.text">
+              <li v-for="w in shownNewWords" :key="w.text">
                 <button
                   type="button" class="chip" :title="`${w.text}: ${w.count}`"
                   @click="searchWord(w.text)"
                 >{{ w.text }}<span class="chip-count" v-if="w.count > 1">{{ w.count }}</span></button>
               </li>
             </ul>
+            <button
+              v-if="newWordsOpen && newWords.words.length > NEW_WORDS_SHOWN"
+              type="button" class="btn secondary newwords-more" :aria-expanded="newWordsAll"
+              @click="newWordsAll = !newWordsAll"
+            >{{ newWordsAll ? $t('sessions.newWordsFewer') : $t('sessions.newWordsAll', { n: newWords.words.length }) }}</button>
           </section>
 
           <section v-if="!notReady && topSpeakers && topSpeakers.speakers.length" class="card pad toplist">
@@ -480,6 +495,7 @@ function searchWord(word) {
 .sechead-collapsible .helptip { z-index: 1; }
 .wcloud-title { font-size: 1.05rem; margin: 0 0 .6rem; }
 .newwords { margin-bottom: 1rem; }
+.newwords-more { margin-top: .6rem; font-size: .85rem; padding: .35rem .8rem; }
 .chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: .4rem; }
 /* Scoped to `.chips` on purpose: an unqualified `.chip` also matches the root
    element of the FactionBadge child component (Vue scoped CSS applies to a

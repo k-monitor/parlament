@@ -1195,6 +1195,35 @@ to decide and the coming sitting).
   > on Modal workers (model loaded once per worker, pool bounded, scales to zero);
   > selected via `PARLAMONITOR_WORDCLOUD_BACKEND=modal`, it degrades to local
   > HuSpaCy then regex when unconfigured.
+- **WCLOUD-7.** Every stored term passes a **dictionary normalization** before it
+  is counted, whichever extractor produced it, so the cloud and the new-words list
+  (NEW-1) read the same vocabulary across cycles. Each non-entity term is looked up
+  in the **Hungarian Hunspell dictionary** (`hu_HU`, the one LibreOffice ships):
+  a regex token (the archive cycles' fallback) is mapped to its **stem** with the
+  same topical-POS rule as HuSpaCy (nouns, proper nouns, adjectives; a token the
+  dictionary also reads as a finite verb, like *váltott*, is dropped). The same form
+  kept by HuSpaCy as an adjective stays in the cloud but is marked `participle`,
+  and the new-words list skips it, because the regex archive never kept it.
+  A HuSpaCy lemma the dictionary does not know is **repaired** when exactly one
+  single-edit variant is a known content-word stem (*kezelőj* → *kezelő*,
+  *képviselőj* → *képviselő*); otherwise it is kept but marked `unknown`. An
+  `unknown` term still feeds the cloud, but the new-words list leaves it out unless
+  the sitting said it in exactly that form. Tokens with digits, slashes, trailing
+  hyphens or a Roman numeral head (*iii-as*) are dropped as junk, and stop words are
+  checked again after the mapping. The dictionary verdict for each distinct word is
+  cached on disk (`morph-cache.sqlite`, keyed by the dictionary's checksum), so only
+  new vocabulary is looked up. A versioned stamp in `build_meta` makes the first
+  `--update` after a logic change renormalize the stored rows in place; this needs
+  no model and no metered compute. On the request path the day's terms are also
+  **folded**: an *-i* adjective merges into its base noun when both occur that day
+  (*magyarországi* → *Magyarország*), and a partial name merges into the one fuller
+  entity that contains it (*Orbán* → *Orbán Viktor*).
+  > **✅ realized (2026-12).** `app/morph.py` (ctypes binding to libhunspell, no
+  > Python dependency); switch it off with `PARLAMONITOR_WORD_NORM=0`. Without a
+  > dictionary installed only the junk and stop-word filters apply. A regex result
+  > never overwrites a HuSpaCy cache entry any more; it is stored next to it, and a
+  > HuSpaCy cloud whose text changed by under 3% is kept instead of being replaced by
+  > a regex one.
 - **WCLOUD-3.** In the visualization, word sizing alone must not be the only
   carrier of meaning (A11Y-1).
 - **WCLOUD-4 (SHOULD).** A word in the cloud is a **link into proceedings search

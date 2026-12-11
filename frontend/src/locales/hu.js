@@ -566,7 +566,9 @@ export default {
       + 'felszólalásokra számoljuk ki – az ülésvezetői és a rövid hozzászólásokon '
       + 'nem jelenik meg. Alapból nincs bekapcsolva: ha itt bekapcsolod, az egyes '
       + 'felszólalások oldalán is megjelenik, és megjegyezzük ezen az eszközön.',
-    newWordsCaption: 'Ezek a szótövek ezen az ülésnapon hangzottak el először a parlamentben – korábban, a megelőző ciklusokban sem mondta ki őket senki (a rendelkezésre álló jegyzőkönyvek alapján). A neveket és a nagybetűs (tulajdonnévi) szavakat kihagytuk. A szám az adott napi előfordulást jelzi. Kattintásra rákeres az adott napra.',
+    newWordsCaption: 'Ezek a szótövek ezen az ülésnapon hangzottak el először a parlamentben – korábban, a megelőző ciklusokban sem mondta ki őket senki (a rendelkezésre álló jegyzőkönyvek alapján). A neveket és a nagybetűs (tulajdonnévi) szavakat kihagytuk, ahogy azokat az alakokat is, amelyeket a magyar helyesírási szótár nem ismer fel szótőként (ezek többnyire a gépi szótövezés hibái), hacsak az adott napon pontosan így el nem hangzottak. A szám az adott napi előfordulást jelzi. Kattintásra rákeres az adott napra.',
+    newWordsAll: 'Mind a {n} szó megjelenítése',
+    newWordsFewer: 'Kevesebb megjelenítése',
     showTranscript: 'Jegyzőkönyv megjelenítése',
     hideTranscript: 'Jegyzőkönyv elrejtése',
     openViewer: 'Videó és jegyzőkönyv megnyitása',

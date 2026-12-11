@@ -479,7 +479,9 @@ export default {
       + 'chairing and short remarks carry no score. Hidden by default: switching '
       + 'it on here also annotates the individual speech pages, and is remembered '
       + 'on this device.',
-    newWordsCaption: 'These lemmas were spoken in parliament for the first time on this sitting day — never before, previous cycles included (based on the transcripts available). Names and capitalized (proper-noun) words are excluded. The number is how often it was said that day. Click a word to search that day.',
+    newWordsCaption: 'These lemmas were spoken in parliament for the first time on this sitting day — never before, previous cycles included (based on the transcripts available). Names and capitalized (proper-noun) words are excluded, as are forms the Hungarian spelling dictionary does not recognise as a dictionary form (mostly slips of the automatic lemmatizer), unless they were said in exactly that form that day. The number is how often it was said that day. Click a word to search that day.',
+    newWordsAll: 'Show all {n} words',
+    newWordsFewer: 'Show fewer',
     showTranscript: 'Show transcript',
     hideTranscript: 'Hide transcript',
     openViewer: 'Open video & transcript',

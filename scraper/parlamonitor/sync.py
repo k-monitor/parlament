@@ -647,8 +647,13 @@ def _sync_committee_videos(http, paths: Paths, state: dict, *,
                             backfill=backfill)
     walked = ({"backfillTs": _now_ts(), "backfillAt": _now()} if backfill else
               {k: prev[k] for k in ("backfillTs", "backfillAt") if k in prev})
+    # The ids *and* what the title parser placed them as: a parser fix changes
+    # no id, and keyed on ids alone its corrected labels were never written out
+    # or loaded until some unrelated new video happened to arrive.
     fp = hashlib.sha256(json.dumps(
-        [v["videoId"] for v in registry["data"]],
+        [[v["videoId"], v.get("kind"), v.get("date"), v.get("time"),
+          v.get("committeeLabel"), v.get("continued")]
+         for v in registry["data"]],
         sort_keys=True).encode("utf-8")).hexdigest()[:16]
     if not force and prev.get("fp") == fp:
         state["committeeVideos"] = {**prev, **walked}

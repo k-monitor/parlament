@@ -85,16 +85,40 @@ MONTHS = {
 
 # "2026. szeptember 21. - <what it is>". The dot after the year is missing on a
 # handful of videos ("2025 február 25. - …"), and the dash is sometimes an en or
-# em dash, so neither is required as written.
+# em dash, so neither is required as written. A scheduled stream may also carry
+# its start time ("2026. december 17. 14:00 - …"), which is what tells apart
+# two sittings of one body on one day.
+_TIME = r"(?:\s+(\d{1,2})[:.](\d{2}))?"
 _TITLE_RE = re.compile(
-    r"^(\d{4})\.?\s+([a-záéíóöőúüű]+)\s+(\d{1,2})\.\s*[-–—]\s*(.+)$")
+    r"^(\d{4})\.?\s+([a-záéíóöőúüű]+)\s+(\d{1,2})\." + _TIME
+    + r"\s*[-–—]\s*(.+)$")
+# The same date anywhere in the title, for the few videos that put it after the
+# body's name ("Folytatás - Pénzügyi és költségvetési bizottság 2026. november
+# 27. ülése"). Only real month names, so a stray number never reads as a date.
+_ANY_DATE_RE = re.compile(
+    r"(\d{4})\.?\s+(%s)\s+(\d{1,2})\." % "|".join(MONTHS) + _TIME, re.I)
 # "Folytatás" — the second video of a sitting that ran past one stream. It
 # appears as its own dash-delimited segment, before or after the body's name.
 _CONTINUED_RE = re.compile(r"(?:^|\s[-–—]\s)\s*Folytatás\s*(?:$|\s*[-–—]\s)")
 _TRAILING_RE = re.compile(r"\s*[-–—:,.]+\s*$")
 _LEADING_ART_RE = re.compile(r"^(?:A|Az)\s+", re.I)
+# What follows the body's name: the word for the sitting, and the kind of sitting
+# it was. Every form here was seen on the channel — "ülése", "ülésének élő
+# közvetítése", a bare "élő közvetítése" (the Pénzügyi és Költségvetési
+# Bizottság's own form since 2026-11), "részben zárt ülése" — and each one left
+# on the label made the name match no body, so the recording silently went
+# unlinked. Only words that never end a body's name are stripped.
 _MEETING_SUFFIX_RE = re.compile(
-    r"\s*(?:ülése|ülésének élő közvetítése|üléséről|ülés)\s*$", re.I)
+    r"\s*(?:(?:részben\s+)?(?:zárt|nyílt|nyilvános)\s+|rendkívüli\s+"
+    r"|kihelyezett\s+|alakuló\s+|együttes\s+|közös\s+)*"
+    r"(?:ülésének\s+élő\s+közvetítése|ülése|üléséről|ülés|élő\s+közvetítése)"
+    r"\s*$", re.I)
+# "A Gazdasági és Energetikai Bizottság és albizottság ülése" — a body sitting
+# together with its own subcommittee. The recording is the parent's sitting.
+_WITH_SUBCOMMITTEE_RE = re.compile(
+    r"\s+és\s+(?:(?:az?|annak)\s+)?albizottság(?:a|ai|ainak|ának)?\s*$", re.I)
+# "Vizsgálóbiz." — the channel abbreviates a long name to fit the title.
+_ABBREVIATED_RE = re.compile(r"biz\.(?=\s|$)", re.I)
 _PLENARY_RE = re.compile(r"Országgyűlés\s+(?:\w+\s+)*ülés|plenáris", re.I)
 _COMMITTEE_RE = re.compile(r"bizottság", re.I)
 
@@ -114,22 +138,36 @@ def parse_title(title: str) -> dict:
     enough that an unrecognised video is worth seeing in the registry.
     """
     raw = re.sub(r"\s+", " ", title or "").strip()
-    out: dict = {"title": raw, "date": None, "kind": "other",
-                 "committeeLabel": None, "continued": False}
+    # Every key is always present, so re-parsing a stored row (``_merge``)
+    # overwrites a stale value instead of leaving it behind.
+    out: dict = {"title": raw, "date": None, "time": None, "kind": "other",
+                 "committeeLabel": None, "continued": False, "label": None}
     m = _TITLE_RE.match(raw)
-    if not m:
-        return out
-    year, month, day, rest = m.groups()
+    if m:
+        year, month, day, hh, mm, rest = m.groups()
+    else:
+        # Off the usual pattern: take the date from wherever it stands and read
+        # what is left. A title with no date at all is "other" and stops here.
+        m = _ANY_DATE_RE.search(raw)
+        if not m:
+            return out
+        year, month, day, hh, mm = m.groups()
+        rest = (raw[:m.start()] + " " + raw[m.end():]).strip()
     if month.lower() in MONTHS:
         out["date"] = "%s-%02d-%02d" % (year, MONTHS[month.lower()], int(day))
+    if hh is not None and int(hh) < 24 and int(mm) < 60:
+        out["time"] = "%02d:%s" % (int(hh), mm)
     if _CONTINUED_RE.search(" - " + rest):
         out["continued"] = True
         rest = _CONTINUED_RE.sub(" ", " - " + rest).strip(" -–—")
-    rest = _TRAILING_RE.sub("", rest).strip()
-    out["label"] = rest
+    rest = _ABBREVIATED_RE.sub(
+        lambda a: "Bizottság" if a.group(0)[0] == "B" else "bizottság", rest)
+    rest = re.sub(r"\s+", " ", _TRAILING_RE.sub("", rest)).strip()
+    out["label"] = rest or None
     if _COMMITTEE_RE.search(rest) and not _PLENARY_RE.search(rest):
         out["kind"] = "committee"
         body = _MEETING_SUFFIX_RE.sub("", rest).strip()
+        body = _WITH_SUBCOMMITTEE_RE.sub("", body)
         out["committeeLabel"] = _TRAILING_RE.sub("", body).strip() or None
     elif _PLENARY_RE.search(rest):
         out["kind"] = "plenary"
@@ -399,6 +437,14 @@ def _merge(previous: dict | None, found: list[dict]) -> list[dict]:
             if value is not None and value != "":
                 row[key] = value
         row["seenAt"] = now
+    # Everything placed from the title is re-read from it, for every row held,
+    # on every pass. A parser fix then reaches the whole registry on the next
+    # poll, not only the 15 videos the feed happens to show again — which is
+    # how the "élő közvetítése" titles stayed unlinked: the rows kept the label
+    # they were first parsed with.
+    for row in held.values():
+        if row.get("title"):
+            row.update(parse_title(row["title"]))
     return sorted(held.values(),
                   key=lambda v: (v.get("date") or "", v.get("publishedAt") or "",
                                  v.get("videoId") or ""),

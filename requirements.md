@@ -3948,7 +3948,18 @@ this bill" is a question the corpus cannot answer at all.
   name is matched folded for case, accents and a leading article and **for
   nothing else**: "Ellenőrző Albizottság" sits under five different parents in
   one cycle, and a rule that trimmed to a head word would match a video to
-  whichever of them sorted first.
+  whichever of them sorted first. What *is* taken off is everything the title
+  says about the sitting rather than the body, in every form the channel has
+  used: "ülése", "ülésének élő közvetítése", a bare "élő közvetítése" (the
+  Pénzügyi és Költségvetési Bizottság's own form since 2026-11-27, which left
+  all of its recordings unlinked until 2026-12-14), "részben zárt ülése",
+  "… és albizottság ülése" (a sitting with its own subcommittee, filed under
+  the parent), the abbreviation "Vizsgálóbiz.", and a date written after the
+  name instead of before it. A title that also gives the **start time**
+  ("2026. december 17. 14:00 - …") goes to the body's sitting nearest that
+  time, so two sittings on one day each get their own recording. Stored rows
+  are **re-parsed from their title on every pass**, so a parser fix reaches
+  the whole registry at once rather than waiting for each video to reappear.
 - **BIZ-23.** The RSS feed carries only the **15 newest** videos, which is ample
   for a daily poll and useless as an archive, so the history is fetched by a
   separate **backfill** that walks the whole channel. **The sync runs that walk

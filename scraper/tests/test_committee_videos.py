@@ -83,6 +83,67 @@ def test_title_variants_the_channel_actually_publishes():
     )["date"] == "2025-02-25"
 
 
+def test_every_title_shape_the_channel_used_names_the_body_alone():
+    """Each of these left words on the label, so the name matched no body and
+    the recording went silently unlinked — the Pénzügyi és Költségvetési
+    Bizottság's every stream since 2026-11-27 among them."""
+    label = lambda t: videos.parse_title(t)["committeeLabel"]   # noqa: E731
+    assert label("2026. december 2. - A Pénzügyi és Költségvetési Bizottság "
+                 "élő közvetítése") == "A Pénzügyi és Költségvetési Bizottság"
+    assert label("2026. december 2. - A Nemzetbiztonsági Bizottság részben "
+                 "zárt ülése") == "A Nemzetbiztonsági Bizottság"
+    assert label("2026. december 10. - Az Európai Ügyek Bizottsága zárt ülése"
+                 ) == "Az Európai Ügyek Bizottsága"
+    # Sitting with its own subcommittee: the recording is the parent's.
+    assert label("2026. november 10. - A Gazdasági és Energetikai Bizottság és "
+                 "albizottság ülése") == "A Gazdasági és Energetikai Bizottság"
+    # A name abbreviated to fit the title is a committee all the same.
+    p = videos.parse_title("2026. november 6. - A Spontán Privatizációt és a "
+                           "Közvagyon Elvesztését Feltáró Vizsgálóbiz. ülése")
+    assert p["kind"] == "committee"
+    assert p["committeeLabel"] == ("A Spontán Privatizációt és a Közvagyon "
+                                   "Elvesztését Feltáró Vizsgálóbizottság")
+    # The date after the body's name instead of before it.
+    c = videos.parse_title("Folytatás - Pénzügyi és költségvetési bizottság "
+                           "2026. november 27. ülése")
+    assert (c["date"], c["kind"], c["continued"]) == ("2026-11-27", "committee",
+                                                      True)
+    assert c["committeeLabel"] == "Pénzügyi és költségvetési bizottság"
+
+
+def test_a_scheduled_stream_s_start_time_is_kept():
+    """Two sittings of one body on one day are told apart only by the time."""
+    p = videos.parse_title("2026. december 17. 9:00 - A Végrehajtási "
+                           "Visszaéléseket Feltáró Vizsgálóbizottság ülése")
+    assert (p["date"], p["time"], p["kind"]) == ("2026-12-17", "09:00",
+                                                 "committee")
+    assert p["committeeLabel"] == \
+        "A Végrehajtási Visszaéléseket Feltáró Vizsgálóbizottság"
+    assert videos.parse_title(
+        "2026. december 17. - A Művelődési Bizottság ülése")["time"] is None
+
+
+def test_a_parser_fix_reaches_rows_already_held():
+    """Stored rows are re-read from their title on every pass, so a fix does
+    not wait for each video to reappear in a 15-item feed — and a label a new
+    rule clears is cleared, not left standing."""
+    previous = {"data": [
+        {"videoId": "pkb", "title": "2026. december 2. - A Pénzügyi és "
+         "Költségvetési Bizottság élő közvetítése", "date": "2026-12-02",
+         "kind": "committee", "durationS": 4200, "continued": False,
+         "committeeLabel": "A Pénzügyi és Költségvetési Bizottság élő közvetítése"},
+        {"videoId": "vvfv", "title": "2026. december 17. 14:00 - A Végrehajtási "
+         "Visszaéléseket Feltáró Vizsgálóbizottság ülése", "date": None,
+         "kind": "other", "committeeLabel": None, "continued": False},
+    ]}
+    out = videos.fetch_videos(FakeHttp(), previous=previous)
+    held = {v["videoId"]: v for v in out["data"]}
+    assert held["pkb"]["committeeLabel"] == "A Pénzügyi és Költségvetési Bizottság"
+    assert held["pkb"]["durationS"] == 4200
+    assert (held["vvfv"]["kind"], held["vvfv"]["date"], held["vvfv"]["time"]) == (
+        "committee", "2026-12-17", "14:00")
+
+
 def test_a_plenary_broadcast_is_not_a_committee():
     for title in ("2026. szeptember 21. - Az Országgyűlés ülésének élő közvetítése",
                   "2026. március 3. - Az Országgyűlés rendkívüli plenáris "

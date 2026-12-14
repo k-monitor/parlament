@@ -622,7 +622,19 @@ the whole of the join — it carries the date and the body:
 2026. szeptember 21. - A Művelődési Bizottság ülése
 2026. szeptember 21. - Folytatás - A Médiatanács …jelölő eseti bizottság ülése
 2026. szeptember 21. - Az Országgyűlés ülésének élő közvetítése      (plenary)
+2026. december 2. - A Pénzügyi és Költségvetési Bizottság élő közvetítése
+2026. december 2. - A Nemzetbiztonsági Bizottság részben zárt ülése
+2026. december 17. 14:00 - A Végrehajtási Visszaéléseket Feltáró Vizsgálóbizottság ülése
+Folytatás - Pénzügyi és költségvetési bizottság 2026. november 27. ülése
 ```
+
+Everything that describes the sitting rather than the body is stripped from the
+label (see `_MEETING_SUFFIX_RE`); each form above, left on, made the name match
+no body, and nothing reported it. **Check the label coverage after a change**:
+every `kind == "committee"` row should match a body (130 of 130 on 2026-12-14).
+Rows are re-parsed from their stored title on every pass, and the sync's
+fingerprint covers the parsed placement, so a parser fix is written out and
+loaded on the next pass without a backfill.
 
 The stage parses those out and writes them; matching a label to a committee and
 a date to a meeting is the **loader's** job, because that is the side holding

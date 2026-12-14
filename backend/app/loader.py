@@ -42,6 +42,7 @@ import zlib
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 try:                                    # POSIX only; the writer lock degrades to
     import fcntl                        # a no-op where it is unavailable.
@@ -1915,7 +1916,8 @@ def load_committee_videos(conn: sqlite3.Connection, registry: dict) -> int:
                 bodies, v.get("committeeLabel"), v["date"])
             if committee_id:
                 matched += 1
-                meeting_id = _match_meeting(conn, committee_id, v["date"])
+                meeting_id = _match_meeting(conn, committee_id, v["date"],
+                                            v.get("time"))
                 if meeting_id:
                     linked += 1
         rows.append((v.get("videoId"), committee_id, meeting_id, period,
@@ -1954,18 +1956,48 @@ def _match_committee(bodies: dict, label: str | None,
 
 
 def _match_meeting(conn: sqlite3.Connection, committee_id: str,
-                   date: str) -> str | None:
+                   date: str, time: str | None = None) -> str | None:
     """That committee's meeting on the day the video's title gives, if it has
     one. Exact date first, then the day either side — see the UTC note on
-    :func:`load_committee_videos`."""
+    :func:`load_committee_videos`.
+
+    A title that also gives the start time ("2026. december 17. 14:00 - …")
+    goes to the sitting nearest that time, because a body that sits twice in a
+    day streams twice, and by date alone both videos land on the morning
+    sitting and the afternoon one shows none."""
     rows = conn.execute("""
-        SELECT id, date(held_at) AS d FROM committee_meeting
+        SELECT id, held_at, date(held_at) AS d FROM committee_meeting
         WHERE committee_id = ? AND date(held_at)
               BETWEEN date(?, '-1 day') AND date(?, '+1 day')
         ORDER BY held_at""", (committee_id, date, date)).fetchall()
     if not rows:
         return None
+    if time:
+        start = _budapest_instant(date, time)
+        timed = [(abs((_utc(r["held_at"]) - start).total_seconds()), r["id"])
+                 for r in rows if _utc(r["held_at"])]
+        if timed:
+            return min(timed)[1]
     return next((r["id"] for r in rows if r["d"] == date), rows[0]["id"])
+
+
+def _budapest_instant(date: str, time: str) -> datetime:
+    """A Budapest wall-clock date and time as an aware UTC instant."""
+    try:
+        tz = ZoneInfo("Europe/Budapest")
+    except Exception:                     # no tzdata on this platform
+        tz = timezone(timedelta(hours=1))
+    local = datetime.fromisoformat("%sT%s" % (date, time)).replace(tzinfo=tz)
+    return local.astimezone(timezone.utc)
+
+
+def _utc(stamp: str | None) -> datetime | None:
+    """A stored ``…Z`` timestamp as an aware datetime (None if unreadable)."""
+    try:
+        t = datetime.fromisoformat((stamp or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
 
 
 def _ensure_committee_timing_tables(conn: sqlite3.Connection) -> None:

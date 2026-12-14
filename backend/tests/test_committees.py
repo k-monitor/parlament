@@ -637,6 +637,23 @@ def test_video_matching_is_blind_to_article_case_and_accents():
     assert fold("Ellenőrző Albizottság") != fold("Turisztikai Albizottság")
 
 
+def test_a_title_s_start_time_picks_between_two_sittings_on_one_day(conn):
+    """A body that sits twice in a day streams twice ("2026. december 17. 9:00
+    - …" / "14:00 - …"). By date alone both videos land on the first sitting;
+    the time in the title is what sends each to its own. The title is Budapest
+    time, the meeting UTC (CEST in June: 09:00 local = 07:00Z)."""
+    from app import loader
+    conn.executemany(
+        "INSERT INTO committee_meeting(id, committee_id, held_at) VALUES (?,?,?)",
+        [("am", "biz-1", "2026-06-24T07:03:00Z"),
+         ("pm", "biz-1", "2026-06-24T12:05:00Z")])
+    assert loader._match_meeting(conn, "biz-1", "2026-06-24", "09:00") == "am"
+    assert loader._match_meeting(conn, "biz-1", "2026-06-24", "14:00") == "pm"
+    # No time in the title: the day's first sitting, as before.
+    assert loader._match_meeting(conn, "biz-1", "2026-06-24") == "am"
+    conn.rollback()
+
+
 def test_committee_videos_endpoint(client):
     r = client.get("/api/v1/committees/biz-1/videos")
     assert r.status_code == 200

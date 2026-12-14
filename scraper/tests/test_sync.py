@@ -809,6 +809,39 @@ def test_video_sync_walks_the_whole_channel_first_and_then_daily(
     assert len(walks) == 2
 
 
+def test_a_parser_fix_is_written_out_though_no_new_video_arrived(
+        tmp_path, monkeypatch):
+    """The registry used to be rewritten only when the set of video ids
+    changed, so labels a parser fix corrected (the Pénzügyi és Költségvetési
+    Bizottság's "élő közvetítése" titles) never reached the file or the site
+    until some unrelated new upload did."""
+    from parlamonitor.committees import videos
+    paths = Paths(tmp_path)
+    paths.ensure()
+    _stub_channel_walk(monkeypatch, [])
+    feed = _VIDEO_FEED.replace(
+        "A Költségvetési Bizottság ülése",
+        "A Pénzügyi és Költségvetési Bizottság élő közvetítése")
+    http = _FakeSyncHttp(feed=feed)
+    state = {}
+    # One pass under a parser that leaves the suffix on the label…
+    fixed = videos.parse_title
+    monkeypatch.setattr(videos, "parse_title", lambda t: {
+        **fixed(t), "committeeLabel": fixed(t)["label"]})
+    sync._sync_committee_videos(http, paths, state, force=False)
+    f = paths.committee_videos_file()
+    label = lambda: json.loads(                                  # noqa: E731
+        f.read_text(encoding="utf-8"))["data"][0]["committeeLabel"]
+    assert label().endswith("élő közvetítése")
+
+    # …then the fixed one, on the very same feed.
+    monkeypatch.setattr(videos, "parse_title", fixed)
+    assert sync._sync_committee_videos(http, paths, state, force=False)
+    assert label() == "A Pénzügyi és Költségvetési Bizottság"
+    # Settled: the next identical pass rewrites nothing.
+    assert sync._sync_committee_videos(http, paths, state, force=False) is False
+
+
 def test_a_failed_channel_walk_waits_a_day_before_trying_again(
         tmp_path, monkeypatch):
     """A host where yt-dlp gets nothing (no binary, bot wall) must not walk

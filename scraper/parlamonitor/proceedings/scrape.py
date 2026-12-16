@@ -498,10 +498,11 @@ def _awaiting_content(raw_path) -> bool:
     re-scraped even though its file exists.
 
     A day is incomplete while parlament.hu is still populating it: an announced
-    sitting with no speeches yet (a placeholder), or a video-only day whose
-    transcript text has not been published (every speech's ``text_html`` empty).
-    Once at least one speech carries text the day is considered done. A malformed
-    file re-scrapes to self-heal.
+    sitting with no speeches yet (a placeholder), or a day whose transcript text
+    has not been published for every speech. That can be all of them (a video-only
+    day) or only some: 2026-11-27 got speeches 78–145 first and 1–77 days later, and
+    the old "any speech has text" rule froze it half-transcribed. A malformed file
+    re-scrapes to self-heal.
 
     A day past the publication-lag window (:func:`_past_text_grace`) is treated as
     done even if empty/text-less: the missing content is officially absent, not
@@ -515,7 +516,7 @@ def _awaiting_content(raw_path) -> bool:
     speeches = raw.get("speeches") or []
     if not speeches:
         return True
-    return not any(s.get("text_html") for s in speeches)
+    return not all(s.get("text_html") for s in speeches)
 
 
 def download_period(felicitas: FelicitasClient, paths: Paths, cycle: int,

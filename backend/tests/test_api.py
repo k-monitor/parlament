@@ -235,6 +235,50 @@ def test_partly_processed_session_flagged_while_recent(client, data_dir, db_path
         "session"]["processing"] == "complete"
 
 
+def test_a_chair_turn_without_a_video_window_does_not_hold_the_day_back(
+        client, data_dir, db_path):
+    """SIT-2: parlament.hu often gives a few-second chair turn no usable video
+    window, and that turn alone kept a 317-speech day marked as being processed for
+    30 days (2026-12-07). A procedural speech with no window does not count against
+    the day. A non-procedural one still does, and the raw count stays honest."""
+    import copy
+    import json
+    from datetime import date, timedelta
+    from app import loader
+    from tests.conftest import _session_record
+
+    def day(session, sitting, chair):
+        rec = _session_record(session=session, sitting=sitting,
+                              date=(date.today() - timedelta(days=1)).isoformat())
+        first, second = rec["data"]
+        # Speech 2 gets a transcript, so only its missing video window is in question.
+        second["textContents"] = copy.deepcopy(first["textContents"])
+        second["textContents"][0]["textBody"][0]["speech_id"] = second["originID"]
+        for k in ("videoStart", "videoEnd"):
+            second["media"].pop(k)
+        if chair:
+            second["debug"]["felszolalasTipusa"] = "ülésvezetés"
+        return rec
+
+    for session, sitting, chair in (("43002", 2, True), ("43003", 3, False)):
+        (data_dir / "processed" / f"{session}-session.json").write_text(
+            json.dumps(day(session, sitting, chair), ensure_ascii=False))
+    loader.build_database(data_dir, db_path)
+
+    listed = {s["id"]: s for s in
+              client.get("/api/v1/proceedings/sessions").json()["sessions"]}
+    assert listed["43002"]["speeches_with_video"] == 1    # still the plain count
+    assert "video_settled" not in listed["43002"]         # internal, not reported
+    yesterday = (date.today() - timedelta(days=1)).isoformat()
+    week = {d["id"]: d for d in client.get(
+        "/api/v1/proceedings/week", params={"date": yesterday}).json()["days"]}
+    for session, expected in (("43002", "complete"), ("43003", "pending")):
+        assert listed[session]["processing"] == expected
+        assert client.get(f"/api/v1/proceedings/sessions/{session}").json()[
+            "session"]["processing"] == expected
+        assert week[session]["processing"] == expected
+
+
 def test_session_wordcloud(client):
     """WCLOUD-1/2: the sitting word cloud returns frequency-ranked topical words,
     stop-words and short tokens dropped."""

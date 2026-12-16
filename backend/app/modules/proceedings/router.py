@@ -24,7 +24,7 @@ from ...nlp import LINKABLE_LABELS
 from ...parlament_links import sitting_day_page_url, speech_page_url
 # How completely a held day is published (SIT-2). Shared with the Bluesky
 # announcer, whose "fully processed" MUST mean what the site's badge means.
-from ...publication import processing_state
+from ...publication import VIDEO_SETTLED_SQL, processing_state, video_settled
 from ...query_cache import cached_aggregate
 from ... import parlacap, readability
 from ...search import build_match, mark_html as _mark_html
@@ -829,28 +829,45 @@ def list_sessions(period: Optional[List[int]] = Query(
     # one ('published'); COALESCE keeps a pre-migration DB (default column value not
     # yet backfilled) reporting 'published' rather than NULL.
     status_col = "COALESCE(s.status, 'published')" if _has_session_status(db) else "'published'"
-    # The two completeness counts are what `processing` (SIT-2) is derived from, and
-    # are reported alongside it so a client can say *what* is still missing. Three
-    # correlated counts over idx_speech_session cost ~1.5 ms per page of 50 days —
-    # a grouped join over the whole speech table is 30× that.
+    # The completeness counts are what `processing` (SIT-2) is derived from. The two
+    # plain ones are reported alongside it so a client can say *what* is still
+    # missing; `video_settled` is the count the verdict actually uses (a chair turn
+    # with no window does not count against the day, see VIDEO_SETTLED_SQL) and is
+    # not part of the response.
+    # The page is cut FIRST and its speeches counted in one pass. With the counts as
+    # correlated subqueries in the outer select, SQLite computed them for every
+    # sitting in the DB before sorting and cutting the page (no index serves the
+    # ORDER BY): 240 ms a page on the full 10-cycle DB against 11 ms this way.
     rows = db.execute(
-        f"""SELECT s.id, s.period_number, s.sitting, s.date, s.date_start,
-                   s.date_end, s.video_duration, {status_col} AS status,
-                   (SELECT COUNT(*) FROM speech sp WHERE sp.session_id=s.id) AS speeches,
-                   (SELECT COUNT(*) FROM speech sp WHERE sp.session_id=s.id
-                     AND sp.has_text=1) AS speeches_with_text,
-                   (SELECT COUNT(*) FROM speech sp WHERE sp.session_id=s.id
-                     AND sp.video_start IS NOT NULL) AS speeches_with_video,
-                   (SELECT COUNT(*) FROM agenda_item ai WHERE ai.session_id=s.id) AS agenda_items
-            FROM session s {where} ORDER BY s.date DESC, s.sitting DESC
-            LIMIT :limit OFFSET :offset""",
+        f"""WITH page AS (
+                SELECT s.id, s.period_number, s.sitting, s.date, s.date_start,
+                       s.date_end, s.video_duration, {status_col} AS status
+                FROM session s {where} ORDER BY s.date DESC, s.sitting DESC
+                LIMIT :limit OFFSET :offset)
+            SELECT page.*,
+                   COUNT(sp.uid) AS speeches,
+                   COALESCE(SUM(sp.has_text = 1), 0) AS speeches_with_text,
+                   COALESCE(SUM(sp.video_start IS NOT NULL), 0) AS speeches_with_video,
+                   COALESCE(SUM({VIDEO_SETTLED_SQL}), 0) AS video_settled,
+                   (SELECT COUNT(*) FROM agenda_item ai
+                     WHERE ai.session_id = page.id) AS agenda_items
+            FROM page LEFT JOIN speech sp ON sp.session_id = page.id
+            GROUP BY page.id ORDER BY page.date DESC, page.sitting DESC""",
         {**params, "limit": limit, "offset": offset}).fetchall()
     return {"total": total, "limit": limit, "offset": offset,
-            "sessions": [{**dict(r),
-                          "processing": processing_state(
-                              r["status"], r["date"], r["speeches"],
-                              r["speeches_with_text"], r["speeches_with_video"])}
-                         for r in rows]}
+            "sessions": [_with_processing(r) for r in rows]}
+
+
+def _with_processing(row, today: date | None = None) -> dict:
+    """A sitting-day row as the API reports it: its columns plus the SIT-2
+    `processing` verdict, judged from the internal `video_settled` count, which is
+    dropped from the output."""
+    out = dict(row)
+    settled = out.pop("video_settled")
+    out["processing"] = processing_state(out["status"], out["date"], out["speeches"],
+                                         out["speeches_with_text"], settled,
+                                         today=today)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -1031,6 +1048,8 @@ def _week_days(db: sqlite3.Connection, start: date, end: date, today: date) -> l
                      AND sp.has_text=1) AS speeches_with_text,
                    (SELECT COUNT(*) FROM speech sp WHERE sp.session_id=s.id
                      AND sp.video_start IS NOT NULL) AS speeches_with_video,
+                   (SELECT COUNT(*) FROM speech sp WHERE sp.session_id=s.id
+                     AND {VIDEO_SETTLED_SQL}) AS video_settled,
                    (SELECT COALESCE(SUM(sp.duration), 0) FROM speech sp
                      WHERE sp.session_id=s.id) AS seconds,
                    (SELECT COUNT(*) FROM agenda_item ai
@@ -1040,11 +1059,7 @@ def _week_days(db: sqlite3.Connection, start: date, end: date, today: date) -> l
                   {period_and(None, "s.period_number")}
             ORDER BY s.date, s.sitting""",
         {"start": start.isoformat(), "end": end.isoformat()}).fetchall()
-    return [{**dict(r),
-             "processing": processing_state(
-                 r["status"], r["date"], r["speeches"], r["speeches_with_text"],
-                 r["speeches_with_video"], today=today)}
-            for r in rows]
+    return [_with_processing(r, today) for r in rows]
 
 
 def _week_offices(db: sqlite3.Connection, session_ids: list, person_ids: list) -> dict:
@@ -1739,7 +1754,7 @@ def get_session(session_id: str, db: sqlite3.Connection = Depends(get_db)):
     processing = processing_state(
         (s["status"] if "status" in s.keys() else None) or "published", s["date"],
         len(speeches), sum(1 for sp in speeches if sp["has_text"]),
-        sum(1 for sp in speeches if sp["video_start"] is not None))
+        sum(1 for sp in speeches if video_settled(sp["video_start"], sp["procedural"])))
     return {
         "session": {**_session_dict(s), "processing": processing},
         "neighbours": _session_neighbours(db, s),

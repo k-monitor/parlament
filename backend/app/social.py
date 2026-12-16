@@ -45,7 +45,7 @@ from pathlib import Path
 from . import bluesky
 from .config import settings
 from .haiku import Haiku, haikus_in_session
-from .publication import hu_date, processing_state
+from .publication import VIDEO_SETTLED_SQL, hu_date, processing_state
 
 logger = logging.getLogger(__name__)
 
@@ -134,7 +134,7 @@ def _sessions(conn: sqlite3.Connection, since: str) -> list[sqlite3.Row]:
                      WHERE sp.session_id = s.id AND sp.has_text = 1) AS with_text,
                    (SELECT COUNT(*) FROM speech sp
                      WHERE sp.session_id = s.id
-                       AND sp.video_start IS NOT NULL) AS with_video,
+                       AND {VIDEO_SETTLED_SQL}) AS with_video,
                    (SELECT COUNT(DISTINCT sp.person_id) FROM speech sp
                      WHERE sp.session_id = s.id AND sp.person_id IS NOT NULL
                        AND COALESCE(sp.procedural, 0) = 0) AS speakers,

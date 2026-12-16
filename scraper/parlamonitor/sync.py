@@ -109,6 +109,11 @@ UPCOMING_HORIZON_DAYS = 21
 # chasing it forever would cost a request per poll per day for nothing.
 MEDIA_CHASE_DAYS = 30
 
+# The same bound for a day whose transcript arrived only in PART (see
+# _text_complete). A speech still without text past it is one parlament.hu never
+# transcribed, such as a video-only speech (VIE-8), not one that is late.
+PARTIAL_TEXT_CHASE_DAYS = MEDIA_CHASE_DAYS
+
 # The EVNYR asset-declaration snapshot (REP-18) is regenerated once a day, so a
 # home-page check more often than this finds the same file. A run that still has
 # declaration pages to read ignores the cadence until it has read them.
@@ -187,6 +192,19 @@ def _bundle_has_text(bundle: dict) -> bool:
     return any(s.get("text_html") for s in (bundle.get("speeches") or []))
 
 
+def _text_complete(speeches: list[dict]) -> bool:
+    """Whether EVERY listed speech carries its transcript text.
+
+    "Has any text" is not enough to call a day's transcript done. 2026-11-27 was
+    scraped with speeches 78–145 transcribed and 1–77 not. parlament.hu published
+    the rest days later, but the day already counted as having text, so it was
+    never looked at again and those 77 speeches stayed text-less.
+
+    Vacuously true for a day with no speeches yet, like :func:`_media_complete`:
+    such a day has no text at all, which ``has_text`` already chases."""
+    return all(s.get("text_html") for s in speeches)
+
+
 def _media_complete(speeches: list[dict]) -> bool:
     """Whether EVERY listed speech carries its own slice of the day's recording.
 
@@ -203,8 +221,9 @@ def _media_complete(speeches: list[dict]) -> bool:
                for s in speeches)
 
 
-def _raw_completeness(raw_path) -> tuple[bool, bool]:
-    """``(has_text, has_media)`` of the already-downloaded raw day file.
+def _raw_completeness(raw_path) -> tuple[bool, bool, bool]:
+    """``(has_text, text_complete, has_media)`` of the already-downloaded raw day
+    file.
 
     Used to backfill those signals for a sync-state written before the fix that
     introduced them, so an existing complete day is recognised as done from local
@@ -213,22 +232,40 @@ def _raw_completeness(raw_path) -> tuple[bool, bool]:
     try:
         raw = json.loads(raw_path.read_text())
     except (OSError, ValueError):
-        return False, False
+        return False, False, False
     speeches = raw.get("speeches") or []
-    return any(s.get("text_html") for s in speeches), _media_complete(speeches)
+    return (any(s.get("text_html") for s in speeches), _text_complete(speeches),
+            _media_complete(speeches))
+
+
+def _textless(listing: list[dict], raw_path) -> list[dict]:
+    """The speeches of ``listing`` that the raw day file holds no text for.
+
+    These are the ones whose text a part-transcribed day is waiting on, so they are
+    what :func:`_text_available` should sample. Sampling the whole listing would
+    mostly hit speeches whose text is already in."""
+    try:
+        raw = json.loads(raw_path.read_text())
+    except (OSError, ValueError):
+        return listing
+    have = {s.get("speech_uuid") for s in (raw.get("speeches") or [])
+            if s.get("text_html")}
+    return [s for s in listing if s.get("speech_uuid") not in have]
 
 
 def _text_available(felicitas: FelicitasClient, speeches: list[dict]) -> bool:
     """Cheap probe for whether a day's transcript has been published yet.
 
     parlament.hu attaches the recording and the speech *listing* days before the
-    transcript **text**; when the text lands it lands for the whole day at once,
-    not as a trickle. So fetching a few representative speeches' text is enough to
-    tell whether the day's jegyzőkönyv is now available — a handful of requests,
-    versus re-fetching every speech. Samples a few spread-out positions (not just
-    the opening, which can be a terse chairing turn, and not a single speech, which
-    could be one of the day's video-only speeches, VIE-8) and stops at the first
-    that carries text."""
+    transcript **text**. The text usually lands for the whole day at once, but not
+    always: 2026-11-27 got it in two parts (see :func:`_text_complete`), so for a
+    part-transcribed day the caller passes only the speeches still without text
+    (:func:`_textless`). Either way, fetching a few representative speeches' text
+    is enough to tell whether more of the jegyzőkönyv is now available: a handful
+    of requests, versus re-fetching every speech. Samples a few spread-out
+    positions (not just the opening, which can be a terse chairing turn, and not a
+    single speech, which could be one of the day's video-only speeches, VIE-8) and
+    stops at the first that carries text."""
     uuids = [s.get("speech_uuid") for s in speeches if s.get("speech_uuid")]
     if not uuids:
         return False
@@ -326,8 +363,9 @@ def _sync_proceedings(felicitas: FelicitasClient, paths: Paths, cycle: int,
         logger.info("No sitting days for cycle %s in [%s, %s]", cycle, start, end)
         return [], []
     latest_date = max((d.get("date") or "") for d in days)
-    media_cutoff = (datetime.now(timezone.utc).date()
-                    - timedelta(days=MEDIA_CHASE_DAYS)).isoformat()
+    today = datetime.now(timezone.utc).date()
+    media_cutoff = (today - timedelta(days=MEDIA_CHASE_DAYS)).isoformat()
+    text_cutoff = (today - timedelta(days=PARTIAL_TEXT_CHASE_DAYS)).isoformat()
     proc = state.setdefault("proceedings", {})
     # An announced sitting parlament.hu has since CANCELLED is dropped before
     # anything else: nothing downstream ever removes a day, and its ülésnap number
@@ -364,14 +402,18 @@ def _sync_proceedings(felicitas: FelicitasClient, paths: Paths, cycle: int,
         # existed, from the raw file on disk, so a poll right after upgrade doesn't
         # re-scrape (or endlessly re-list) every already-complete day — it only
         # wants the genuinely unfinished ones.
-        if ("has_text" not in prev or "has_media" not in prev) and raw_exists:
-            raw_text, raw_media = _raw_completeness(paths.raw_day(session))
-            prev = {"has_text": raw_text, "has_media": raw_media, **prev}
+        if (any(k not in prev for k in ("has_text", "text_complete", "has_media"))
+                and raw_exists):
+            raw_text, raw_text_complete, raw_media = _raw_completeness(
+                paths.raw_day(session))
+            prev = {"has_text": raw_text, "text_complete": raw_text_complete,
+                    "has_media": raw_media, **prev}
         sig = {"date": day.get("date"),
                "duration_s": day.get("duration_s"),
                "debate_s": day.get("debate_s"),
                # completeness signals; carried forward unless we (re)scrape below.
                "has_text": prev.get("has_text", False),
+               "text_complete": prev.get("text_complete", False),
                "has_media": prev.get("has_media", False),
                "speech_count": prev.get("speech_count", 0)}
         needs = (force or not raw_exists or not prev
@@ -389,7 +431,10 @@ def _sync_proceedings(felicitas: FelicitasClient, paths: Paths, cycle: int,
         # sitting in instalments and in no fixed order, so BOTH halves have to be
         # chased or a day freezes half-done the moment it stops being the newest:
         #   * text — the recording and the speech listing are published days before
-        #     the jegyzőkönyv (the text-lag bug: days stuck video-only forever);
+        #     the jegyzőkönyv (the text-lag bug: days stuck video-only forever), and
+        #     the jegyzőkönyv itself can arrive in parts (2026-11-27: speeches 1–77
+        #     days after the rest, see _text_complete). Like media, the partial case
+        #     is chased only for PARTIAL_TEXT_CHASE_DAYS;
         #   * media — the video is segmented per speech in batches, so a day can
         #     arrive with its transcript complete but only the first N speeches
         #     timed (2026-07-27: 110 of 166), leaving the tail with no duration and
@@ -400,9 +445,12 @@ def _sync_proceedings(felicitas: FelicitasClient, paths: Paths, cycle: int,
         # finished, and re-listing it on every poll until the end of the cycle would
         # be a request per poll per day for nothing (SCR-4 politeness).
         incomplete_text = bool(prev) and not prev.get("has_text")
+        partial_text = (bool(prev) and bool(prev.get("has_text"))
+                        and not prev.get("text_complete")
+                        and (day.get("date") or "") >= text_cutoff)
         incomplete_media = (bool(prev) and not prev.get("has_media")
                             and (day.get("date") or "") >= media_cutoff)
-        if is_latest or incomplete_text or incomplete_media:
+        if is_latest or incomplete_text or partial_text or incomplete_media:
             # The flat roster, not the full day listing: the fingerprint is built
             # from uuid/duration/join number, which the roster carries, and it is
             # ONE request where the full listing now costs one per agenda act (~33
@@ -413,12 +461,16 @@ def _sync_proceedings(felicitas: FelicitasClient, paths: Paths, cycle: int,
             sig["aktus_fp"] = fp
             if not needs and prev.get("aktus_fp") != fp:
                 needs = True          # speeches added/removed/re-timed
-            # Speeches are listed but we still have no text: attaching text does not
-            # move the listing fingerprint, so probe (one request) whether the
-            # transcript has now been published and, if so, re-scrape to pull it in.
-            if (not needs and incomplete_text and listing
-                    and _text_available(felicitas, listing)):
-                needs = True
+            # Speeches are listed but we hold no text, or text for only some of
+            # them: attaching text does not move the listing fingerprint, so probe
+            # (a few requests) whether more of the transcript has now been
+            # published and, if so, re-scrape to pull it in. A part-transcribed day
+            # is probed only on the speeches still missing their text.
+            if not needs and listing and (incomplete_text or partial_text):
+                pool = (listing if incomplete_text
+                        else _textless(listing, paths.raw_day(session)))
+                if pool and _text_available(felicitas, pool):
+                    needs = True
         elif prev.get("aktus_fp"):
             sig["aktus_fp"] = prev["aktus_fp"]      # carry the last known value
 
@@ -428,6 +480,7 @@ def _sync_proceedings(felicitas: FelicitasClient, paths: Paths, cycle: int,
             _write_json(paths.raw_day(session), bundle)
             changed.append((session, bundle))
             sig["has_text"] = _bundle_has_text(bundle)
+            sig["text_complete"] = _text_complete(bundle.get("speeches") or [])
             sig["has_media"] = _media_complete(bundle.get("speeches") or [])
             sig["speech_count"] = len(bundle.get("speeches") or [])
             sig["aktus_fp"] = _listing_fingerprint(bundle.get("speeches") or [])

@@ -302,8 +302,9 @@ onBeforeUnmount(() => {
             {{ s.speeches }} {{ $t('sessions.speeches') }} · {{ s.agenda_items }} {{ $t('sessions.agendaItems') }}
           </div>
           <!-- Held and browsable, but parlament.hu is still publishing it (SIT-2):
-               some speech has no transcript or no per-speech video yet, and the day
-               is recent enough that the rest is expected. Marked so the list says
+               some speech has no transcript or no per-speech video yet (a chair
+               turn's missing video does not count, see backend publication.py), and
+               the day is recent enough that the rest is expected. Marked so the list says
                so rather than presenting a half-published day as finished. A day past
                that window ('incomplete' — permanently video-only, VIE-8) carries no
                badge: nothing is coming, so nothing is pending. -->

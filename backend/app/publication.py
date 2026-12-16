@@ -27,6 +27,24 @@ from datetime import date
 # a day's missing content at the same age.
 PROCESSING_GRACE_DAYS = 30
 
+# Which speeches count as having their video for the completeness verdict. A
+# procedural speech (a chair turn: "ülésvezetés", opening the day) with no video
+# window of its own does not hold the day back. parlament.hu often never gives such
+# a few-second turn a usable window: it may run backwards, or be the whole-day echo
+# the scraper rejects (`proceedings/scrape.py:_is_whole_day_window`). One such turn
+# kept a 317-speech day marked as being processed for its whole grace window
+# (2026-12-07, turn 113). Across every cycle in the archive, a procedural speech is
+# the ONLY video gap on 10–25% of days that are not complete. A procedural speech
+# never misses its TEXT alone, so the text side stays strict. The SQL form
+# (speech alias `sp`) and the Python form must agree. Every caller of
+# :func:`processing_state` counts its ``with_video`` this way.
+VIDEO_SETTLED_SQL = "(sp.video_start IS NOT NULL OR COALESCE(sp.procedural, 0) = 1)"
+
+
+def video_settled(video_start, procedural) -> bool:
+    """Python twin of :data:`VIDEO_SETTLED_SQL`, for one speech row."""
+    return video_start is not None or bool(procedural)
+
 
 def processing_state(status: str, day: str | None, speeches: int,
                      with_text: int, with_video: int, *,
@@ -40,7 +58,11 @@ def processing_state(status: str, day: str | None, speeches: int,
     same gap on a day old enough that it will not be filled any more. ``None``
     when the day's own `status` already carries the answer (an announced
     `scheduled` sitting, or an `awaiting_media` one with nothing to show yet) or it
-    holds no speeches to be complete about."""
+    holds no speeches to be complete about.
+
+    ``with_video`` counts the speeches whose video side is settled
+    (:data:`VIDEO_SETTLED_SQL`): those with a window, plus procedural ones
+    without."""
     if status != "published" or not speeches:
         return None
     if with_text >= speeches and with_video >= speeches:

@@ -100,8 +100,8 @@ def main() -> None:
                             "avg_minutes"], args.top, f"MPs who spoke most in {c.YEAR}")
     non_mp = [r for r in rows[:args.top] if not r["is_mp"]]
     if non_mp:
-        print("\n  (non-MPs in the overall top {}: {})".format(
-            args.top, ", ".join(f"{r['name']} {r['time']}" for r in non_mp)))
+        c.print_table(non_mp, ["name", "faction", "time", "speeches"], len(non_mp),
+                      f"Non-MPs in the overall top {args.top}")
     c.print_table(fac_rows, ["faction", "time", "share"], 12, "By faction")
     print(f"\n-> {out}/speakers.csv   ({c.http_summary()})")
 

@@ -51,8 +51,7 @@ def context(words: list[str]) -> None:
                          "link": f"{c.SITE}/proceedings/{h['speech_uid']}"})
         c.log(f"  {w}: {d.get('total')} hits")
     c.write_csv(out / "context.csv", rows)
-    for r in rows:
-        print(f"\n{r['word']}  {r['date']}  {r['speaker']}\n  {r['sentence']}\n  {r['link']}")
+    c.print_table(rows, ["word", "date", "speaker", "faction", "sentence", "link"], len(rows))
     print(f"\n-> {out}/context.csv")
 
 
@@ -105,7 +104,7 @@ def main() -> None:
         "per_day": {d["date"] + "/" + d["id"]: len((nw or {}).get("words") or [])
                     for d, nw in zip(days, lists)},
     })
-    c.print_table(short, ["word", "count", "date", "length"], 40,
+    c.print_table(short, ["word", "count", "date", "length"], 200,
                   f"{len(rows)} debuts in {c.YEAR}; shortlist of {len(short)} (most said first)")
     print(f"\n-> {out}/new_words.csv, shortlist.csv   ({c.http_summary()})")
 

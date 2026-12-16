@@ -467,25 +467,28 @@ def write_json(path: Path, obj) -> Path:
 
 
 def print_table(rows: list[dict], fields: list[str], n: int = 15, title: str = "") -> None:
-    """A small fixed-width preview of the top rows, to stdout."""
+    """A preview of the top rows to stdout, tab-separated (header row first) so
+    it pastes straight into a spreadsheet. Cells are never cut short."""
     if title:
         print(f"\n{title}")
     rows = rows[:n]
     if not rows:
-        print("  (nothing)")
+        print("(nothing)")
         return
-    widths = {f: min(48, max(len(f), *(len(_cell(r.get(f))) for r in rows))) for f in fields}
-    print("  " + "  ".join(f.ljust(widths[f]) for f in fields))
+    print("\t".join(fields))
     for r in rows:
-        print("  " + "  ".join(_cell(r.get(f))[:widths[f]].ljust(widths[f]) for f in fields))
+        print("\t".join(_cell(r.get(f)) for f in fields))
+
+
+_CELL_BREAKS = re.compile(r"[\t\r\n]+")
 
 
 def _cell(v) -> str:
     if v is None:
         return ""
     if isinstance(v, float):
-        return f"{v:,.1f}"
-    return str(v)
+        return f"{v:.1f}"  # no thousands separator: a spreadsheet would misread it
+    return _CELL_BREAKS.sub(" ", str(v))
 
 
 def hours(seconds: float) -> str:

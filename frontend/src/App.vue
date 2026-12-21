@@ -37,6 +37,20 @@ const showAnalyses = computed(() => ANALYSES.some(analysisEnabled))
 // reveals a contextual sub-tab bar when the user is anywhere inside it. `detail`
 // routes (a profile / a single bill or document) keep their parent tab active.
 const NAV_SECTIONS = {
+  // Ülésnapok: the House's two chambers of work, as two lists of the same kind
+  // of thing — the plenary sitting days and the committee sittings (BIZ-24).
+  // They are one page (SessionsView) told apart by `?tab=`, so the second tab
+  // carries that query and the first is the page's plain address (see
+  // `onTabRoute`). One committee sitting's page is a detail of the second: that
+  // list is where its back-link returns.
+  sessions: {
+    match: ['sessions', 'session', 'committee-minutes'],
+    tabs: [
+      { name: 'sessions', key: 'sessionsPlenary', detail: ['session'] },
+      { name: 'sessions', key: 'sessionsCommittees', query: { tab: 'committees' },
+        detail: ['committee-minutes'] },
+    ],
+  },
   reps: {
     match: ['representatives', 'lookup', 'advocates', 'speakers', 'allSpeakers',
             'officials', 'portfolios', 'portfolio', 'committees', 'committee',
@@ -132,6 +146,13 @@ const sectionTabs = computed(() =>
       // The index is always there; the analyses answer for themselves.
       return t.name === 'analyses' || analysisAvailable(ANALYSIS_BY_ROUTE[t.name])
     }
+    // Both sitting lists are the proceedings module's page; the committee one is
+    // the committees module's data too, and goes with it (EXT-6) — leaving one
+    // tab, so no bar, exactly as the page was before it had a second list.
+    if (currentSection.value === NAV_SECTIONS.sessions) {
+      return store.moduleEnabled('proceedings')
+        && (t.key !== 'sessionsCommittees' || store.moduleEnabled('committees'))
+    }
     if (t.name === 'portfolios') return store.moduleEnabled('portfolios')
     if (t.name === 'committees') return store.moduleEnabled('committees')
     // The rest of this bar belongs to the representatives module, and one of its
@@ -152,6 +173,18 @@ const visibleTabs = computed(() => sectionTabs.value.map((t, i, all) => ({
 // their own: a profile opened from one of them highlights that page's tab.
 const CHIP_OF_REPS = { advocates: 'representatives', speakers: 'representatives' }
 
+// Two tabs can share one route and be told apart by its query (Ülésnapok's
+// `?tab=`). A tab that carries a query is active when the address spells it
+// out; the plain one is the route's own address and takes whatever no sibling
+// claims — a stale `?tab=` included, which the page shows as its default list.
+function claimsQuery(tab) {
+  return Object.entries(tab.query || {}).every(([k, v]) => route.query[k] === v)
+}
+function onTabRoute(tab) {
+  if (tab.query) return claimsQuery(tab)
+  return !sectionTabs.value.some((t) => t.name === tab.name && t.query && claimsQuery(t))
+}
+
 function tabActive(tab) {
   // A person profile is a detail page of two different tabs: an MP's, a
   // nationality advocate's (REP-9) and a non-MP minister's (REP-12) all belong
@@ -163,7 +196,8 @@ function tabActive(tab) {
     const from = store.profileTab || 'representatives'
     return tab.name === (CHIP_OF_REPS[from] || from)
   }
-  return route.name === tab.name || (tab.detail || []).includes(route.name)
+  if (route.name === tab.name) return onTabRoute(tab)
+  return (tab.detail || []).includes(route.name)
 }
 
 // Elemzések (§4E) is a part of the site rather than another browse section, and
@@ -272,7 +306,8 @@ onBeforeUnmount(() => {
       </button>
       <nav ref="navRef" class="mainnav" :class="{ open: menuOpen }" :aria-label="$t('nav.menu')">
         <router-link v-if="showProceedings" :to="{ name: 'search' }">{{ $t('nav.search') }}</router-link>
-        <router-link v-if="showProceedings" :to="{ name: 'sessions' }">{{ $t('nav.sessions') }}</router-link>
+        <router-link v-if="showProceedings" :to="{ name: 'sessions' }"
+                     :class="{ 'router-link-active': sectionActive('sessions') }">{{ $t('nav.sessions') }}</router-link>
         <router-link v-if="showReps" :to="{ name: 'representatives' }"
                      :class="{ 'router-link-active': sectionActive('reps') }">{{ $t('nav.representatives') }}</router-link>
         <router-link v-if="showBills" :to="{ name: 'bills' }"
@@ -323,8 +358,8 @@ onBeforeUnmount(() => {
       <p v-if="atAnalysesIndex" class="sectionhead-lead">{{ $t('analyses.lead') }}</p>
       <nav class="subnav" :aria-label="$t('nav.submenu')">
         <router-link
-          v-for="t in visibleTabs" :key="t.name"
-          :to="{ name: t.name }" class="subtab" :class="{ active: tabActive(t) }"
+          v-for="t in visibleTabs" :key="t.key"
+          :to="{ name: t.name, query: t.query }" class="subtab" :class="{ active: tabActive(t) }"
         >{{ $t('nav.' + t.key) }}</router-link>
       </nav>
     </div>
@@ -335,10 +370,10 @@ onBeforeUnmount(() => {
     :aria-label="$t('nav.submenu')"
   >
     <div class="container subnav">
-      <template v-for="t in visibleTabs" :key="t.name">
+      <template v-for="t in visibleTabs" :key="t.key">
         <span v-if="t.sep" class="subnav-sep" aria-hidden="true"></span>
         <router-link
-          :to="{ name: t.name }" class="subtab" :class="{ active: tabActive(t) }"
+          :to="{ name: t.name, query: t.query }" class="subtab" :class="{ active: tabActive(t) }"
         >{{ $t('nav.' + t.key) }}</router-link>
       </template>
     </div>

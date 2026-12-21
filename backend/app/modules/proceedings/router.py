@@ -24,10 +24,11 @@ from ...nlp import LINKABLE_LABELS
 from ...parlament_links import sitting_day_page_url, speech_page_url
 # How completely a held day is published (SIT-2). Shared with the Bluesky
 # announcer, whose "fully processed" MUST mean what the site's badge means.
-from ...publication import processing_state
+from ...publication import VIDEO_SETTLED_SQL, processing_state, video_settled
 from ...query_cache import cached_aggregate
 from ... import parlacap, readability
 from ...search import build_match, mark_html as _mark_html
+from ...morph import is_junk
 from ...wordfreq import count_words, tfidf_scores
 
 router = APIRouter(prefix="/proceedings", tags=["proceedings"])
@@ -828,28 +829,45 @@ def list_sessions(period: Optional[List[int]] = Query(
     # one ('published'); COALESCE keeps a pre-migration DB (default column value not
     # yet backfilled) reporting 'published' rather than NULL.
     status_col = "COALESCE(s.status, 'published')" if _has_session_status(db) else "'published'"
-    # The two completeness counts are what `processing` (SIT-2) is derived from, and
-    # are reported alongside it so a client can say *what* is still missing. Three
-    # correlated counts over idx_speech_session cost ~1.5 ms per page of 50 days —
-    # a grouped join over the whole speech table is 30× that.
+    # The completeness counts are what `processing` (SIT-2) is derived from. The two
+    # plain ones are reported alongside it so a client can say *what* is still
+    # missing; `video_settled` is the count the verdict actually uses (a chair turn
+    # with no window does not count against the day, see VIDEO_SETTLED_SQL) and is
+    # not part of the response.
+    # The page is cut FIRST and its speeches counted in one pass. With the counts as
+    # correlated subqueries in the outer select, SQLite computed them for every
+    # sitting in the DB before sorting and cutting the page (no index serves the
+    # ORDER BY): 240 ms a page on the full 10-cycle DB against 11 ms this way.
     rows = db.execute(
-        f"""SELECT s.id, s.period_number, s.sitting, s.date, s.date_start,
-                   s.date_end, s.video_duration, {status_col} AS status,
-                   (SELECT COUNT(*) FROM speech sp WHERE sp.session_id=s.id) AS speeches,
-                   (SELECT COUNT(*) FROM speech sp WHERE sp.session_id=s.id
-                     AND sp.has_text=1) AS speeches_with_text,
-                   (SELECT COUNT(*) FROM speech sp WHERE sp.session_id=s.id
-                     AND sp.video_start IS NOT NULL) AS speeches_with_video,
-                   (SELECT COUNT(*) FROM agenda_item ai WHERE ai.session_id=s.id) AS agenda_items
-            FROM session s {where} ORDER BY s.date DESC, s.sitting DESC
-            LIMIT :limit OFFSET :offset""",
+        f"""WITH page AS (
+                SELECT s.id, s.period_number, s.sitting, s.date, s.date_start,
+                       s.date_end, s.video_duration, {status_col} AS status
+                FROM session s {where} ORDER BY s.date DESC, s.sitting DESC
+                LIMIT :limit OFFSET :offset)
+            SELECT page.*,
+                   COUNT(sp.uid) AS speeches,
+                   COALESCE(SUM(sp.has_text = 1), 0) AS speeches_with_text,
+                   COALESCE(SUM(sp.video_start IS NOT NULL), 0) AS speeches_with_video,
+                   COALESCE(SUM({VIDEO_SETTLED_SQL}), 0) AS video_settled,
+                   (SELECT COUNT(*) FROM agenda_item ai
+                     WHERE ai.session_id = page.id) AS agenda_items
+            FROM page LEFT JOIN speech sp ON sp.session_id = page.id
+            GROUP BY page.id ORDER BY page.date DESC, page.sitting DESC""",
         {**params, "limit": limit, "offset": offset}).fetchall()
     return {"total": total, "limit": limit, "offset": offset,
-            "sessions": [{**dict(r),
-                          "processing": processing_state(
-                              r["status"], r["date"], r["speeches"],
-                              r["speeches_with_text"], r["speeches_with_video"])}
-                         for r in rows]}
+            "sessions": [_with_processing(r) for r in rows]}
+
+
+def _with_processing(row, today: date | None = None) -> dict:
+    """A sitting-day row as the API reports it: its columns plus the SIT-2
+    `processing` verdict, judged from the internal `video_settled` count, which is
+    dropped from the output."""
+    out = dict(row)
+    settled = out.pop("video_settled")
+    out["processing"] = processing_state(out["status"], out["date"], out["speeches"],
+                                         out["speeches_with_text"], settled,
+                                         today=today)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -1005,7 +1023,7 @@ def sitting_week(day: Optional[str] = Query(
                  "office": offices.get(r["person_id"]),
                  "speeches": r["speeches"], "seconds": r["seconds"]}
                 for r in speakers],
-            "words": [{"text": w, "count": tf[w], "kind": kinds.get(w, "term")}
+            "words": [{"text": w, "count": tf[w], "kind": _public_kind(kinds.get(w))}
                       for w in top],
             "words_measure": measure,
         }
@@ -1030,6 +1048,8 @@ def _week_days(db: sqlite3.Connection, start: date, end: date, today: date) -> l
                      AND sp.has_text=1) AS speeches_with_text,
                    (SELECT COUNT(*) FROM speech sp WHERE sp.session_id=s.id
                      AND sp.video_start IS NOT NULL) AS speeches_with_video,
+                   (SELECT COUNT(*) FROM speech sp WHERE sp.session_id=s.id
+                     AND {VIDEO_SETTLED_SQL}) AS video_settled,
                    (SELECT COALESCE(SUM(sp.duration), 0) FROM speech sp
                      WHERE sp.session_id=s.id) AS seconds,
                    (SELECT COUNT(*) FROM agenda_item ai
@@ -1039,11 +1059,7 @@ def _week_days(db: sqlite3.Connection, start: date, end: date, today: date) -> l
                   {period_and(None, "s.period_number")}
             ORDER BY s.date, s.sitting""",
         {"start": start.isoformat(), "end": end.isoformat()}).fetchall()
-    return [{**dict(r),
-             "processing": processing_state(
-                 r["status"], r["date"], r["speeches"], r["speeches_with_text"],
-                 r["speeches_with_video"], today=today)}
-            for r in rows]
+    return [_with_processing(r, today) for r in rows]
 
 
 def _week_offices(db: sqlite3.Connection, session_ids: list, person_ids: list) -> dict:
@@ -1738,7 +1754,7 @@ def get_session(session_id: str, db: sqlite3.Connection = Depends(get_db)):
     processing = processing_state(
         (s["status"] if "status" in s.keys() else None) or "published", s["date"],
         len(speeches), sum(1 for sp in speeches if sp["has_text"]),
-        sum(1 for sp in speeches if sp["video_start"] is not None))
+        sum(1 for sp in speeches if video_settled(sp["video_start"], sp["procedural"])))
     return {
         "session": {**_session_dict(s), "processing": processing},
         "neighbours": _session_neighbours(db, s),
@@ -1796,7 +1812,7 @@ def session_wordcloud(session_id: str, limit: int = Query(80, ge=1, le=200),
         "session_id": session_id,
         "date": s["date"],
         "words": [{"text": w, "count": tf[w], "weight": round(scores[w], 4),
-                   "kind": kinds.get(w, "term")}
+                   "kind": _public_kind(kinds.get(w))}
                   for w in top],
     }
 
@@ -1820,13 +1836,70 @@ def _session_term_freqs(db, session_id):
     if rows:
         tf = {r["word"]: r["count"] for r in rows}
         kinds = {r["word"]: r["kind"] for r in rows}
-        return tf, kinds
+        return _fold_day_terms(tf, kinds)
     sents = db.execute(
         """SELECT se.text FROM sentence se
            JOIN speech sp ON sp.uid = se.speech_id
            WHERE sp.session_id = ? AND sp.procedural = 0""",
         (session_id,)).fetchall()
-    return dict(count_words(r["text"] for r in sents)), {}
+    return _fold_day_terms(dict(count_words(r["text"] for r in sents)), {})
+
+
+def _public_kind(kind: str | None) -> str:
+    """The API's two kinds. `unknown` (a form the dictionary could not confirm,
+    WCLOUD-7) is a storage-side distinction for the new-words list; in a cloud it
+    is simply a term."""
+    return "entity" if kind == "entity" else "term"
+
+
+def _fold_day_terms(tf: dict, kinds: dict) -> tuple[dict, dict]:
+    """Merge one day's terms that name the same thing, and drop non-words.
+
+    Done per day, at request time, because each rule needs *both* forms to be in
+    the same day's counts to be safe — which a corpus-wide rule cannot know:
+
+    * junk — bill numbers, court file numbers, year adjectives, hyphen-suspended
+      compound halves, Roman numerals (``app.morph.is_junk``); the load-time
+      normalization drops them too, this keeps a DB built before it clean;
+    * an ``-i`` adjective beside its own noun ("kamarai" → "kamara",
+      "nyilvántartási" → "nyilvántartás", "felszámolói" → "felszámoló");
+    * a partial name beside the one fuller name that contains it ("Sulyok" →
+      "Sulyok Tamás", "Pedagógus Kar" → "Nemzeti Pedagógus Kar"). The merged term
+      is shown under whichever spelling was said more often — usually the short
+      everyday name rather than the chair's full official one. A part that fits
+      several fuller names ("Bizottság") stays as it is.
+
+    Measured on the cycle-43 clouds, these three took ~7 % of the top-80 slots."""
+    tf = {w: c for w, c in tf.items()
+          if kinds.get(w) == "entity" or not is_junk(w)}
+    kinds = {w: k for w, k in kinds.items() if w in tf}
+
+    def merge(src: str, dst: str) -> None:
+        tf[dst] = tf.get(dst, 0) + tf.pop(src)
+        if kinds.pop(src, None) == "entity" or kinds.get(dst) == "entity":
+            kinds[dst] = "entity"
+
+    for w in [w for w in tf if w[:1].islower() and len(w) > 4 and w.endswith("i")]:
+        base = w[:-1]
+        if base in tf and w in tf and kinds.get(w) != "entity":
+            merge(w, base)
+
+    names = sorted((w for w in tf if w[:1].isupper()), key=lambda w: len(w.split()))
+    for w in names:
+        if w not in tf:
+            continue
+        toks = w.split()
+        fuller = [e for e in tf if e != w and e[:1].isupper()
+                  and kinds.get(e) == "entity" and len(e.split()) > len(toks)
+                  and any(e.split()[i:i + len(toks)] == toks
+                          for i in range(len(e.split()) - len(toks) + 1))]
+        if len(fuller) != 1:
+            continue
+        e = fuller[0]
+        keep, drop = (w, e) if tf[w] > tf[e] else (e, w)
+        merge(drop, keep)
+        kinds[keep] = "entity"
+    return tf, kinds
 
 
 @router.get("/sessions/{session_id}/top-speakers")
@@ -1907,6 +1980,17 @@ def session_new_words(session_id: str, limit: int = Query(80, ge=1, le=400),
     arrived and were actually discussed lead over one-off mentions. A separate,
     lightweight request so it never slows the sitting-day load.
 
+    Only words the Hunspell dictionary confirms as a lemma — or that a lemmatized
+    sitting itself said as a whole word — are listed (kind `term`, WCLOUD-7):
+    a form nobody can confirm (`kind = 'unknown'`) is far more often a lemmatizer
+    slip ("kezelőj") or an inflection nothing could reduce than a word nobody had
+    said. A lemmatizer's past participle that is also a finite verb
+    (`kind = 'participle'`, "váltott") is left out too: the regex-tokenized archive
+    drops those forms as verbs, so they would always look new. The comparison with
+    earlier days runs over the same normalized
+    vocabulary for every cycle, so an archive that was only ever tokenized still
+    counts its inflected forms ("frontkatonáknak") as having said the word.
+
     Note the novelty is only ever relative to the transcripts loaded: the very
     earliest sitting in the corpus will show almost all of its words as "new"."""
     s = db.execute("SELECT id, date, period_number FROM session WHERE id = ?",
@@ -1919,18 +2003,18 @@ def session_new_words(session_id: str, limit: int = Query(80, ge=1, le=400),
         # capitals like "Á"/"Ő"). Fetch all qualifying rows (a day has at most a
         # couple thousand) so the limit applies *after* those filters.
         rows = db.execute(
-            """SELECT w.word, w.kind, swc.count
+            """SELECT w.word, swc.count
                FROM word_first_seen w
                JOIN session_word_count swc
                  ON swc.session_id = w.session_id AND swc.word = w.word
-               WHERE w.session_id = ? AND w.kind != 'entity'
+               WHERE w.session_id = ? AND swc.kind = 'term'
                ORDER BY swc.count DESC, w.word""",
             (session_id,)).fetchall()
     except sqlite3.OperationalError:
         rows = []          # pre-migration DB without word_first_seen
-    words = [{"text": r["word"], "count": r["count"], "kind": r["kind"]}
+    words = [{"text": r["word"], "count": r["count"], "kind": "term"}
              for r in rows
-             if not r["word"][:1].isupper()
+             if not r["word"][:1].isupper() and not is_junk(r["word"])
              and not (_NEW_WORD_BANNED_CHARS & set(r["word"]))][:limit]
     return {"session_id": session_id, "date": s["date"], "words": words}
 

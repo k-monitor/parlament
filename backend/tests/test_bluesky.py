@@ -387,6 +387,27 @@ def test_announces_a_fully_processed_day_and_its_haiku(announce_db, tmp_path):
                for p in client.posts)
 
 
+@pytest.mark.parametrize("speech_index, announced", [
+    (2, True),     # the chair's turn: procedural, so its missing window is forgiven
+    (3, False),    # an MP's speech: the day is not complete without its video
+])
+def test_only_a_chair_turn_may_lack_its_video_window(data_dir, tmp_path,
+                                                     speech_index, announced):
+    """The announcer's "fully processed" is the site's SIT-2 verdict, so it follows
+    the same rule: a chair turn with no video window does not hold the day back."""
+    rec = _complete_session_record()
+    media = rec["data"][speech_index - 1]["media"]
+    media.pop("videoStart")
+    media.pop("videoEnd")
+    (data_dir / "processed" / "43002-session.json").write_text(
+        json.dumps(rec, ensure_ascii=False))
+    db = tmp_path / "announce.db"
+    loader.build_database(data_dir, db)
+
+    result, _ = _run(db, tmp_path / "state.json")
+    assert result.seeded == (1 if announced else 0)
+
+
 def test_posts_in_one_pass_are_spaced_apart(announce_db, tmp_path, monkeypatch):
     """A burst of posts sharing one timestamp collapses in the AppView's author
     feed (only the last of each second survives on the profile), so a pass waits

@@ -24,7 +24,7 @@ export default {
   // `representatives` is the merged Felszólalók page: representatives, nationality
   // advocates and the other speakers in one list, picked apart by category chips
   // (REP-1). `advocates` / `speakers` name two of those chips.
-  nav: { home: 'Home', menu: 'Main menu', submenu: 'submenu', search: 'Search', sessions: 'Sittings', representatives: 'Speakers', advocates: 'Nationality advocates', speakers: 'Other speakers', officials: 'Office holders', portfolios: 'Portfolios', committees: 'Committees', factions: 'Factions', bills: 'Bills', documents: 'All documents', questions: 'Questions', votes: 'Votes', analyses: 'Analyses', analysesIndex: 'Overview', cohesion: 'Faction analysis', topics: 'Topics', interjections: 'Interjections', settlements: 'Settlements', settlementReps: 'Own constituency', about: 'About' },
+  nav: { home: 'Home', menu: 'Main menu', submenu: 'submenu', search: 'Search', sessions: 'Sittings', sessionsPlenary: 'Plenary sitting days', sessionsCommittees: 'Committee sittings', representatives: 'Speakers', advocates: 'Nationality advocates', speakers: 'Other speakers', officials: 'Office holders', portfolios: 'Portfolios', committees: 'Committees', factions: 'Factions', bills: 'Bills', documents: 'All documents', questions: 'Questions', votes: 'Votes', analyses: 'Analyses', analysesIndex: 'Overview', cohesion: 'Faction analysis', topics: 'Topics', interjections: 'Interjections', settlements: 'Settlements', settlementReps: 'Own constituency', about: 'About' },
   share: {
     label: 'Share', menu: 'Share options', native: 'Share…',
     facebook: 'Facebook', x: 'X', bluesky: 'Bluesky',
@@ -447,8 +447,6 @@ export default {
     timeMarker: 'Time in the proceedings',
   },
   sessions: {
-    tabPlenary: 'Plenary sitting days',
-    tabCommittees: 'Committee sittings',
     noCommitteeMeetings: 'No committee sitting recorded for this cycle.',
     onlyAvailable: 'Only with video or minutes',
     noAvailableCommitteeMeetings: 'No committee sitting with a video or minutes in this cycle.',
@@ -481,7 +479,9 @@ export default {
       + 'chairing and short remarks carry no score. Hidden by default: switching '
       + 'it on here also annotates the individual speech pages, and is remembered '
       + 'on this device.',
-    newWordsCaption: 'These lemmas were spoken in parliament for the first time on this sitting day — never before, previous cycles included (based on the transcripts available). Names and capitalized (proper-noun) words are excluded. The number is how often it was said that day. Click a word to search that day.',
+    newWordsCaption: 'These lemmas were spoken in parliament for the first time on this sitting day — never before, previous cycles included (based on the transcripts available). Names and capitalized (proper-noun) words are excluded, as are forms the Hungarian spelling dictionary does not recognise as a dictionary form (mostly slips of the automatic lemmatizer), unless they were said in exactly that form that day. The number is how often it was said that day. Click a word to search that day.',
+    newWordsAll: 'Show all {n} words',
+    newWordsFewer: 'Show fewer',
     showTranscript: 'Show transcript',
     hideTranscript: 'Hide transcript',
     openViewer: 'Open video & transcript',

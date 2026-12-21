@@ -787,8 +787,12 @@ def test_awaiting_content(tmp_path):
     assert _awaiting_content(_write("a.json", {"speeches": []})) is True
     # Speeches but none with text (video-only, transcript not published) → awaiting.
     assert _awaiting_content(_write("b.json", {"speeches": [{"text_html": ""}]})) is True
-    # At least one speech has text → done.
+    # Every speech has text → done.
     assert _awaiting_content(_write("c.json", {"speeches": [{"text_html": "<p>x</p>"}]})) is False
+    # Only some speeches have text → still awaiting the rest (2026-11-27 got
+    # speeches 78–145 first and 1–77 days later).
+    assert _awaiting_content(_write("c2.json", {"speeches": [
+        {"text_html": ""}, {"text_html": "<p>x</p>"}]})) is True
     # A malformed/missing file self-heals by re-scraping.
     assert _awaiting_content(tmp_path / "missing.json") is True
     # A text-less day within the publication-lag window is still awaiting.
@@ -800,6 +804,9 @@ def test_awaiting_content(tmp_path):
     # re-downloaded every run). This is the cycle-39 2011-autumn case.
     assert _awaiting_content(
         _write("e.json", {"date": "2011-09-12", "speeches": [{"text_html": ""}]})) is False
+    # Likewise a part-transcribed day past the window: the rest is not coming.
+    assert _awaiting_content(_write("e2.json", {"date": "2011-09-12", "speeches": [
+        {"text_html": ""}, {"text_html": "<p>x</p>"}]})) is False
     # An old announced-but-empty placeholder likewise will not fill in → done.
     assert _awaiting_content(
         _write("f.json", {"date": "2011-09-12", "speeches": []})) is False

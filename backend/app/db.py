@@ -11,6 +11,7 @@ open-per-request scheme, minus the per-request setup cost.
 
 from __future__ import annotations
 
+import logging
 import os
 import sqlite3
 import threading
@@ -311,6 +312,70 @@ def get_db():
                 conn.close()
             except sqlite3.Error:  # pragma: no cover
                 pass
+
+
+def release_stale_connections() -> int:
+    """Close the idle pooled connections to a DB file the loader has since
+    swapped out, and return how many were closed.
+
+    ``get_db`` does this too, but only when the worker serves its next request.
+    A worker that serves none after a swap keeps the old file open. That
+    happens with several workers and little origin traffic, and Caddy's health
+    probe does not help because it opens its own connection. While a file is
+    open its blocks are not freed, so each such worker holds a whole DB's worth
+    of disk that ``du`` does not show, and the next update's snapshot can fail
+    with "database or disk is full". The janitor thread below calls this
+    periodically so a swapped-out file is let go within a minute.
+    """
+    global _pool_ident
+    try:
+        ident = _db_ident()
+    except FileNotFoundError:
+        return 0
+    with _pool_lock:
+        if _pool_ident is None or _pool_ident == ident:
+            return 0
+        stale = list(_pool)
+        _pool.clear()
+        # Connections checked out right now see the new ident on return and
+        # are closed by their holder, exactly as after a swap seen by get_db.
+        _pool_ident = ident
+    for conn in stale:
+        try:
+            conn.close()
+        except sqlite3.Error:  # pragma: no cover
+            pass
+    return len(stale)
+
+
+_janitor_stop = threading.Event()
+_janitor: threading.Thread | None = None
+
+
+def start_janitor(interval: float = 60.0) -> None:
+    """Start this worker's thread that runs ``release_stale_connections`` every
+    ``interval`` seconds. Idempotent; the thread is a daemon, so it never holds
+    up shutdown."""
+    global _janitor
+    if _janitor is not None and _janitor.is_alive():
+        return
+    _janitor_stop.clear()
+
+    def run() -> None:
+        while not _janitor_stop.wait(interval):
+            try:
+                release_stale_connections()
+            except Exception:  # pragma: no cover — never kill the thread
+                logging.getLogger("parlamonitor.db").exception(
+                    "releasing stale DB connections failed")
+
+    _janitor = threading.Thread(target=run, name="db-stale-connection-janitor",
+                                daemon=True)
+    _janitor.start()
+
+
+def stop_janitor() -> None:
+    _janitor_stop.set()
 
 
 # ---------------------------------------------------------------------------

@@ -27,6 +27,9 @@ export default {
     submenu: 'almenü',
     search: 'Keresés',
     sessions: 'Ülésnapok',
+    // Az Ülésnapok szekció két almenüfüle: ugyanaz az oldal, két listával.
+    sessionsPlenary: 'Plenáris ülésnapok',
+    sessionsCommittees: 'Bizottsági ülések',
     // A Felszólalók oldal a képviselőket, a nemzetiségi szószólókat és az egyéb
     // felszólalókat egy listában mutatja, kategóriacsipekkel (REP-1).
     representatives: 'Felszólalók',
@@ -523,8 +526,6 @@ export default {
     timeMarker: 'Időpont a jegyzőkönyvben',
   },
   sessions: {
-    tabPlenary: 'Plenáris ülésnapok',
-    tabCommittees: 'Bizottsági ülések',
     noCommitteeMeetings: 'Ebben a ciklusban nincs rögzített bizottsági ülés.',
     onlyAvailable: 'Csak videóval vagy jegyzőkönyvvel',
     noAvailableCommitteeMeetings: 'Ebben a ciklusban nincs videóval vagy jegyzőkönyvvel rendelkező bizottsági ülés.',
@@ -565,7 +566,9 @@ export default {
       + 'felszólalásokra számoljuk ki – az ülésvezetői és a rövid hozzászólásokon '
       + 'nem jelenik meg. Alapból nincs bekapcsolva: ha itt bekapcsolod, az egyes '
       + 'felszólalások oldalán is megjelenik, és megjegyezzük ezen az eszközön.',
-    newWordsCaption: 'Ezek a szótövek ezen az ülésnapon hangzottak el először a parlamentben – korábban, a megelőző ciklusokban sem mondta ki őket senki (a rendelkezésre álló jegyzőkönyvek alapján). A neveket és a nagybetűs (tulajdonnévi) szavakat kihagytuk. A szám az adott napi előfordulást jelzi. Kattintásra rákeres az adott napra.',
+    newWordsCaption: 'Ezek a szótövek ezen az ülésnapon hangzottak el először a parlamentben – korábban, a megelőző ciklusokban sem mondta ki őket senki (a rendelkezésre álló jegyzőkönyvek alapján). A neveket és a nagybetűs (tulajdonnévi) szavakat kihagytuk, ahogy azokat az alakokat is, amelyeket a magyar helyesírási szótár nem ismer fel szótőként (ezek többnyire a gépi szótövezés hibái), hacsak az adott napon pontosan így el nem hangzottak. A szám az adott napi előfordulást jelzi. Kattintásra rákeres az adott napra.',
+    newWordsAll: 'Mind a {n} szó megjelenítése',
+    newWordsFewer: 'Kevesebb megjelenítése',
     showTranscript: 'Jegyzőkönyv megjelenítése',
     hideTranscript: 'Jegyzőkönyv elrejtése',
     openViewer: 'Videó és jegyzőkönyv megnyitása',

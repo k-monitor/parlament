@@ -20,6 +20,11 @@ os.environ.setdefault("PARLAMONITOR_WORDCLOUD_BACKEND", "regex")
 # tests only need *a* model with the same key/lemma semantics, so pin the light
 # md model here — they skip cleanly if even that is absent.
 os.environ.setdefault("PARLAMONITOR_HUSPACY_MODEL", "hu_core_news_md")
+# The word-count normalization (WCLOUD-7) consults a Hunspell dictionary when one
+# is installed, which would make the shared fixtures' words depend on the host.
+# Pin the dictionary-free mode; tests/test_morph.py opts into a real dictionary
+# when it can find one, and into a fake analyser otherwise.
+os.environ.setdefault("PARLAMONITOR_HUNSPELL_DICT", "none")
 # Likewise disable entity extraction/resolution by default: it needs the HuSpaCy
 # model (offline determinism) and the Wikidata endpoint (no network in tests), and
 # K-Monitor linking would fetch the tag lists during a build. The dedicated entity
@@ -207,8 +212,8 @@ def _asset_declarations_registry():
     host = "https://vagyonnyilatkozat-pub.parlament.hu"
     return {
         "meta": {"source": "parlament-hu-evnyr", "snapshotAt": "2026-10-01T01:00",
-                 "csvUrl": host + "/media/napi/csv-snapshot/"
-                                  "vagyonnyilatkozatok_napi_adatok_2026-10-01_01-00.csv",
+                 "snapshotUrl": host + "/media/napi/xml-snapshot/"
+                                       "vagyonnyilatkozatok_napi_adatok_2026-10-01_01-00.xml",
                  "count": 2},
         "data": [
             {"id": "1111aaaa-0000-4000-8000-000000000001", "name": "KOVÁCS BÉLA",

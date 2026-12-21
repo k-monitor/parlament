@@ -23,7 +23,11 @@ WORKDIR /app/backend
 # pass classifies (DOC-1 / TOPIC-8). Without it a `documents --documents text`
 # run downloads every PDF and stores nothing, so a host that classifies
 # iromanyok needs it; ~15 MB, and it is inert while PARLAMONITOR_DOCUMENTS=off.
+# `hunspell-hu` + `libhunspell-1.7-0` are the Hungarian spelling dictionary the
+# word-cloud normalizer (WCLOUD-7, app/morph.py) maps tokens and lemmas through;
+# ~5 MB. Without them the clouds fall back to junk/stop-word filtering only.
 RUN apt-get update && apt-get install -y --no-install-recommends util-linux poppler-utils \
+    hunspell-hu libhunspell-1.7-0 \
     && rm -rf /var/lib/apt/lists/*
 
 COPY backend/requirements.txt ./

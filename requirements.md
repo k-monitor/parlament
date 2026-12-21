@@ -1195,6 +1195,35 @@ to decide and the coming sitting).
   > on Modal workers (model loaded once per worker, pool bounded, scales to zero);
   > selected via `PARLAMONITOR_WORDCLOUD_BACKEND=modal`, it degrades to local
   > HuSpaCy then regex when unconfigured.
+- **WCLOUD-7.** Every stored term passes a **dictionary normalization** before it
+  is counted, whichever extractor produced it, so the cloud and the new-words list
+  (NEW-1) read the same vocabulary across cycles. Each non-entity term is looked up
+  in the **Hungarian Hunspell dictionary** (`hu_HU`, the one LibreOffice ships):
+  a regex token (the archive cycles' fallback) is mapped to its **stem** with the
+  same topical-POS rule as HuSpaCy (nouns, proper nouns, adjectives; a token the
+  dictionary also reads as a finite verb, like *váltott*, is dropped). The same form
+  kept by HuSpaCy as an adjective stays in the cloud but is marked `participle`,
+  and the new-words list skips it, because the regex archive never kept it.
+  A HuSpaCy lemma the dictionary does not know is **repaired** when exactly one
+  single-edit variant is a known content-word stem (*kezelőj* → *kezelő*,
+  *képviselőj* → *képviselő*); otherwise it is kept but marked `unknown`. An
+  `unknown` term still feeds the cloud, but the new-words list leaves it out unless
+  the sitting said it in exactly that form. Tokens with digits, slashes, trailing
+  hyphens or a Roman numeral head (*iii-as*) are dropped as junk, and stop words are
+  checked again after the mapping. The dictionary verdict for each distinct word is
+  cached on disk (`morph-cache.sqlite`, keyed by the dictionary's checksum), so only
+  new vocabulary is looked up. A versioned stamp in `build_meta` makes the first
+  `--update` after a logic change renormalize the stored rows in place; this needs
+  no model and no metered compute. On the request path the day's terms are also
+  **folded**: an *-i* adjective merges into its base noun when both occur that day
+  (*magyarországi* → *Magyarország*), and a partial name merges into the one fuller
+  entity that contains it (*Orbán* → *Orbán Viktor*).
+  > **✅ realized (2026-12).** `app/morph.py` (ctypes binding to libhunspell, no
+  > Python dependency); switch it off with `PARLAMONITOR_WORD_NORM=0`. Without a
+  > dictionary installed only the junk and stop-word filters apply. A regex result
+  > never overwrites a HuSpaCy cache entry any more; it is stored next to it, and a
+  > HuSpaCy cloud whose text changed by under 3% is kept instead of being replaced by
+  > a regex one.
 - **WCLOUD-3.** In the visualization, word sizing alone must not be the only
   carrier of meaning (A11Y-1).
 - **WCLOUD-4 (SHOULD).** A word in the cloud is a **link into proceedings search
@@ -2240,8 +2269,9 @@ to decide and the coming sitting).
   profile whose declarations moved there and that read only the adatlap would
   show the newest filing as missing, which is exactly the fact REP-13 must never
   get wrong.
-  - **Source.** The system's **daily CSV snapshot** of every public declaration,
-    which the House offers for free reuse. The site's search is behind a
+  - **Source.** The system's **daily XML snapshot** of every public declaration,
+    which the House offers for free reuse (a CSV until late 2026; the XLSX it
+    also offers zips each declaration's lists side by side, as the CSV did). The site's search is behind a
     proof-of-work challenge and is not used. The snapshot is re-read when a new
     one is published, and every load **replaces the whole set**, so a declaration
     withdrawn or corrected upstream changes or leaves here with it.
@@ -2258,8 +2288,10 @@ to decide and the coming sitting).
     off the declarations are still listed and linked. (The income part is *also*
     read into numbers for the income card, REP-19; the contents panel itself
     stays as filed.)
-  - **Dated by finalisation**, not by the declared assets' date: the snapshot
-    has no such field, and the entry says which date it shows.
+  - **Dated by finalisation**, not by the declared assets' date, and the entry
+    says which date it shows. (The CSV had no assets' date. The XML does,
+    `vagyoniAllapotNapja`: it is kept in the registry as `assetsAsOf` but not
+    loaded or shown yet.)
   - **Matching a declaration to a person.** The snapshot names the filer and
     their post but carries **no person id**, so this is the one place a person is
     joined by name (cf. EXT-2), and a wrong match would attribute one person's
@@ -3919,7 +3951,18 @@ this bill" is a question the corpus cannot answer at all.
   name is matched folded for case, accents and a leading article and **for
   nothing else**: "Ellenőrző Albizottság" sits under five different parents in
   one cycle, and a rule that trimmed to a head word would match a video to
-  whichever of them sorted first.
+  whichever of them sorted first. What *is* taken off is everything the title
+  says about the sitting rather than the body, in every form the channel has
+  used: "ülése", "ülésének élő közvetítése", a bare "élő közvetítése" (the
+  Pénzügyi és Költségvetési Bizottság's own form since 2026-11-27, which left
+  all of its recordings unlinked until 2026-12-14), "részben zárt ülése",
+  "… és albizottság ülése" (a sitting with its own subcommittee, filed under
+  the parent), the abbreviation "Vizsgálóbiz.", and a date written after the
+  name instead of before it. A title that also gives the **start time**
+  ("2026. december 17. 14:00 - …") goes to the body's sitting nearest that
+  time, so two sittings on one day each get their own recording. Stored rows
+  are **re-parsed from their title on every pass**, so a parser fix reaches
+  the whole registry at once rather than waiting for each video to reappear.
 - **BIZ-23.** The RSS feed carries only the **15 newest** videos, which is ample
   for a daily poll and useless as an archive, so the history is fetched by a
   separate **backfill** that walks the whole channel. **The sync runs that walk

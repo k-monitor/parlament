@@ -25,6 +25,7 @@ from .analytics import RESERVED_PARAMS, SOURCES, search_analytics
 from .caching import CacheControlMiddleware
 from .config import settings
 from .db import get_db, period_and, period_sql
+from .db import start_janitor as db_janitor_start, stop_janitor as db_janitor_stop
 from .modules.registry import load_modules
 from .query_cache import cached_aggregate
 
@@ -46,9 +47,13 @@ async def lifespan(app: FastAPI):
     # unwritable. Only runs in a real server — the test client doesn't enter the
     # lifespan, so the suite never spawns the thread or writes the file.
     search_analytics.start()
+    # Let go of a swapped-out DB file even when this worker gets no requests:
+    # an idle worker's pooled connections otherwise keep its disk space in use.
+    db_janitor_start()
     try:
         yield
     finally:
+        db_janitor_stop()
         search_analytics.stop()  # flush the in-progress hour on shutdown
 
 

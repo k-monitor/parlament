@@ -16,6 +16,9 @@ assert *which* sittings get re-scraped on each poll:
 * a day whose video is only **partly segmented** (text complete, but the tail of
   its speeches untimed) is chased the same way until upstream finishes it, and
   given up on after ``MEDIA_CHASE_DAYS`` (the media-lag fix);
+* a day whose transcript arrived only **in part** is probed on its still
+  text-less speeches and re-scraped when the rest lands, for up to
+  ``PARTIAL_TEXT_CHASE_DAYS`` (the partial-text fix);
 * an **announced day with no speeches** is ingested (a scheduled placeholder), not
   dropped.
 """
@@ -456,6 +459,88 @@ def test_long_unfinished_day_stops_being_chased(patched):
     assert fel.calls["day_speech_roster"] == 1   # only u2; u1 aged out of the chase
 
 
+# --- partly-published transcript (partial text lag) -------------------------
+#
+# The transcript does not always land for the whole day at once either: 2026-11-27
+# was scraped with speeches 78–145 transcribed and 1–77 not. Because "has text"
+# meant "any speech has text", the day was never looked at again.
+
+def _partly_transcribed_pair(old=False):
+    """A two-day fake where the OLDER day u1 has text for its last two speeches
+    only, and u2 (the latest) is complete. ``old`` dates u1 past
+    PARTIAL_TEXT_CHASE_DAYS."""
+    d1 = _recent(sync.PARTIAL_TEXT_CHASE_DAYS + 5) if old else _recent(3)
+    return FakeFelicitas(
+        days=[_day("u1", d1, 1, 3600), _day("u2", _recent(2), 2, 1800)],
+        speeches={"u1": [_sp("a", 10, 1), _sp("b", 10, 2), _sp("c", 10, 3),
+                         _sp("d", 10, 4)],
+                  "u2": [_sp("e", 20, 1)]},
+        texts={"c": "<p>c</p>", "d": "<p>d</p>", "e": "<p>e</p>"})
+
+
+def test_partly_transcribed_day_is_chased_until_the_rest_lands(patched):
+    paths, scraped = patched
+    fel = _partly_transcribed_pair()
+    _run(fel, paths)
+
+    # Idle poll: u1 is re-listed and probed, but only on the speeches still
+    # without text (a, b). A probe over the whole listing would sample c or d,
+    # find their text and re-scrape u1 for nothing.
+    fel.calls.clear()
+    scraped.clear()
+    assert _run(fel, paths)["sessions"] == []
+    assert scraped == []
+    assert fel.calls["day_speech_roster"] == 2   # u1 (part-transcribed) + u2 (latest)
+    assert fel.calls["speech_text"] == 2         # a and b, nothing else
+
+    # The rest of u1's jegyzőkönyv is published → exactly u1 is re-scraped.
+    fel.texts.update({"a": "<p>a</p>", "b": "<p>b</p>"})
+    scraped.clear()
+    assert _run(fel, paths)["sessions"] == ["43001"]
+    assert scraped == ["43001"]
+
+    # Fully transcribed now: no more probing, and u1 is not even re-listed.
+    fel.calls.clear()
+    scraped.clear()
+    _run(fel, paths)
+    assert scraped == []
+    assert fel.calls["speech_text"] == 0
+    assert fel.calls["day_speech_roster"] == 1   # only u2, the latest day
+
+
+def test_long_part_transcribed_day_stops_being_chased(patched):
+    """A speech still without text after PARTIAL_TEXT_CHASE_DAYS is one upstream
+    never transcribed (VIE-8), so the day stops costing requests on every poll."""
+    paths, scraped = patched
+    fel = _partly_transcribed_pair(old=True)
+    _run(fel, paths)
+
+    fel.calls.clear()
+    _run(fel, paths)
+    assert fel.calls["day_speech_roster"] == 1   # only u2; u1 aged out of the chase
+    assert fel.calls["speech_text"] == 0
+
+
+def test_pre_fix_state_picks_up_a_part_transcribed_day(patched):
+    """Upgrade path: a sync-state written before `text_complete` existed says the
+    day has text, which used to settle it. The flag is backfilled from the raw
+    file, so the first poll after the upgrade chases the day (production's
+    2026-11-27) without re-scraping the complete ones."""
+    paths, scraped = patched
+    fel = _partly_transcribed_pair()
+    _run(fel, paths)
+
+    st = sync.load_state(paths.sync_state)
+    for s in st["proceedings"].values():
+        s.pop("text_complete", None)
+    sync.save_state(paths.sync_state, st)
+
+    fel.texts.update({"a": "<p>a</p>", "b": "<p>b</p>"})
+    scraped.clear()
+    assert _run(fel, paths)["sessions"] == ["43001"]
+    assert scraped == ["43001"]
+
+
 # --- office holders (tisztségviselők) --------------------------------------
 
 class FakeOfficeFelicitas(FakeFelicitas):
@@ -807,6 +892,39 @@ def test_video_sync_walks_the_whole_channel_first_and_then_daily(
     assert paths.committee_videos_file().stat().st_mtime_ns == mtime
     assert sync._sync_committee_videos(http, paths, state, force=False) is False
     assert len(walks) == 2
+
+
+def test_a_parser_fix_is_written_out_though_no_new_video_arrived(
+        tmp_path, monkeypatch):
+    """The registry used to be rewritten only when the set of video ids
+    changed, so labels a parser fix corrected (the Pénzügyi és Költségvetési
+    Bizottság's "élő közvetítése" titles) never reached the file or the site
+    until some unrelated new upload did."""
+    from parlamonitor.committees import videos
+    paths = Paths(tmp_path)
+    paths.ensure()
+    _stub_channel_walk(monkeypatch, [])
+    feed = _VIDEO_FEED.replace(
+        "A Költségvetési Bizottság ülése",
+        "A Pénzügyi és Költségvetési Bizottság élő közvetítése")
+    http = _FakeSyncHttp(feed=feed)
+    state = {}
+    # One pass under a parser that leaves the suffix on the label…
+    fixed = videos.parse_title
+    monkeypatch.setattr(videos, "parse_title", lambda t: {
+        **fixed(t), "committeeLabel": fixed(t)["label"]})
+    sync._sync_committee_videos(http, paths, state, force=False)
+    f = paths.committee_videos_file()
+    label = lambda: json.loads(                                  # noqa: E731
+        f.read_text(encoding="utf-8"))["data"][0]["committeeLabel"]
+    assert label().endswith("élő közvetítése")
+
+    # …then the fixed one, on the very same feed.
+    monkeypatch.setattr(videos, "parse_title", fixed)
+    assert sync._sync_committee_videos(http, paths, state, force=False)
+    assert label() == "A Pénzügyi és Költségvetési Bizottság"
+    # Settled: the next identical pass rewrites nothing.
+    assert sync._sync_committee_videos(http, paths, state, force=False) is False
 
 
 def test_a_failed_channel_walk_waits_a_day_before_trying_again(

@@ -458,6 +458,31 @@ class Settings:
     lemma_cache: bool = field(default_factory=lambda:
         (os.environ.get("PARLAMONITOR_LEMMA_CACHE", "1").strip().lower()
          not in ("0", "false", "no", "")))
+    # Morphological normalization of the word-count layer (WCLOUD-7, app/morph.py).
+    # Every sitting's terms — HuSpaCy lemmas and regex tokens alike — are mapped
+    # through a Hungarian Hunspell dictionary at load time, so the archive's raw
+    # inflected tokens and the current cycle's lemmas share one vocabulary (the
+    # cloud stops showing "csatlakozását", and "first said" compares like with
+    # like). CPU-only and cached; no model, no Modal. Set PARLAMONITOR_WORD_NORM=0
+    # to store the terms exactly as the extractor produced them (the pre-WCLOUD-7
+    # behaviour).
+    word_norm: bool = field(default_factory=lambda:
+        (os.environ.get("PARLAMONITOR_WORD_NORM", "1").strip().lower()
+         not in ("0", "false", "no", "")))
+    # The Hunspell dictionary, as the path prefix of its .aff/.dic pair (the form
+    # `hunspell -d` takes, e.g. /usr/share/hunspell/hu_HU). Empty = look in the
+    # usual system locations (Debian/Arch `hunspell-hu`); "none" = do not use one,
+    # which leaves only the dictionary-free part of the normalization (junk tokens,
+    # stop words).
+    hunspell_dict: str = field(default_factory=lambda:
+        os.environ.get("PARLAMONITOR_HUNSPELL_DICT", "").strip())
+    # libhunspell's file name or path, when the default lookup does not find it.
+    hunspell_lib: str = field(default_factory=lambda:
+        os.environ.get("PARLAMONITOR_HUNSPELL_LIB", "").strip())
+    # Worker processes for a large morphology batch (the one-off pass over the
+    # whole vocabulary). 0 = min(4, CPU count).
+    morph_workers: int = field(default_factory=lambda:
+        int(os.environ.get("PARLAMONITOR_MORPH_WORKERS", "0") or 0))
     # Person-entity linking (NEL, §10). When enabled the loader extracts PERSON
     # mentions from transcript sentences (HuSpaCy NER — shares the wordcloud
     # backend/model) into the `entity` table and resolves each distinct name to a

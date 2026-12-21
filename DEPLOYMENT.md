@@ -166,6 +166,30 @@ PARLAMONITOR_WORDCLOUD_BACKEND=regex ./deploy.sh   # fast first build
 `huspacy` upgrades it. Changing the backend invalidates the word-cloud cache, so
 do it with a full rebuild — `REBUILD_DB=1` — not a live update.)
 
+### Word-cloud dictionary normalization (WCLOUD-7)
+
+Every stored word-cloud term passes through the Hungarian Hunspell dictionary
+(`hunspell-hu`, installed in the image) before it is counted. This turns the archive
+cycles' regex tokens into stems and fixes or flags HuSpaCy lemmas the dictionary does
+not know. The new-words list ("Mely szavak hangzottak el először?") only shows terms
+the dictionary confirmed. It needs no model and no Modal credit.
+
+- **After deploying it** (or changing `PARLAMONITOR_WORD_NORM`), the next `sync`
+  `--update` renormalizes every stored sitting once, then rebuilds the TF·IDF and
+  first-seen tables. The log says `No processed file changed, but the word normalization did — updating`, then `word-count normalization …: N sittings, A → B rows`. On the first run the
+  dictionary looks up every distinct word in the corpus (~1.1M on the full
+  10-cycle DB) and caches each verdict in `morph-cache.sqlite` next to the DB, so
+  later runs only look up new words. Measured on a dev machine with 4 processes:
+  ~5.5 min of lookups plus ~7 min rewriting the rows, and `session_word_count`
+  shrank from 25.7M to 9.1M rows (most regex tokens collapse onto shared stems).
+  The freed pages stay in the DB file and are reused; nothing needs a `VACUUM`.
+- **Without the dictionary** (a host build without `hunspell-hu`, or
+  `PARLAMONITOR_HUNSPELL_DICT=none`) only the junk and stop-word filters apply. The
+  build logs `No Hungarian Hunspell dictionary found` and nothing fails.
+- On a dev machine, install the dictionary with `pacman -S hunspell-hu` (Arch) or
+  `apt install hunspell-hu`, or point `PARLAMONITOR_HUNSPELL_DICT` at a downloaded
+  `hu_HU.aff`/`hu_HU.dic` pair.
+
 ### Offloading the word-cloud NLP to Modal (GPU/CPU)
 
 On a host without the CPU/RAM for the HuSpaCy pipeline, offload it to
@@ -1111,6 +1135,10 @@ PARLAMONITOR_SYNC_INTERVAL=1800       # continuous-sync poll interval (seconds)
 | `PARLAMONITOR_MODAL_APP_ARCHIVE` | `parlamonitor-nlp-md` | deployed Modal app for the archive model (only reachable when the scope is widened) |
 | `PARLAMONITOR_MODAL_BATCH_SENTENCES` | `5000` | sentences per Modal batch (host side) |
 | `PARLAMONITOR_MODAL_CYCLES` | `latest` | which cycles may use Modal at all — `latest`/`all`/`43,42`; applies to the NLP **and** Whisper offloads ([details](#which-cycles-may-spend-modal-credit-parlamonitor_modal_cycles)) |
+| `PARLAMONITOR_WORD_NORM` | `1` | dictionary normalization of stored word-cloud terms (WCLOUD-7). `0` stores the extractor's output raw. Turning it on or off makes the next `--update` renormalize every sitting once (~15 min on the full corpus, no Modal) |
+| `PARLAMONITOR_HUNSPELL_DICT` | _(searched)_ | path prefix of the Hungarian dictionary, without the extension (`/usr/share/hunspell/hu_HU` → `hu_HU.aff` + `hu_HU.dic`). Empty searches the usual system paths; `none` disables the dictionary, leaving only the junk and stop-word filters |
+| `PARLAMONITOR_HUNSPELL_LIB` | _(searched)_ | explicit path to `libhunspell-1.7.so.0` when it is not on the loader path |
+| `PARLAMONITOR_MORPH_WORKERS` | `0` | processes for the first dictionary pass over new vocabulary; `0` = min(4, CPUs). Only a cold `morph-cache.sqlite` needs them |
 | **Speech language metrics** | | (§5.7; used by `init` + `sync`) |
 | `PARLAMONITOR_SPEECH_METRICS` | `1` | measure + serve per-speech readability & lexical diversity; `0` skips the pass and the SPA hides the annotations |
 | `PARLAMONITOR_LIX_THRESHOLD` | `8` | LIX long-word threshold (calibrated for Hungarian; Björnsson's `6` saturates here). Changing it changes what every stored score means — follow with `--remeasure-speeches` |

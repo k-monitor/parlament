@@ -498,7 +498,7 @@ watch(() => props.meetingId, () => {
     <div v-if="data" ref="rootEl">
       <p class="small">
         <RouterLink :to="{ name: 'sessions', query: { tab: 'committees' } }">
-          ‹ {{ $t('sessions.tabCommittees') }}
+          ‹ {{ $t('nav.sessionsCommittees') }}
         </RouterLink>
         <span aria-hidden="true"> · </span>
         <RouterLink :to="{ name: 'committee', params: { id: data.committeeId } }">

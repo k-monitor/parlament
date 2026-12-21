@@ -83,7 +83,7 @@ export const api = {
   session: (id) => get(`/proceedings/sessions/${id}`),
   sessionWordcloud: (id, limit) => get(`/proceedings/sessions/${id}/wordcloud`, { limit }),
   sessionTopSpeakers: (id) => get(`/proceedings/sessions/${id}/top-speakers`),
-  sessionNewWords: (id) => get(`/proceedings/sessions/${id}/new-words`),
+  sessionNewWords: (id, limit) => get(`/proceedings/sessions/${id}/new-words`, { limit }),
   speech: (uid) => get(`/proceedings/speeches/${uid}`),
   speechText: (uid) => get(`/proceedings/speeches/${uid}/text`),
   // Cropped HLS clip URLs for an arbitrary [start,end] window of a speech, for

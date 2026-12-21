@@ -1003,8 +1003,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("asset-declarations",
                         help="read the EVNYR asset-declaration system "
                              "(vagyonnyilatkozat-pub.parlament.hu): every public "
-                             "declaration from its daily CSV, plus each one's PDF "
-                             "link")
+                             "declaration from its daily XML export, plus each "
+                             "one's PDF link")
     _common(sp, cycle_required=False)
     sp.add_argument("--force", action="store_true",
                     help="re-download the snapshot and re-read every "

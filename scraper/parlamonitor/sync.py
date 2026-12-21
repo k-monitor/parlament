@@ -889,7 +889,7 @@ def _sync_asset_declarations(paths: Paths, http, state: dict, *,
     """Refresh the EVNYR asset-declaration registry (REP-18).
 
     The check is one HTML request (the home page names the current snapshot),
-    made at most every ``DECLARATIONS_MAX_AGE``. A new snapshot costs the CSV and
+    made at most every ``DECLARATIONS_MAX_AGE``. A new snapshot costs the XML and
     the pages of the declarations that are new or changed, at most
     ``DECLARATION_PAGES_PER_SYNC`` of them; while some are still unread the
     cadence is waived so the backlog drains pass by pass. Rewritten only when the
@@ -900,10 +900,11 @@ def _sync_asset_declarations(paths: Paths, http, state: dict, *,
         return False
     previous = load_declarations_file(paths)
     registry = fetch_declarations(http, previous=previous,
-                                  seen_csv_url=prev.get("csvUrl"), force=force,
+                                  seen_snapshot_url=prev.get("snapshotUrl"),
+                                  force=force,
                                   page_limit=DECLARATION_PAGES_PER_SYNC)
     state["assetDeclarations"] = {"ts": _now_ts(), "at": _now(),
-                                  "csvUrl": registry["meta"]["csvUrl"],
+                                  "snapshotUrl": registry["meta"]["snapshotUrl"],
                                   "count": registry["meta"]["count"],
                                   "pending": registry["meta"]["pdfPending"]}
     old = (previous or {}).get("data") or []

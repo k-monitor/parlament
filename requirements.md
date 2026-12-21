@@ -2269,8 +2269,9 @@ to decide and the coming sitting).
   profile whose declarations moved there and that read only the adatlap would
   show the newest filing as missing, which is exactly the fact REP-13 must never
   get wrong.
-  - **Source.** The system's **daily CSV snapshot** of every public declaration,
-    which the House offers for free reuse. The site's search is behind a
+  - **Source.** The system's **daily XML snapshot** of every public declaration,
+    which the House offers for free reuse (a CSV until late 2026; the XLSX it
+    also offers zips each declaration's lists side by side, as the CSV did). The site's search is behind a
     proof-of-work challenge and is not used. The snapshot is re-read when a new
     one is published, and every load **replaces the whole set**, so a declaration
     withdrawn or corrected upstream changes or leaves here with it.
@@ -2287,8 +2288,10 @@ to decide and the coming sitting).
     off the declarations are still listed and linked. (The income part is *also*
     read into numbers for the income card, REP-19; the contents panel itself
     stays as filed.)
-  - **Dated by finalisation**, not by the declared assets' date: the snapshot
-    has no such field, and the entry says which date it shows.
+  - **Dated by finalisation**, not by the declared assets' date, and the entry
+    says which date it shows. (The CSV had no assets' date. The XML does,
+    `vagyoniAllapotNapja`: it is kept in the registry as `assetsAsOf` but not
+    loaded or shown yet.)
   - **Matching a declaration to a person.** The snapshot names the filer and
     their post but carries **no person id**, so this is the one place a person is
     joined by name (cf. EXT-2), and a wrong match would attribute one person's

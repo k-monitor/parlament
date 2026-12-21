@@ -197,7 +197,7 @@ python -m parlamonitor bills --cycle 43 ./data
 # published a new napirend since the last run.
 python -m parlamonitor aktualis ./data
 
-# Asset declarations filed in the EVNYR system: its daily CSV + one page per new
+# Asset declarations filed in the EVNYR system: its daily XML + one page per new
 # declaration (for the PDF link). Cycle-less; --page-limit paces the page reads.
 python -m parlamonitor asset-declarations ./data
 
@@ -839,27 +839,35 @@ secretaries who file under the same rules.
 
 **Where the data comes from.** The site is client-rendered and its search sits
 behind a proof-of-work challenge (ALTCHA), so it is not scraped. It does not need
-to be: the home page offers a **daily CSV of every public declaration**, explicitly
-for free reuse ("A fájlt szabadon feldolgozhatja"). The file is regenerated at
-01:00 under a date-stamped name
-(`/media/napi/csv-snapshot/vagyonnyilatkozatok_napi_adatok_2026-10-01_01-00.csv`),
-so its URL is read off the home page, never built. The CSV has everything except
-the PDF. The PDF's file name carries a date and a name slug no field supplies,
-so it is read off the declaration's own server-rendered page
+to be: the home page offers a **daily export of every public declaration**,
+explicitly for free reuse ("A fájlt szabadon feldolgozhatja"). The file is
+regenerated at 01:00 under a date-stamped name
+(`/media/napi/xml-snapshot/vagyonnyilatkozatok_napi_adatok_2026-12-21_01-00.xml`),
+so its URL is read off the home page, never built. The export has everything
+except the PDF. The PDF's file name carries a date and a name slug no field
+supplies, so it is read off the declaration's own server-rendered page
 (`/nyilatkozat/<id>`), one request per declaration.
 
-**The CSV's shape is the trap.** A declaration is a header plus about twenty
-independent lists, and the export **zips the lists side by side**. Row *i*
-repeats the header and carries the *i*-th entry of every list, so a declaration
-with seven properties and one car is seven rows, with the car in row 0 next to
-the first property and unrelated to it. Columns are named by their path
-(`kovetelesek.ertekpapirok.isin`); `declarations/evnyr.py` groups rows by id and
-reads each list down its own columns. A path with lists beneath it
-(`gazdasagiErdekeltseg`) is a section, so its direct column
-(`…nyilatkozattetelHelye`) is a single value. Values are kept as filed: amounts
-are free text upstream ("Aktuális érték: 211448,29 EUR (77083474 HUF)").
+**XML, not XLSX.** The export was a CSV until late 2026. It is now offered as
+XLSX and XML, and the CSV path 404s. The XLSX keeps the CSV's trap: a
+declaration is a header plus about twenty independent lists, and that layout
+**zips the lists side by side** (row *i* carries the *i*-th property, car and
+account at once, unrelated to each other). The XML nests them instead: one
+`<nyilatkozat>` per declaration, header fields as its children, contents under
+`<values>` as sections (`<kovetelesek>`) holding lists whose entries are flat
+elements (`<ertekpapirok><isin>…`). `declarations/evnyr.py` reads the XML into
+the same records the CSV gave (content keyed by dotted path,
+`kovetelesek.ertekpapirok`; checked field by field against the last CSV-era
+registry). Its one trap: a section whose lists are all empty
+(`<gazdasagiErdekeltseg>` with only `<nyilatkozattetelHelye>`) looks exactly
+like a one-entry list, so the form's sections are named in `SECTIONS`, and
+their direct fields stay single values. The XML spells the type out ("Nyitó
+vagyonnyilatkozat"), and the record keeps the CSV's short form ("Nyitó"). The
+new `vagyoniAllapotNapja` (the date the assets are stated as of) is kept as
+`assetsAsOf`. Values are kept as filed: amounts are free text upstream
+("Aktuális érték: 211448,29 EUR (77083474 HUF)").
 
-**Cost.** An idle check is one HTML request, and the CSV is fetched only when
+**Cost.** An idle check is one HTML request, and the XML is fetched only when
 the home page names a new one. A declaration's PDF link is carried over while
 the declaration is unchanged (same finalisation/modification time). A page that
 names no PDF is asked again only on the next snapshot. `--page-limit` caps how
@@ -1057,7 +1065,7 @@ parlamonitor/
     nr.py              the napirend (order paper) PDF → days, timetables, items
     scrape.py          fetch + parse + write → aktualis.json
   declarations/
-    evnyr.py           the EVNYR site: snapshot URL, the zipped CSV → declarations,
+    evnyr.py           the EVNYR site: snapshot URL, the XML snapshot → declarations,
                        a declaration page → its PDF
     scrape.py          fetch + parse + write → asset-declarations.json
   cli.py               workflow orchestration (stages, lockfile, ingest log)

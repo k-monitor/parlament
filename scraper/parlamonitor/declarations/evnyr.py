@@ -1,39 +1,49 @@
-"""Reading the EVNYR site: the home page, the CSV snapshot, a declaration page.
+"""Reading the EVNYR site: the home page, the XML snapshot, a declaration page.
 
 The site is a client-rendered app whose search sits behind a proof-of-work
 challenge (ALTCHA), so it is not scraped. It does not need to be, because the
-site publishes a **daily CSV of every public declaration** as its open-data
+site publishes a **daily export of every public declaration** as its open-data
 channel ("A fájlt szabadon feldolgozhatja, és az eredményeket nyilvánosan is
 megoszthatja"). That file is regenerated under a date-stamped name, so its URL
-is read off the home page's download button rather than built. The CSV carries
-everything except the PDF, which only the declaration's own (server-rendered)
-page links to.
+is read off the home page's download button rather than built. The export
+carries everything except the PDF, which only the declaration's own
+(server-rendered) page links to.
 
-**The CSV's shape.** One row is not one item. A declaration is a header (name,
-organisation, office, type, finalisation time) plus about twenty independent
-lists (properties, vehicles, securities, accounts, cash, debts, income,
-interests), and the export **zips those lists side by side**. Row *i* repeats
-the header and carries the *i*-th entry of every list at once, so a declaration
-with seven properties and one car is seven rows with the car in the first.
-Row 0's car has nothing to do with row 0's property. Columns are named by their
-path in the declaration (``kovetelesek.ertekpapirok.isin``), and that path is
-what this module reads back: group the rows by declaration id, then read each
-list down its own columns.
+**Which export.** Until late 2026 the export was a CSV. It is now offered as
+XLSX and as XML, and the CSV is gone (its path 404s). The XLSX keeps the CSV's
+layout, which zipped each declaration's independent lists side by side (row *i*
+carried the *i*-th property, the *i*-th car and the *i*-th account at once, all
+unrelated). The XML does not need that: it nests each list entry as its own
+element, so it is the one read here.
+
+**The XML's shape.** ``<nyilatkozatok>`` holds one ``<nyilatkozat>`` per
+declaration. Its header fields (name, organisation, office, type, finalisation
+time) are its direct children. Its contents sit under ``<values>``, as
+**sections** (``<kovetelesek>``, the claims) that hold **lists** whose every
+entry is one element of leaf fields (``<ertekpapirok><isin>…``), plus the odd
+single value (``<egyebKozlendok>``, or a section's own
+``<nyilatkozattetelHelye>``). Content keys are the element paths, dotted
+(``kovetelesek.ertekpapirok``), which are the column names of the CSV and XLSX
+too, so records read from either look the same.
 """
 
 from __future__ import annotations
 
-import csv
-import io
+import logging
 import re
+import xml.etree.ElementTree as ET
+
+logger = logging.getLogger(__name__)
 
 HOST = "https://vagyonnyilatkozat-pub.parlament.hu"
 HOME_URL = HOST + "/"
 
-# The header columns, which every row of a declaration repeats, mapped to the
-# record's own keys. ``modositva`` is not in today's export, but the site's own
-# search indexes it as a header field ("modified at"), so it is mapped in
-# advance rather than left to land as content when it appears.
+# The header fields (a declaration's direct children outside ``<values>``),
+# mapped to the record's own keys. ``modositva`` is not in today's export, but
+# the site's own search indexes it as a header field ("modified at"), so it is
+# mapped in advance rather than left to land as content when it appears.
+# ``vagyoniAllapotNapja`` (the day the declared assets are stated as of) came
+# with the XML export.
 HEADER_COLUMNS = {
     "nev": "name",
     "szervezet": "organisation",
@@ -42,10 +52,28 @@ HEADER_COLUMNS = {
     "veglegesites": "finalizedAt",
     "modositva": "modifiedAt",
     "schemaVersion": "schemaVersion",
+    "vagyoniAllapotNapja": "assetsAsOf",
 }
 
-_CSV_PATH_RE = re.compile(r"/media/napi/csv-snapshot/[A-Za-z0-9_.\-]+?\.csv")
-_STAMP_RE = re.compile(r"_(\d{4}-\d{2}-\d{2})_(\d{2})-(\d{2})\.csv$")
+# The form's sections: elements that group lists, never one entry of a list.
+# Named up front because a section whose lists are all empty looks exactly like
+# a list with one entry (``<gazdasagiErdekeltseg>`` holding only its
+# ``<nyilatkozattetelHelye>``, as most declarations' does), so its shape in one
+# file cannot tell them apart. A section added upstream is still recognised
+# from any declaration in the file that fills one of its lists.
+SECTIONS = frozenset({
+    "nagyErtekuIngosagok", "kovetelesek", "tartozasok", "jovedelemnyilatkozat",
+    "gazdasagiErdekeltseg",
+})
+
+# The XML spells the type out ("Nyitó vagyonnyilatkozat"), where the CSV had
+# it short ("Nyitó"). Every record is a vagyonnyilatkozat, so the short form is
+# kept: it is what the registry and the API have always held, and what the
+# profile's type labels are keyed on ("{type} vagyonnyilatkozat").
+_TYPE_SUFFIX_RE = re.compile(r"\s+vagyonnyilatkozat$", re.IGNORECASE)
+
+_XML_PATH_RE = re.compile(r"/media/napi/xml-snapshot/[A-Za-z0-9_.\-]+?\.xml")
+_STAMP_RE = re.compile(r"_(\d{4}-\d{2}-\d{2})_(\d{2})-(\d{2})\.\w+$")
 # A declaration id is a UUID today. Anything id-shaped is accepted, so that a
 # change of id scheme upstream degrades into links we can still build rather
 # than an empty registry.
@@ -53,11 +81,11 @@ _ID_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z\-]{7,63}$")
 
 
 def snapshot_url(home_html: str) -> str | None:
-    """The newest CSV snapshot the home page links to, absolute.
+    """The newest XML snapshot the home page links to, absolute.
 
     The names differ only in their timestamp, so the lexically last is the
     newest."""
-    paths = sorted(set(_CSV_PATH_RE.findall(home_html or "")))
+    paths = sorted(set(_XML_PATH_RE.findall(home_html or "")))
     return HOST + paths[-1] if paths else None
 
 
@@ -80,7 +108,7 @@ def declaration_url(declaration_id: str) -> str:
 def pdf_url(page_html: str, declaration_id: str) -> str | None:
     """The PDF the declaration page links to, absolute, or ``None``.
 
-    The file name carries a date and a slug of the name that the CSV has no
+    The file name carries a date and a slug of the name that the export has no
     field for (``vagyonnyilatkozat_20260929_dr.hoffman_istvan.pdf`` for a
     declaration finalised on 09-20), so it cannot be built and has to be read.
     The match is anchored on the declaration's own id, so a link to some other
@@ -99,80 +127,145 @@ def _clean(value) -> str | None:
     return value or None
 
 
-def _layout(columns: list[str]) -> tuple[dict[str, list[tuple[str, str]]], list[str]]:
-    """Split the content columns into **lists** (path -> its columns) and
-    **single values**.
-
-    A dotted column belongs to the list named by everything before its last
-    segment (``ingatlanok.telepules`` -> the ``ingatlanok`` list). The exception
-    is a path that has lists beneath it: ``gazdasagiErdekeltseg`` is a section
-    holding ``.tagsagok`` and ``.tarsasagiErdekeltsegek``, so its direct column
-    ``gazdasagiErdekeltseg.nyilatkozattetelHelye`` is one value (the place the
-    declaration was made), not a list of them. An undotted column
-    (``egyebKozlendok``) is a single value too."""
-    content = [c for c in columns if c and c != "id" and c not in HEADER_COLUMNS]
-    groups = {c.rsplit(".", 1)[0] for c in content if "." in c}
-    sections = {g for g in groups if any(o.startswith(g + ".") for o in groups)}
-    lists: dict[str, list[tuple[str, str]]] = {}
-    scalars: list[str] = []
-    for c in content:
-        group, _, field = c.rpartition(".")
-        if not group or group in sections:
-            scalars.append(c)
-        else:
-            lists.setdefault(group, []).append((c, field))
-    return lists, scalars
+def _tag(elem) -> str:
+    """An element's name, without the namespace the export might one day add."""
+    return elem.tag.rpartition("}")[2] if isinstance(elem.tag, str) else ""
 
 
-def parse_csv(text: str) -> list[dict]:
-    """Every declaration in a CSV snapshot, in file order.
+def _put(d: dict, key: str, value: str) -> None:
+    """Set ``d[key]``. A second, different value for the same key goes on a
+    line of its own, never silently in place of the first."""
+    old = d.get(key)
+    if old is None:
+        d[key] = value
+    elif f"\n{value}\n" not in f"\n{old}\n":
+        d[key] = f"{old}\n{value}"
+
+
+def _root(data: bytes | str) -> ET.Element:
+    raw = data.encode("utf-8") if isinstance(data, str) else (data or b"")
+    # The export has no DTD. One that declares entities is the only way an XML
+    # file can make the parser do more than read it, so a file with any is
+    # refused rather than parsed.
+    if re.search(rb"<!(?:DOCTYPE|ENTITY)", raw, re.IGNORECASE):
+        raise ValueError("the XML snapshot has a DOCTYPE, which the export never has")
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError as e:
+        raise ValueError(f"the XML snapshot does not parse: {e}") from e
+    if _tag(root) != "nyilatkozatok":
+        raise ValueError(f"the XML snapshot's root is <{_tag(root)}>, "
+                         "not <nyilatkozatok>")
+    return root
+
+
+def _content_elements(decl: ET.Element):
+    """The elements holding a declaration's contents: everything under
+    ``<values>``, and any other non-header child, so that a field the export
+    adds beside ``<values>`` lands as content rather than being dropped."""
+    for child in decl:
+        tag = _tag(child)
+        if tag == "values":
+            yield from child
+        elif tag != "id" and tag not in HEADER_COLUMNS:
+            yield child
+
+
+def _sections(decls: list[ET.Element]) -> set[str]:
+    """:data:`SECTIONS`, plus every path in the file that holds an element
+    with children of its own. A list entry is flat, so such a path groups lists
+    rather than being one."""
+    found = set(SECTIONS)
+
+    def walk(elems, prefix: str) -> None:
+        for e in elems:
+            path = f"{prefix}.{_tag(e)}" if prefix else _tag(e)
+            if any(len(c) for c in e):
+                found.add(path)
+                walk(e, path)
+
+    for d in decls:
+        walk(_content_elements(d), "")
+    return found
+
+
+def _read(elems, prefix: str, sections: set[str], lists: dict,
+          scalars: dict) -> None:
+    for e in elems:
+        path = f"{prefix}.{_tag(e)}" if prefix else _tag(e)
+        if path in sections:
+            _read(e, path, sections, lists, scalars)
+        elif len(e):
+            # One entry of the list at ``path``. Its fields are leaves: an
+            # element below one would have made ``path`` a section.
+            item: dict = {}
+            for f in e:
+                if (v := _clean(f.text)):
+                    _put(item, _tag(f), v)
+            if item:
+                lists.setdefault(path, []).append(item)
+        elif (v := _clean(e.text)):
+            _put(scalars, path, v)
+
+
+def parse_xml(data: bytes | str) -> list[dict]:
+    """Every declaration in an XML snapshot, in file order.
 
     Each is ``{id, name, organisation, office, type, finalizedAt, modifiedAt,
-    schemaVersion, content}``. ``content`` maps a path in the declaration to
-    either a **list of entries** (``"ingatlanok": [{"telepules": ..., ...}]``) or
-    a **single text** (``"egyebKozlendok": "..."``). The paths are upstream's own
-    names, so they match the field labels of the site's form one to one. Empty
-    cells are dropped, an entry with no field filled is no entry, and a list
-    with no entries is left out. Values are kept as written, whitespace aside:
-    amounts are free text upstream ("Aktuális érték: 211448,29 EUR (77083474
-    HUF)"), and reading numbers into them would be inventing a precision the
-    declarant never gave.
+    schemaVersion, assetsAsOf, content}``. ``content`` maps a dotted path in the
+    declaration to either a **list of entries** (``"ingatlanok": [{"telepules":
+    ..., ...}]``) or a **single text** (``"egyebKozlendok": "..."``). The paths
+    are upstream's own names, so they match the field labels of the site's form
+    one to one. Empty elements are dropped, an entry with no field filled is no
+    entry, and a list with no entries is left out. Values are kept as written,
+    whitespace aside: amounts are free text upstream ("Aktuális érték:
+    211448,29 EUR (77083474 HUF)"), and reading numbers into them would be
+    inventing a precision the declarant never gave.
 
-    Raises ``ValueError`` on a file with no ``id`` column, which is not the
-    export this was written against."""
-    reader = csv.DictReader(io.StringIO((text or "").lstrip("﻿")))
-    columns = list(reader.fieldnames or [])
-    if "id" not in columns:
-        raise ValueError("the CSV has no 'id' column (columns: %s)"
-                         % ", ".join(columns[:10]))
-    lists, scalars = _layout(columns)
+    Raises ``ValueError`` on a file that does not parse or whose root is not
+    ``<nyilatkozatok>``: that is not the export this was written against."""
+    root = _root(data)
+    decls = [e for e in root if _tag(e) == "nyilatkozat"]
+    if len(decls) != len(root):
+        logger.warning("The XML snapshot holds %d element(s) other than "
+                       "<nyilatkozat>; they are ignored", len(root) - len(decls))
+    sections = _sections(decls)
 
-    rows_by_id: dict[str, list[dict]] = {}
-    for row in reader:
-        did = _clean(row.get("id"))
-        if did and _ID_RE.match(did):
-            rows_by_id.setdefault(did, []).append(row)
-
-    out = []
-    for did, rows in rows_by_id.items():
+    out: list[dict] = []
+    seen: set[str] = set()
+    skipped = 0
+    for decl in decls:
+        header: dict = {}
+        for child in decl:
+            if (tag := _tag(child)) == "id" or tag in HEADER_COLUMNS:
+                if (v := _clean(child.text)):
+                    header.setdefault(tag, v)
+        did = header.get("id")
+        if not did or not _ID_RE.match(did):
+            skipped += 1
+            continue
+        if did in seen:
+            logger.warning("Declaration %s is in the XML snapshot twice; the "
+                           "first is kept", did)
+            continue
+        seen.add(did)
         rec: dict = {"id": did}
-        for col, key in HEADER_COLUMNS.items():
-            rec[key] = next((v for r in rows if (v := _clean(r.get(col)))), None)
-        content: dict = {}
-        for path, cols in lists.items():
-            items = []
-            for r in rows:
-                item = {field: v for (col, field) in cols if (v := _clean(r.get(col)))}
-                if item:
-                    items.append(item)
-            if items:
-                content[path] = items
-        for col in scalars:
-            # One value, repeated or (in principle) spread over rows. Distinct
-            # values are kept in order, never silently reduced to the first.
-            values = list(dict.fromkeys(v for r in rows if (v := _clean(r.get(col)))))
-            if values:
-                content[col] = "\n".join(values)
-        rec["content"] = content
+        for tag, key in HEADER_COLUMNS.items():
+            rec[key] = header.get(tag)
+        if rec["type"]:
+            rec["type"] = _TYPE_SUFFIX_RE.sub("", rec["type"]) or rec["type"]
+        lists: dict = {}
+        scalars: dict = {}
+        _read(_content_elements(decl), "", sections, lists, scalars)
+        for path in scalars.keys() & lists.keys():
+            # A path filled both as a list and as a single text. The export has
+            # never done this; the text is kept as one more entry of the list.
+            logger.warning("Declaration %s fills %s both as a list and as a "
+                           "text; the text is kept as one more entry", did, path)
+            lists[path].append({"": scalars.pop(path)})
+        rec["content"] = {**scalars, **lists}
         out.append(rec)
+    if skipped:
+        logger.warning("%d declaration(s) in the XML snapshot have no usable "
+                       "id and are skipped", skipped)
     return out

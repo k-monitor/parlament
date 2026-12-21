@@ -212,8 +212,8 @@ def _asset_declarations_registry():
     host = "https://vagyonnyilatkozat-pub.parlament.hu"
     return {
         "meta": {"source": "parlament-hu-evnyr", "snapshotAt": "2026-10-01T01:00",
-                 "csvUrl": host + "/media/napi/csv-snapshot/"
-                                  "vagyonnyilatkozatok_napi_adatok_2026-10-01_01-00.csv",
+                 "snapshotUrl": host + "/media/napi/xml-snapshot/"
+                                       "vagyonnyilatkozatok_napi_adatok_2026-10-01_01-00.xml",
                  "count": 2},
         "data": [
             {"id": "1111aaaa-0000-4000-8000-000000000001", "name": "KOVÁCS BÉLA",

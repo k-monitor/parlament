@@ -195,6 +195,17 @@ def _source_url(b: sqlite3.Row) -> Optional[str]:
     return bill_page_url(b["id"]) or b["source_url"]
 
 
+def _texts(b: sqlite3.Row) -> list[dict]:
+    """The files of a text published in parts (a budget bill and its volumes),
+    the bill itself first; empty for the usual single file. A DB the loader has
+    not touched since the column was added has no such column."""
+    raw = b["texts_json"] if "texts_json" in b.keys() else None
+    try:
+        return json.loads(raw) if raw else []
+    except ValueError:
+        return []
+
+
 def _stages(stages_json: Optional[str]) -> list[dict]:
     """Parse the stored legislative-stage diagram and flag the current stage
     (the furthest reached) so the UI can split the timeline into past/future."""
@@ -1899,7 +1910,8 @@ def get_bill(bill_id: str, db: sqlite3.Connection = Depends(get_db)):
         # The latest dated entry on the record (BILL-17); derived by the loader.
         "updated_date": b["updated_date"] if "updated_date" in b.keys() else None,
         "text_url": b["text_url"],
-        "text_caption": b["text_caption"], "source_url": _source_url(b),
+        "text_caption": b["text_caption"], "texts": _texts(b),
+        "source_url": _source_url(b),
         "no_text": bool(b["no_text"]), "period_number": b["period_number"],
         "stages": _stages(b["stages_json"]),
         "sponsors": sponsors,

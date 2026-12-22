@@ -138,6 +138,10 @@ IROMANY_ADATLAP_PROVIDER = (f"{BASE}/web/guest/felicitas/api/query/select/"
 # takes ``{"pOnalId": <iromanyId>}``, unlike the adatlap sub-queries above.
 NEM_ONALLO_LIST_QUERY = "nem-onallo-iromany-lista-query"
 _NEM_ONALLO_PAGE_SIZE = 1000
+
+# Page size for the cycle's iromány list (the portal's own pages hold 25, i.e.
+# ~560 requests for a full cycle). 2000 is refused with a 404 page.
+_IROMANY_PAGE_SIZE = 1000
 # The bill's own header sheet (extra fields not in the list query — subtype,
 # character, promulgation, …); takes ``{"pId": <iromanyId>}``.
 IROMANY_INTRA_PROVIDER = (f"{BASE}/web/guest/felicitas/api/query/select/"
@@ -834,6 +838,12 @@ class FelicitasClient:
         the ``personID`` (kepviseloId) that joins to an MP profile (EXT-2). Its
         ``mainType`` is taken from the iromány-number prefix (e.g. ``T/253`` →
         ``"T"``) so it is correct per row even when all types are fetched at once.
+
+        A budget or final-accounts bill is published in several files — the bill,
+        the annexes of its reasoning, the chapter volumes — which the portal lists
+        on a page of its own behind an "HTML" link. ``textUrl`` is the bill itself
+        and ``texts`` every file with its title; ``texts`` is empty for the usual
+        single-file document.
         """
         body = {
             "pMultiCiklus": [int(cycle)],
@@ -843,9 +853,14 @@ class FelicitasClient:
             "pTargyalasiMod": [], "pIromanyEsemeny": [],
         }
         out: list[dict] = []
-        for r in self.select_all(IROMANY_PROVIDER, "iromany-query", body):
-            text = _first_subrow(r.get("iromanyszoveg"))
-            link = (text or {}).get("iromanyszovegLink")
+        for r in self.select_all(IROMANY_PROVIDER, "iromany-query", body,
+                                 size=_IROMANY_PAGE_SIZE):
+            texts = _text_rows(r.get("iromanyszoveg"))
+            text = texts[0] if texts else {}
+            link = text.get("iromanyszovegLink")
+            # Only the parts of one text are titled; the untitled pairs of cycles
+            # 37-38 are the same text twice, as a PDF and as HTML.
+            parts = [t for t in texts if t.get("iromanyszovegCim")]
             num = r.get("iromanyszam") or ""
             prefix = num.split("/", 1)[0] if "/" in num else ""
             out.append({
@@ -859,7 +874,12 @@ class FelicitasClient:
                 "stages": _parse_stages(r.get("diagram")) if r.get("kellDiagram") else [],
                 "submittedDate": r.get("benyujtasDatuma"),
                 "textUrl": f"{BASE}{link}" if link else None,
-                "textCaption": (text or {}).get("iromanyszovegCaption"),
+                "textCaption": text.get("iromanyszovegCaption"),
+                "texts": [{
+                    "title": t["iromanyszovegCim"],
+                    "url": f"{BASE}{t['iromanyszovegLink']}",
+                    "caption": t.get("iromanyszovegCaption"),
+                } for t in parts] if len(parts) > 1 else [],
                 "noText": bool(r.get("nincsSzoveg")),
                 "sponsors": [{
                     "personID": s.get("kepviseloId"),
@@ -1510,6 +1530,24 @@ def _subrows(nested) -> list[dict]:
 def _first_subrow(nested) -> dict | None:
     rows = _subrows(nested)
     return rows[0] if rows else None
+
+
+# A supplementary volume of an iromány's text: ``/irom43/00950/00950KIEGSZ001.pdf``
+# beside the bill's own ``/irom43/00950/00950.pdf``.
+_SUPPLEMENT_RE = re.compile(r"KIEGSZ\d+\.\w+$", re.IGNORECASE)
+
+
+def _text_rows(nested) -> list[dict]:
+    """The files of an iromány's text, the document itself first, then its
+    supplementary volumes in number order.
+
+    The portal's own order cannot be relied on: T/9894 lists its volumes ahead of
+    the bill, so its first row is an annex."""
+    rows = [r for r in _subrows(nested) if r.get("iromanyszovegLink")]
+    return sorted(rows, key=lambda r: (
+        bool(_SUPPLEMENT_RE.search(r["iromanyszovegLink"])),
+        not r["iromanyszovegLink"].lower().endswith(".pdf"),
+        r["iromanyszovegLink"]))
 
 
 # The committee registry writes a person as "Fazekas Sándor (Fidesz)" — name and

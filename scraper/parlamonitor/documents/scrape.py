@@ -104,7 +104,8 @@ def document_id(url: str) -> str:
 def document_refs(registry: dict) -> list[dict]:
     """Every distinct downloadable document in a saved irományok registry.
 
-    Covers all three places a file link appears: the document's own ``textUrl``,
+    Covers every place a file link appears: the document's own ``textUrl``, the
+    further ``texts`` of one published in parts (a budget's chapter volumes),
     the ``textUrl`` of each non-self-standing motion (módosítók, committee
     reports, …) under its detail, and the justification/background files in
     ``detail["documents"]``. A URL reached from several bills — a joint
@@ -123,6 +124,9 @@ def document_refs(registry: dict) -> list[dict]:
 
     for rec in registry.get("data") or []:
         add(rec.get("textUrl"), "main", rec, doc_type=rec.get("type"))
+        for t in rec.get("texts") or []:
+            add(t.get("url"), "part", rec, title=t.get("title"),
+                doc_type=rec.get("type"))
         detail = rec.get("detail") or {}
         for m in detail.get("motions") or []:
             add(m.get("textUrl"), "motion", rec, title=m.get("note"),

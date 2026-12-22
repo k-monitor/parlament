@@ -975,3 +975,35 @@ def test_bills_work_on_a_db_without_the_last_update_column(client, db_path):
     assert [b["bill_number"] for b in d["bills"]] == ["I/5", "T/101", "T/100"]
     assert {b["updated_date"] for b in d["bills"]} == {None}
     assert client.get("/api/v1/bills/bill-uuid-1").json()["updated_date"] is None
+
+
+# --- a text published in several files (BILL-2) -----------------------------
+
+_PARTS = [{"title": "Költségvetés", "url": "https://x/00950.pdf", "caption": "szöveges PDF"},
+          {"title": "I. fejezeti kötet", "url": "https://x/00950KIEGSZ002.pdf",
+           "caption": "szöveges PDF"}]
+
+
+def test_bill_lists_every_file_of_its_text(client, db_path):
+    c = loader.connect(db_path)
+    loader.load_bills(c, {"meta": {"cycle": 41}, "data": [
+        {"billId": "parts", "billNumber": "T/950", "mainType": "T",
+         "textUrl": _PARTS[0]["url"], "texts": _PARTS}]})
+    c.close()
+    d = client.get("/api/v1/bills/parts").json()
+    assert d["text_url"] == "https://x/00950.pdf"
+    assert d["texts"] == _PARTS
+    # The usual document: one file, no parts.
+    assert client.get("/api/v1/bills/bill-uuid-1").json()["texts"] == []
+
+
+def test_the_texts_column_is_added_by_the_next_load(client, db_path):
+    """The API serves a DB from before the column; a bills load adds it."""
+    c = loader.connect(db_path)
+    c.execute("ALTER TABLE bill DROP COLUMN texts_json")
+    c.commit()
+    assert client.get("/api/v1/bills/bill-uuid-1").json()["texts"] == []
+    loader.load_bills(c, {"meta": {"cycle": 41}, "data": [
+        {"billId": "parts", "billNumber": "T/950", "texts": _PARTS}]})
+    c.close()
+    assert client.get("/api/v1/bills/parts").json()["texts"] == _PARTS

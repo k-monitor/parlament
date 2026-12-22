@@ -285,6 +285,9 @@ CREATE TABLE bill (
     updated_date   TEXT,
     text_url       TEXT,                 -- bill text PDF on parlament.hu (LEGAL-1)
     text_caption   TEXT,
+    -- a text published in several files (budget bills): [{title,url,caption}],
+    -- the bill itself (= text_url) first. NULL for the usual single file.
+    texts_json     TEXT,
     source_url     TEXT,                 -- most specific resolvable original
     no_text        INTEGER DEFAULT 0,
     -- legislative-stage diagram for the bill timeline: ordered

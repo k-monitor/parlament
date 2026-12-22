@@ -724,6 +724,13 @@ def _ensure_bill_updated_date(conn: sqlite3.Connection) -> None:
         refresh_bill_updated_dates(conn)
 
 
+def _ensure_bill_texts(conn: sqlite3.Connection) -> None:
+    """Add ``bill.texts_json`` in place if missing (BILL-2). Nothing to fill for
+    the other cycles: the parts of a text come from the bills file itself."""
+    if "texts_json" not in {r[1] for r in conn.execute("PRAGMA table_info(bill)")}:
+        conn.execute("ALTER TABLE bill ADD COLUMN texts_json TEXT")
+
+
 def refresh_bill_updated_dates(conn: sqlite3.Connection,
                                periods: list[int | None] | None = None) -> None:
     """Derive each iromány's last update — the latest date on its record — for
@@ -763,6 +770,7 @@ def load_bills(conn: sqlite3.Connection, registry: dict) -> int:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_bill_motion_number "
                  "ON bill_motion(bill_number)")
     _ensure_bill_updated_date(conn)
+    _ensure_bill_texts(conn)
 
     # Replace this cycle's bills (delete children first for the FK). Every
     # per-bill child table is cleared so a re-ingest is fully idempotent.
@@ -814,18 +822,19 @@ def load_bills(conn: sqlite3.Connection, registry: dict) -> int:
         conn.execute(
             """INSERT INTO bill(id, bill_number, number_sort, period_number,
                    title, type, main_type, status, submitted_date, text_url,
-                   text_caption, source_url, no_text, stages_json,
+                   text_caption, texts_json, source_url, no_text, stages_json,
                    subtype, character, negotiation_mode, status_type,
                    current_event, promulgation_number, mk_number,
                    promulgation_date, remark, last_modifier,
                    kozlony_url, kozlony_doc_url)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                ON CONFLICT(id) DO UPDATE SET
                    bill_number=excluded.bill_number, number_sort=excluded.number_sort,
                    period_number=excluded.period_number, title=excluded.title,
                    type=excluded.type, main_type=excluded.main_type,
                    status=excluded.status, submitted_date=excluded.submitted_date,
                    text_url=excluded.text_url, text_caption=excluded.text_caption,
+                   texts_json=excluded.texts_json,
                    source_url=excluded.source_url, no_text=excluded.no_text,
                    stages_json=excluded.stages_json,
                    subtype=excluded.subtype, character=excluded.character,
@@ -839,7 +848,7 @@ def load_bills(conn: sqlite3.Connection, registry: dict) -> int:
             (bid, rec.get("billNumber"), rec.get("billNumberSort"), period,
              rec.get("title"), rec.get("type"), rec.get("mainType"),
              rec.get("status"), rec.get("submittedDate"), text_url,
-             rec.get("textCaption"),
+             rec.get("textCaption"), _json_or_none(rec.get("texts")),
              bill_page_url(bid) or rec.get("sourceUrl") or text_url
              or _BILL_PORTAL_FALLBACK,
              1 if rec.get("noText") else 0, _json_or_none(rec.get("stages")),

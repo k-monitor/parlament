@@ -42,9 +42,20 @@ usePageTitle(() => {
 })
 const loading = ref(false)
 const error = ref(false)
+// The bill's text: usually one file, but a budget comes in several (the bill, the
+// annexes of its reasoning, the chapter volumes), each listed under its title.
+const texts = computed(() => {
+  const b = bill.value
+  if (b?.texts?.length) return b.texts
+  return b?.text_url ? [{ url: b.text_url, title: null, caption: b.text_caption }] : []
+})
 // The embedded PDF is heavy, so it isn't loaded until the user asks: the <iframe>
 // is only rendered (and its src only fetched) after clicking "show document".
-const docRevealed = ref(false)
+// Holds the URLs of the files currently shown.
+const docsOpen = ref(new Set())
+function toggleDoc(url) {
+  if (!docsOpen.value.delete(url)) docsOpen.value.add(url)
+}
 // Per-motion PDF reveal (keyed by motion index), same on-demand pattern as the
 // main bill: a motion's <iframe> only exists once its toggle is clicked.
 const motionOpen = reactive({})
@@ -157,7 +168,7 @@ let loadSeq = 0
 
 async function load() {
   const seq = ++loadSeq
-  loading.value = true; error.value = false; bill.value = null; docRevealed.value = false
+  loading.value = true; error.value = false; bill.value = null; docsOpen.value.clear()
   changes.value = null
   Object.keys(motionOpen).forEach((k) => delete motionOpen[k])
   Object.keys(amendOpen).forEach((k) => delete amendOpen[k])
@@ -566,16 +577,22 @@ watch(() => route.hash, () => revealMotion(true))
 
       <section class="card pad">
         <h2>{{ $t('bills.source') }}</h2>
-        <template v-if="bill.text_url">
-          <div class="docbar">
-            <button type="button" class="btn" :aria-expanded="docRevealed" @click="docRevealed = !docRevealed">
-              {{ docRevealed ? $t('bills.hideDocument') : $t('bills.showDocument') }}
-            </button>
-            <a :href="bill.text_url" target="_blank" rel="noopener" class="small">↗ {{ $t('bills.openInNewTab') }}</a>
-          </div>
-          <!-- iframe (and thus the PDF fetch) only exists once revealed -->
-          <div v-if="docRevealed" class="docframe">
-            <iframe :src="bill.text_url" :title="bill.text_caption || bill.bill_number" loading="lazy"></iframe>
+        <template v-if="texts.length">
+          <div v-for="(d, i) in texts" :key="d.url" class="textpart">
+            <h3 v-if="d.title" :id="`text-${i}`">{{ d.title }}</h3>
+            <div class="docbar">
+              <button type="button" class="btn" :class="{ secondary: i > 0 }"
+                      :aria-expanded="docsOpen.has(d.url)" :aria-describedby="d.title ? `text-${i}` : null"
+                      @click="toggleDoc(d.url)">
+                {{ docsOpen.has(d.url) ? $t('bills.hideDocument') : $t('bills.showDocument') }}
+              </button>
+              <a :href="d.url" target="_blank" rel="noopener" class="small"
+                 :aria-describedby="d.title ? `text-${i}` : null">↗ {{ $t('bills.openInNewTab') }}</a>
+            </div>
+            <!-- iframe (and thus the PDF fetch) only exists once revealed -->
+            <div v-if="docsOpen.has(d.url)" class="docframe">
+              <iframe :src="d.url" :title="d.title || d.caption || bill.bill_number" loading="lazy"></iframe>
+            </div>
           </div>
         </template>
         <p v-else class="muted small">{{ $t('bills.noText') }}</p>
@@ -790,6 +807,10 @@ watch(() => route.hash, () => revealMotion(true))
 .motion-sub { display: flex; flex-wrap: wrap; gap: .15rem .6rem; align-items: center; margin: .3rem 0 .55rem; }
 .msponsor { display: inline-flex; align-items: center; gap: .45rem; }
 .msponsor:not(:last-child)::after { content: ','; color: var(--ink-faint); margin-left: -.45rem; }
+
+/* The files of a text published in parts */
+.textpart + .textpart { margin-top: .9rem; padding-top: .9rem; border-top: 1px solid var(--line); }
+.textpart h3 { margin: 0 0 .5rem; font-size: .95rem; font-weight: 600; }
 
 .docbar { display: flex; gap: 1rem; align-items: center; flex-wrap: wrap; }
 .docframe { margin-top: .9rem; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }

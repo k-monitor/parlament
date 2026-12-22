@@ -2408,6 +2408,11 @@ iromány type together**, those two included, is browsable on a third page
   status, submission date, last update (BILL-17), and its sponsors. It links to the **official bill
   text on parlament.hu** (LEGAL-1); the PDF is **embedded inline but loaded on
   demand** (revealed by a button), so it is never fetched unless the user asks.
+  A text **published in several files** (budget and final-accounts bills: the
+  bill, the annexes of its reasoning, the chapter volumes — behind an "HTML" link
+  on parlament.hu) MUST list **every file under its own title**, each opened the
+  same way, with the bill itself first and as the document's text everywhere else;
+  the portal's row order does not say which one that is, the file name does.
   Where no text exists, the view degrades gracefully and falls back to the
   generic portal page. **It also surfaces the full upstream detail sheet
   (BILL-7)** so the page is not limited to the bare list row.

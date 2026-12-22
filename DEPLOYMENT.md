@@ -1078,6 +1078,7 @@ PARLAMONITOR_SYNC_INTERVAL=1800       # continuous-sync poll interval (seconds)
 | `PARLAMONITOR_DATA_DIR` | `/data` | scraper-output mount (read-only for `app`, read-write for `sync`) |
 | `PARLAMONITOR_PHOTOS_DIR` | `/data/media/photos` | MP portrait directory |
 | `PARLAMONITOR_FRONTEND_DIST` | `/app/frontend/dist` | built SPA served by the backend |
+| `PARLAMONITOR_ASSETS_ARCHIVE` | `/db/assets` | where the hashed bundles of recent builds are kept side by side, on the volume both colors mount, so either can serve the other's (and a page opened before a deploy keeps working). Filled when a color starts; a bundle no build has shipped for 60 days is dropped |
 | `PARLAMONITOR_MAX_SEARCH_TOTAL` | `5000` | cap on reported search totals |
 | `PARLAMONITOR_MIN_PREFIX_LEN` | `2` | shortest search term still expanded to a **prefix** term (`word*`). Below it the term is matched exactly: `a*` matches 5.9M of the corpus's 9.0M sentences and costs ~2.8 s to merge, where exact `a` costs 0.7 ms. The default disarms only single characters; two-letter terms ("EU") keep their suffixes |
 | `PARLAMONITOR_SEARCH_TIMEOUT` | `20` | wall-clock ceiling in seconds on the SQL behind one search request; over budget it is abandoned and answered `503` + `Retry-After` rather than holding a worker thread. A backstop, not a policy: on the 10-cycle corpus the worst *reachable* query (a very common two-letter prefix across all cycles) measures ~7 s, so this leaves real headroom under load. Tighten only after measuring your own corpus; `0` disables |
@@ -1627,6 +1628,14 @@ Rules turn those on (Rules → Cache Rules, order matters):
    `s-maxage`/`no-store` headers keep control of how long — so a config
    change on the origin never needs a dashboard edit.
 
+   Do **not** set a TTL for error status codes here, and leave Caching →
+   Configuration → **Browser Cache TTL** on _Respect Existing Headers_. The origin
+   marks every error `no-store`; a rule that overrides it can pin a 404 for a
+   script at the edge, and that blanks the site for every new visitor (it happened
+   in December 2026, for over a day). A browser TTL of hours on the HTML does the
+   same thing more slowly: the reader's saved page names scripts a deploy has
+   since replaced.
+
 With that in place a hot endpoint costs the origin one request per 5 minutes
 per Cloudflare data center; everything else is served from the edge. Also
 worth enabling:
@@ -1639,7 +1648,9 @@ worth enabling:
   endpoints (`/api/v1/*/search…`) are the only genuinely expensive requests;
   a rule like _60 requests / minute / IP on `/api/`_ stops one client from
   monopolizing the origin. Search totals are already capped server-side
-  (`PARLAMONITOR_MAX_SEARCH_TOTAL`).
+  (`PARLAMONITOR_MAX_SEARCH_TOTAL`). **Exempt verified bots** (`not cf.client.bot`
+  in the rule's expression): search engines draw every page from the API, and one
+  that is refused it indexes an error message instead of the page.
 - **Compression** (Speed → Optimization): Brotli/gzip toward visitors is on by
   default; leave it — Cloudflare re-encodes the origin's gzip.
 - **SSL/TLS: Full (strict)** with an origin certificate, so the
@@ -1672,7 +1683,7 @@ files to maintain, nothing to regenerate after a sync:
 
 | URL | What it is |
 | --- | --- |
-| `/robots.txt` | Opens the content pages, closes the faceted browse URLs (`?person=`, `?sponsor=`, …) and the `/api/` + `/embed/` namespaces, and names the sitemap. |
+| `/robots.txt` | Opens the content pages and the API they are drawn from (which answers `X-Robots-Tag: noindex`), closes the faceted browse URLs (`?person=`, `?sponsor=`, …) and full-text search, and names the sitemap. |
 | `/sitemap.xml` | Sitemap **index** over `/sitemap-<section>-<n>.xml` (core, sessions, speeches, representatives, bills, documents, votes) — ~260 000 URLs in ≤25 000-URL files. |
 
 `PARLAMONITOR_SITE_URL` (set above) is what makes the URLs inside them absolute
@@ -1695,6 +1706,12 @@ Two things to check when you first put this behind Cloudflare:
   the app's static handler would 404 them if the SEO routes were not registered
   first; a 404 is never stamped `immutable`, but if you ever see HTML at a
   `/sitemap-*.xml` URL, purge it before Google fetches it again.
+
+- **An asset that is fine in `curl` can still be a cached 404 in a browser.** A
+  browser sends an `Origin` header with every module script, and Cloudflare caches
+  that variant separately. Check with
+  `curl -sI -H 'Origin: https://<host>' https://<host>/assets/<file>.js`, and purge
+  the cache if it says 404.
 
 In **Google Search Console** (once per property):
 

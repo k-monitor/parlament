@@ -12,6 +12,10 @@ path:
 - ``/api/…``           — short browser TTL + a longer shared (CDN) TTL, plus
   stale-while-revalidate so the edge refreshes in the background instead of
   stampeding the origin when an entry expires.
+- any **error** (4xx/5xx) — ``no-store``. Saying nothing is not neutral: an edge
+  that finds no header applies its own default, and in December 2026 Cloudflare
+  held a 404 for a hashed bundle (asked for in the middle of a deploy) for over a
+  day, which blanked every page that imported it for every new visitor.
 - everything else (the SPA shell, the server-rendered OG share cards) — no
   browser caching (a deploy must show up on reload) but edge-cacheable, since
   a stale-by-minutes share card is harmless.
@@ -49,8 +53,12 @@ def _policy_for(path: str) -> str:
 
 class CacheControlMiddleware:
     """Add a path-based Cache-Control to 200/304 GET/HEAD responses that lack
-    one. Errors and redirects are left uncached, and any handler-set header
-    wins."""
+    one, and `no-store` to errors. Redirects are left alone, and any handler-set
+    header wins.
+
+    Also marks everything under ``/api/`` ``X-Robots-Tag: noindex``: crawlers may
+    *fetch* the API (rendering a page needs it, see seo.py's robots.txt), but a
+    JSON document is not a search result."""
 
     def __init__(self, app):
         self.app = app
@@ -61,9 +69,18 @@ class CacheControlMiddleware:
             return
 
         policy = _policy_for(scope["path"])
+        is_api = scope["path"].startswith("/api/")
 
         async def send_with_cache_header(message):
+            if message["type"] == "http.response.start" and is_api:
+                message["headers"] = [*message.get("headers", []),
+                                      (b"x-robots-tag", b"noindex")]
             if (message["type"] == "http.response.start"
+                    and message["status"] >= 400):
+                headers = message["headers"] = list(message.get("headers", []))
+                if not any(k.lower() == b"cache-control" for k, _ in headers):
+                    headers.append((b"cache-control", b"no-store"))
+            elif (message["type"] == "http.response.start"
                     and message["status"] in (200, 304)):
                 headers = message.setdefault("headers", [])
                 if not any(k.lower() == b"cache-control" for k, _ in headers):

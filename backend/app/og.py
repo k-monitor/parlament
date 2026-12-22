@@ -40,10 +40,11 @@ from fastapi import Depends, Request
 from fastapi.responses import HTMLResponse
 
 from .config import settings
-from .db import get_db, period_in_scope
+from .db import get_db, open_connection, period_and, period_in_scope
 # The Hungarian long date is shared with the API and the Bluesky announcer, so the
 # three describe the same day the same way (app/publication.py).
 from .publication import hu_date as _hu_date
+from .query_cache import cached_aggregate
 
 # --- app-shell loading ------------------------------------------------------
 
@@ -141,6 +142,28 @@ def _strip_speaker_label(text: str) -> str:
     return text[stop + 1:].lstrip() if is_label else text
 
 
+# How long a sentence has to be to say something. Nearly every speech opens with
+# "Köszönöm a szót, elnök úr. Tisztelt Ház!" — as the text of a search result that
+# is the same line under a quarter of a million different addresses.
+_MEATY = 60
+
+
+def _opening(db: sqlite3.Connection, uid: str) -> str:
+    """What a speech is quoted by when no sentence was picked: its first sentence
+    long enough to say something, or its first two when none is."""
+    for row in db.execute(
+            "SELECT text FROM sentence WHERE speech_id = ? AND length(text) >= ? "
+            "ORDER BY ord LIMIT 3", (uid, _MEATY)):
+        # Measured again without the speaker's label, which is most of the length
+        # of "DR. X Y, a Törvényalkotási Bizottság előadója: Köszönöm a szót."
+        text = _strip_speaker_label(row["text"])
+        if len(text) >= _MEATY:
+            return text
+    rows = db.execute("SELECT text FROM sentence WHERE speech_id = ? "
+                      "ORDER BY ord LIMIT 2", (uid,)).fetchall()
+    return _strip_speaker_label(" ".join(r["text"] for r in rows))
+
+
 # --- rendering --------------------------------------------------------------
 
 # The site-wide default share card — used for the home page and any client route
@@ -148,6 +171,10 @@ def _strip_speaker_label(text: str) -> str:
 # 1200×630 card art served from the frontend's static root (frontend/public/).
 DEFAULT_OG_IMAGE = "/og-image.png"
 _DEFAULT_TITLE = "Parlamonitor"
+# The home page's own title. The site's name alone tells a search engine nothing
+# about what is here; `render` appends it. Mirrored by `pageTitle.routes.home` in
+# the frontend's locales, like the cards below.
+_HOME_TITLE = "Parlamenti felszólalások, szavazások és képviselők"
 _DEFAULT_DESC = (
     "Parlamonitor — a Magyar Országgyűlés nyilvános jegyzőkönyvei mondatszinten "
     "kereshetően és videóval szinkronizálva. Civil-tech projekt.")
@@ -194,6 +221,10 @@ def render(request: Request, *, title: str, description: str,
         # Kept out of the index but still crawlable, so the links on it are
         # followed and the canonical it points at is still discovered.
         tags.append('<meta name="robots" content="noindex, follow" />')
+    else:
+        # Lets a result carry the portrait and a full-length quote.
+        tags.append('<meta name="robots" '
+                    'content="max-image-preview:large, max-snippet:-1" />')
     if abs_image:
         tags.append(f'<meta property="og:image" content="{_esc(abs_image)}" />')
         tags.append(f'<meta name="twitter:image" content="{_esc(abs_image)}" />')
@@ -400,6 +431,19 @@ def _should_index(path: str) -> bool:
     return _is_known_path(path) and not path.startswith("/embed/")
 
 
+def _publisher(request: Request) -> dict:
+    """K-Monitor, as every page's structured data names it."""
+    return {
+        "@type": "Organization",
+        "name": "K-Monitor",
+        "url": "https://k-monitor.hu",
+        "logo": _base_url(request) + "/kmonitor-logo.jpg",
+        "sameAs": ["https://www.facebook.com/Kmonitor/",
+                   "https://www.instagram.com/kmonitorhu/",
+                   "https://bsky.app/profile/parlamonitor.bsky.social"],
+    }
+
+
 def _site_jsonld(request: Request) -> list[dict]:
     """Site-level structured data for the home page: who publishes this and how
     its search works."""
@@ -411,11 +455,7 @@ def _site_jsonld(request: Request) -> list[dict]:
         "url": base + "/",
         "inLanguage": "hu",
         "description": _DEFAULT_DESC,
-        "publisher": {
-            "@type": "Organization",
-            "name": "K-Monitor",
-            "url": "https://k-monitor.hu",
-        },
+        "publisher": _publisher(request),
         "potentialAction": {
             "@type": "SearchAction",
             "target": {"@type": "EntryPoint",
@@ -452,17 +492,19 @@ def plain(request: Request, *, status_code: int = 200,
     site serves renders the SPA's 404 view and is marked accordingly."""
     path = request.url.path or "/"
     route = path.rstrip("/") or "/"
-    title, description = _ROUTE_CARDS.get(route, (_DEFAULT_TITLE, _DEFAULT_DESC))
+    title, description = _ROUTE_CARDS.get(
+        route, (_HOME_TITLE if route == "/" else _DEFAULT_TITLE, _DEFAULT_DESC))
     if noindex is None:
         noindex = not _should_index(route)
     return render(request, title=title, description=description,
                   url_path=path, og_type="website",
                   jsonld=_site_jsonld(request) if path == "/" else None,
-                  # A browse page's rows come from the API, so there is nothing
-                  # to render server-side — but the site's own navigation is
-                  # exactly what a first-pass crawler needs, and the shell's is
-                  # inside the app. A page we are asking not to index gets none.
-                  body=None if noindex else _browse_body(title, description),
+                  # What the page is, the first screenful of what it lists, and
+                  # the site's own navigation — which is exactly what a first-pass
+                  # crawler needs, and the shell's is inside the app. A page we
+                  # are asking not to index gets none.
+                  body=None if noindex else _browse_body(
+                      title, description, _browse_list(route)),
                   noindex=noindex, status_code=status_code)
 
 
@@ -500,72 +542,279 @@ def _link(path: str, label: str) -> str:
     return f'<a href="{_esc(path)}">{_esc(label)}</a>'
 
 
-def _browse_body(title: str, description: str) -> str:
-    """A browse page's crawlable rendering: what the page is, plus the site's
-    navigation. The nav follows the sitemap's own list of static routes, so a
-    module that isn't mounted (EXT-6) disappears from both at once."""
+def _items(rows) -> str:
+    """`(path, label, rest)` rows as a list of links, each followed by its plain
+    text."""
+    return "<ul>" + "".join(
+        "<li>" + _link(path, label) + (f" – {_esc(rest)}" if rest else "") + "</li>"
+        for path, label, rest in rows) + "</ul>"
+
+
+# How many rows a browse page's crawlable rendering lists. The people and bodies
+# of a cycle are listed whole (a couple of hundred at most).
+_BROWSE_ROWS = 50
+
+
+def _bill_path(row) -> str:
+    """The one address of an iromány: /bills for a törvényjavaslat, /documents
+    for everything else (SEO-2)."""
+    return f"/{'bills' if row['main_type'] == 'T' else 'documents'}/{row['id']}"
+
+
+def _browse_rows(db: sqlite3.Connection, route: str) -> list[tuple[str, str, str]]:
+    """The rows a browse page opens with, as `(path, label, rest)`: the current
+    cycle's people and bodies, or the newest sittings, irományok and votes —
+    the same rows, in the same scope, the app shows there first."""
+    window = settings.site_periods
+    scope = period_and(window, "period_number")
+    latest = ("(SELECT MAX(number) FROM electoral_period WHERE date_start IS NOT "
+              "NULL" + period_and(window, "number") + ")")
+    recent = {"limit": _BROWSE_ROWS}
+
+    if route in ("/representatives", "/representatives/advocates"):
+        who = "p.is_advocate = 1" if route.endswith("advocates") else "p.is_mp = 1"
+        return [(f"/representatives/{r['person_id']}", r["label"],
+                 ", ".join(x for x in (r["faction"], r["constituency"],
+                                       r["nationality"]) if x))
+                for r in db.execute(
+                    f"""SELECT p.person_id, p.label, p.constituency, p.nationality,
+                               MAX(f.label) AS faction
+                          FROM membership m
+                          JOIN person p ON p.person_id = m.person_id
+                          LEFT JOIN faction f ON f.id = m.faction_id
+                         WHERE m.period_number = {latest} AND {who}
+                         GROUP BY p.person_id ORDER BY p.label""")]
+    if route == "/representatives/portfolios":
+        return [(f"/representatives/portfolios/{r['slug']}", r["name"], "")
+                for r in db.execute("SELECT slug, name FROM portfolio ORDER BY ord")]
+    if route == "/representatives/committees":
+        return [(f"/representatives/committees/{r['id']}", r["name"], "")
+                for r in db.execute(
+                    f"""SELECT id, name FROM committee
+                         WHERE parent_id IS NULL AND period_number = {latest}
+                         ORDER BY ord, id""")]
+    if route in ("/", "/sessions"):
+        return [(f"/sessions/{r['id']}",
+                 f"Országgyűlési ülésnap – {_hu_date(r['date'])}", "")
+                for r in db.execute(
+                    f"""SELECT id, date FROM session
+                         WHERE COALESCE(status, 'published') = 'published'{scope}
+                         ORDER BY date DESC, id DESC LIMIT :limit""",
+                    {"limit": 10} if route == "/" else recent)]
+    if route in ("/bills", "/bills/questions", "/documents"):
+        kind = {"/bills": " AND main_type = 'T'",
+                "/bills/questions": " AND main_type IN ('A', 'I', 'K')"}.get(route, "")
+        return [(_bill_path(r), " – ".join(
+                    x for x in (r["bill_number"], r["title"]) if x) or "Iromány",
+                 _hu_date(r["submitted_date"]))
+                for r in db.execute(
+                    f"""SELECT id, bill_number, title, main_type, submitted_date
+                          FROM bill WHERE 1 = 1{kind}{scope}
+                         ORDER BY submitted_date DESC, id LIMIT :limit""", recent)]
+    if route == "/votes":
+        return [(f"/votes/{r['id']}",
+                 " – ".join(x for x in (r["bill_number"], r["title"]) if x)
+                 or r["subject"] or "Szavazás",
+                 ", ".join(x for x in (r["result"], _hu_date(
+                     (r["vote_datetime"] or "")[:10])) if x))
+                for r in db.execute(
+                    f"""SELECT v.id, v.subject, v.result, v.vote_datetime,
+                               vs.bill_number, vs.title
+                          FROM (SELECT * FROM vote WHERE 1 = 1{scope}
+                                 ORDER BY vote_datetime DESC, id LIMIT :limit) v
+                          LEFT JOIN vote_subject vs ON vs.id = (
+                               SELECT id FROM vote_subject WHERE vote_id = v.id
+                                ORDER BY ord LIMIT 1)
+                         ORDER BY v.vote_datetime DESC, v.id""", recent)]
+    return []
+
+
+def _browse_list(route: str) -> str:
+    """`_browse_rows` as HTML, or "" — for a page with no list, a module that is
+    switched off, or a database that cannot answer (the page then still carries
+    its title and the site's navigation). Memoized per DB build: a browse page is
+    the most requested kind there is, and its first rows only change with a load.
+
+    The browse pages are served by the SPA mount, outside FastAPI's dependency
+    injection, so this opens its own connection — once per route and build."""
+    from .seo import STATIC_PATHS, static_enabled
+    module = dict(STATIC_PATHS).get(route)
+    if route != "/" and (module is None or not static_enabled(module)):
+        return ""
+
+    def compute() -> str:
+        conn = open_connection()
+        try:
+            rows = _browse_rows(conn, route)
+        finally:
+            conn.close()
+        return _items(rows) if rows else ""
+
+    try:
+        return cached_aggregate(f"browse_list:{route}", settings.site_periods, compute)
+    except (sqlite3.Error, OSError):
+        return ""
+
+
+def _browse_body(title: str, description: str, listing: str = "") -> str:
+    """A browse page's crawlable rendering: what the page is, the first rows of
+    what it lists, plus the site's navigation. The nav follows the sitemap's own
+    list of static routes, so a module that isn't mounted (EXT-6) disappears from
+    both at once."""
     from .seo import STATIC_PATHS, static_enabled
     items = [
         "<li>" + _link(path, _ROUTE_CARDS[path][0]) + "</li>"
         for path, module in STATIC_PATHS
         if path in _ROUTE_CARDS and static_enabled(module)]
     nav = "<nav><ul>" + "".join(items) + "</ul></nav>" if items else ""
-    return _wrap(f"<h1>{_esc(title)}</h1><p>{_esc(description)}</p>{nav}")
+    return _wrap(f"<h1>{_esc(title)}</h1><p>{_esc(description)}</p>{listing}{nav}")
+
+
+def _photo(uri: str | None, name: str) -> str:
+    """A portrait. Sized, so the text under it does not jump when it arrives."""
+    return (f'<img src="{_esc(uri)}" alt="{_esc(name)}" width="108" height="144" />'
+            if uri else "")
 
 
 def _speech_body(db: sqlite3.Connection, uid: str, *, speaker: str,
-                 faction: str | None, date_hu: str, session_id: str,
+                 person_id: str | None, faction: str | None, date_hu: str,
+                 session_id: str, speech_index: int | None, agenda: str,
                  quote: str) -> str:
-    """The speech itself — the single most valuable text on the site."""
+    """The speech itself — the single most valuable text on the site — with the
+    links the app's own page has: the speaker, the sitting day, and the speeches
+    either side of it."""
     rows = db.execute(
         "SELECT text, paragraph FROM sentence WHERE speech_id = ? ORDER BY ord",
         (uid,)).fetchall()
-    head = _esc(speaker) + (f" ({_esc(faction)})" if faction else "")
+    head = (_link(f"/representatives/{person_id}", speaker) if person_id
+            else _esc(speaker)) + (f" ({_esc(faction)})" if faction else "")
     meta = _link(f"/sessions/{session_id}", date_hu or "ülésnap")
+    if agenda:
+        meta += " · " + _esc(agenda)
     # A video-only speech (VIE-8) has no transcript to render — say so rather
     # than leaving an empty paragraph behind.
     text = _paragraphs(rows) or (
         f"<p>{_esc(quote)}</p>" if quote else
         "<p>Ehhez a felszólaláshoz még nem érhető el jegyzőkönyvi szöveg, "
         "csak a videófelvétel.</p>")
-    return _wrap(f"<h1>{head}</h1><p>{meta}</p>{text}")
+    around = []
+    for op, order, label in (("<", "DESC", "Előző felszólalás"),
+                             (">", "ASC", "Következő felszólalás")):
+        row = db.execute(
+            f"SELECT uid FROM speech WHERE session_id = ? AND speech_index {op} ? "
+            f"ORDER BY speech_index {order} LIMIT 1",
+            (session_id, speech_index)).fetchone()
+        if row:
+            around.append(_link(f"/proceedings/{row['uid']}", label))
+    nav = "<p>" + " · ".join(around) + "</p>" if around else ""
+    return _wrap(f"<h1>{head}</h1><p>{meta}</p>{text}{nav}")
 
 
-def _profile_body(db: sqlite3.Connection, person_id: str, p) -> str:
-    """The MP, plus links into their most recent speeches — which is also how a
-    crawler walks from a profile into the corpus."""
-    facts = []
+def _loads(value: str | None) -> list:
+    try:
+        return json.loads(value or "[]") or []
+    except ValueError:
+        return []
+
+
+def _profile_record(db: sqlite3.Connection, person_id: str) -> str:
+    """"16 felszólalás a 2026– ciklusban" — the newest cycle they spoke in, from
+    the same precomputed row the profile's own figure is read from (REP-3), or ""
+    for somebody who never has. Never a number without its cycle."""
+    row = db.execute(
+        """SELECT ps.speech_count, ep.date_start, ep.date_end
+             FROM person_stats ps
+             JOIN electoral_period ep ON ep.number = ps.period_number
+            WHERE ps.person_id = ? AND ps.speech_count > 0
+              AND ep.date_start IS NOT NULL"""
+        + period_and(settings.site_periods, "ps.period_number")
+        + " ORDER BY ps.period_number DESC LIMIT 1", (person_id,)).fetchone()
+    if not row:
+        return ""
+    years = f"{row['date_start'][:4]}–{(row['date_end'] or '')[:4]}"
+    return f"{row['speech_count']} felszólalás a {years} ciklusban"
+
+
+def _profile_body(db: sqlite3.Connection, person_id: str, p, *, role: str,
+                  full_name: str, record: str) -> str:
+    """The MP: who they are, the committees they sit in, and links into their most
+    recent speeches and irományok — which is also how a crawler walks from a
+    profile into the corpus."""
+    facts = [_esc(_ucfirst(role))]
     if p["faction_label"]:
         facts.append("Frakció: " + _esc(p["faction_label"]))
     if p["constituency"]:
         facts.append("Választókerület: " + _esc(p["constituency"]))
+    if record:
+        facts.append(_esc(record))
+    # Their seats today: a membership with no end date. Linked only where this
+    # deployment has the committee's own page to link to (EXT-6).
+    seats = [c for c in _loads(p["committees_json"])
+             if c.get("committee") and not c.get("end")]
+    sheets: set[str] = set()
+    if seats and settings.module_enabled("committees"):
+        try:
+            sheets = {r["id"] for r in db.execute(
+                "SELECT id FROM committee WHERE id IN ("
+                + ",".join("?" * len(seats)) + ")",
+                [c.get("committeeId") for c in seats])}
+        except sqlite3.Error:  # a DB predating the module (EXT-6)
+            pass
+    committees = "".join(
+        "<li>" + (_link(f"/representatives/committees/{c['committeeId']}",
+                        c["committee"])
+                  if c.get("committeeId") in sheets else _esc(c["committee"]))
+        + (f" – {_esc(c['role'])}" if c.get("role") else "") + "</li>"
+        for c in seats)
+    degrees = "".join(
+        "<li>" + _esc(", ".join(str(x) for x in (
+            e.get("degree"), e.get("institution"), e.get("year")) if x)) + "</li>"
+        for e in _loads(p["education_json"]) if e.get("degree"))
     # Ordered and cut down to 20 BEFORE joining the sitting for its date: an
     # MP with 28 000 speeches otherwise costs a 28 000-row join and sort on
     # every page load (367 ms → 22 ms). `session_id` is "<period><sitting>",
     # so ordering by it is chronological without touching `session`.
     recent = db.execute(
-        """SELECT t.uid, ss.date,
-                  (SELECT text FROM sentence WHERE speech_id = t.uid
-                    ORDER BY ord LIMIT 1) AS opening
-             FROM (SELECT uid, session_id FROM speech WHERE person_id = ?
+        """SELECT t.uid, ss.date, ai.title AS agenda
+             FROM (SELECT uid, session_id, agenda_item_id FROM speech
+                    WHERE person_id = ? AND COALESCE(procedural, 0) = 0
                     ORDER BY session_id DESC, speech_index DESC LIMIT 20) t
-             JOIN session ss ON ss.id = t.session_id""",
+             JOIN session ss ON ss.id = t.session_id
+             LEFT JOIN agenda_item ai ON ai.id = t.agenda_item_id""",
         (person_id,)).fetchall()
     items = "".join(
-        "<li>" + _link(f"/proceedings/{r['uid']}",
-                       f"{_hu_date(r['date'])} – "
-                       f"{_truncate(_strip_speaker_label(r['opening'] or ''), 120)}")
-        + "</li>" for r in recent)
-    body = f"<h1>{_esc(p['label'])}</h1>"
-    if facts:
-        body += "<p>" + " · ".join(facts) + "</p>"
+        "<li>" + _link(f"/proceedings/{r['uid']}", " – ".join(x for x in (
+            _hu_date(r["date"]), _truncate(r["agenda"] or "", 100)) if x))
+        + (f": {_esc(_truncate(said, 200))}" if said else "")
+        + "</li>" for r, said in ((r, _opening(db, r["uid"])) for r in recent))
+    bills = [(_bill_path(r), " – ".join(
+                x for x in (r["bill_number"], r["title"]) if x) or "Iromány",
+              _hu_date(r["submitted_date"]))
+             for r in db.execute(
+                 """SELECT b.id, b.bill_number, b.title, b.main_type,
+                           b.submitted_date
+                      FROM bill_sponsor bs JOIN bill b ON b.id = bs.bill_id
+                     WHERE bs.person_id = ?"""
+                 + period_and(settings.site_periods, "b.period_number")
+                 + " ORDER BY b.submitted_date DESC, b.id LIMIT 10", (person_id,))
+             ] if settings.module_enabled("bills") else []
+    body = f"<h1>{_esc(full_name)}</h1>" + _photo(p["photo_uri"], full_name)
+    body += "<p>" + " · ".join(facts) + "</p>"
+    if committees:
+        body += "<h2>Bizottságok</h2><ul>" + committees + "</ul>"
     if items:
         body += "<h2>Legutóbbi felszólalások</h2><ul>" + items + "</ul>"
+    if bills:
+        body += "<h2>Benyújtott irományok</h2>" + _items(bills)
+    if degrees:
+        body += "<h2>Végzettség</h2><ul>" + degrees + "</ul>"
     return _wrap(body)
 
 
-def _session_body(db: sqlite3.Connection, session_id: str, date_hu: str) -> str:
-    """The sitting day's running order — and the crawl path to its speeches."""
+def _session_body(db: sqlite3.Connection, session_id: str, date_hu: str,
+                  ss) -> str:
+    """The sitting day's running order — the crawl path to its speeches, and to
+    the days either side of it (within the cycle, as the app's own links go)."""
     rows = db.execute(
         """SELECT sp.uid, COALESCE(p.label, sp.speaker_label) AS speaker,
                   (SELECT text FROM sentence WHERE speech_id = sp.uid
@@ -579,8 +828,20 @@ def _session_body(db: sqlite3.Connection, session_id: str, date_hu: str) -> str:
         + (": " + _esc(_truncate(_strip_speaker_label(r["opening"] or ""), 140))
            if r["opening"] else "")
         + "</li>" for r in rows)
+    around = []
+    for op, order, label in (("<", "DESC", "Előző ülésnap"),
+                             (">", "ASC", "Következő ülésnap")):
+        row = db.execute(
+            f"""SELECT id, date FROM session
+                 WHERE period_number = ? AND (date, sitting) {op} (?, ?)
+                 ORDER BY date {order}, sitting {order} LIMIT 1""",
+            (ss["period_number"], ss["date"], ss["sitting"])).fetchone()
+        if row:
+            around.append(_link(f"/sessions/{row['id']}",
+                                f"{label}: {_hu_date(row['date'])}"))
     return _wrap(f"<h1>Országgyűlési ülésnap – {_esc(date_hu)}</h1>"
-                 + ("<ul>" + items + "</ul>" if items else ""))
+                 + ("<ul>" + items + "</ul>" if items else "")
+                 + ("<p>" + " · ".join(around) + "</p>" if around else ""))
 
 
 def _bill_body(b, sponsors: list[tuple[str, str | None]], title: str) -> str:
@@ -777,10 +1038,12 @@ def register(app) -> None:
                 s_ord = None
             sp = db.execute(
                 """SELECT sp.uid, sp.session_id, sp.speaker_label, sp.period_number,
+                          sp.speech_index, p.person_id,
                           p.label AS person_label, p.photo_uri,
-                          f.label AS faction_label,
+                          f.label AS faction_label, ai.title AS agenda,
                           ss.date AS session_date, ss.sitting
                    FROM speech sp
+                   LEFT JOIN agenda_item ai ON ai.id = sp.agenda_item_id
                    LEFT JOIN person p ON p.person_id = sp.person_id
                    LEFT JOIN faction f ON f.id = sp.faction_id
                    LEFT JOIN session ss ON ss.id = sp.session_id
@@ -803,14 +1066,15 @@ def register(app) -> None:
                     (uid, s_ord)).fetchone()
                 if row:
                     quote = row["text"]
-            if not quote:
-                rows = db.execute(
-                    "SELECT text FROM sentence WHERE speech_id = ? ORDER BY ord LIMIT 2",
-                    (uid,)).fetchall()
-                quote = " ".join(r["text"] for r in rows)
-            quote = _strip_speaker_label(quote or "")
+            quote = _strip_speaker_label(quote) if quote else _opening(db, uid)
 
+            # The agenda item is what tells one speech from the next: a member
+            # often speaks five times a day, and without it all five pages carry
+            # the same title.
+            agenda = " ".join((sp["agenda"] or "").split())
             title = speaker if not faction else f"{speaker} ({faction})"
+            if agenda:
+                title = f"{title}: {_truncate(agenda, 80)}"
             if date_hu:
                 title = f"{title} · {date_hu}"
 
@@ -837,9 +1101,15 @@ def register(app) -> None:
                 "author": {"@type": "Person", "name": speaker},
                 "isPartOf": {"@type": "WebPage",
                              "url": _abs(request, f"/sessions/{sp['session_id']}")},
-                "publisher": {"@type": "Organization", "name": "K-Monitor"},
+                "publisher": _publisher(request),
+                "image": _abs(request, sp["photo_uri"] or DEFAULT_OG_IMAGE),
                 "url": _abs(request, f"/proceedings/{uid}"),
             }
+            if sp["person_id"]:
+                article["author"]["url"] = _abs(
+                    request, f"/representatives/{sp['person_id']}")
+            if agenda:
+                article["about"] = agenda
             if sp["session_date"]:
                 article["datePublished"] = sp["session_date"]
             if quote:
@@ -858,8 +1128,10 @@ def register(app) -> None:
                     (date_hu or "Ülésnap", f"/sessions/{sp['session_id']}"),
                     (speaker, f"/proceedings/{uid}")])],
                 body=_speech_body(db, uid, speaker=speaker, faction=faction,
-                                  date_hu=date_hu, session_id=sp["session_id"],
-                                  quote=quote))
+                                  person_id=sp["person_id"], date_hu=date_hu,
+                                  session_id=sp["session_id"],
+                                  speech_index=sp["speech_index"],
+                                  agenda=agenda, quote=quote))
         except sqlite3.Error:
             return plain(request)
 
@@ -872,8 +1144,9 @@ def register(app) -> None:
         person, and get their own browse-page card from `_missing`."""
         try:
             p = db.execute(
-                """SELECT p.label, p.photo_uri, p.constituency, p.wikipedia_url,
-                          p.wikidata_id, p.website, p.is_mp, p.is_advocate,
+                """SELECT p.label, p.label_full, p.photo_uri, p.constituency,
+                          p.wikipedia_url, p.wikidata_id, p.website, p.is_mp,
+                          p.is_advocate, p.committees_json, p.education_json,
                           f.label AS faction_label
                    FROM person p
                    LEFT JOIN membership m ON m.person_id = p.person_id
@@ -885,13 +1158,21 @@ def register(app) -> None:
                 return _missing(request)
             label = p["label"]
             faction = p["faction_label"]
-            title = label if not faction else f"{label} ({faction})"
+            # The name with its title ("Dr. …"): how the member is styled, and as
+            # often as not what is typed into the search box.
+            full_name = p["label_full"] or label
             role = ("országgyűlési képviselő" if p["is_mp"]
                     else "nemzetiségi szószóló" if p["is_advocate"]
                     else "felszólaló")
-            description = (f"{label} {role} – felszólalásai, "
-                           "szavazatai, benyújtott irományai és statisztikái a "
-                           "Parlamonitoron.")
+            title = label if not faction else f"{label} ({faction})"
+            title = f"{title} – {role}"
+            record = _profile_record(db, person_id)
+            where = ", ".join(x for x in (faction, p["constituency"]) if x)
+            description = (
+                f"{full_name} {role}" + (f" ({where})" if where else "")
+                + (f": {record}. Beszédei" if record else ". Beszédei")
+                + (", szavazatai" if p["is_mp"] else "")
+                + ", benyújtott irományai és statisztikái a Parlamonitoron.")
             has_photo = bool(p["photo_uri"])
             # `sameAs` is what lets a search engine tie this page to the person
             # as an entity rather than to a name string (EXT-2's Wikidata link
@@ -907,8 +1188,11 @@ def register(app) -> None:
                 "jobTitle": role,
                 "url": _abs(request, f"/representatives/{person_id}"),
             }
+            if full_name != label:
+                person_ld["alternateName"] = full_name
             if faction:
                 person_ld["memberOf"] = {"@type": "Organization", "name": faction}
+            person_ld["description"] = description
             if p["photo_uri"]:
                 person_ld["image"] = _abs(request, p["photo_uri"])
             if same_as:
@@ -921,7 +1205,8 @@ def register(app) -> None:
                 jsonld=[person_ld, _breadcrumbs(request, [
                     ("Parlamonitor", "/"), ("Képviselők", "/representatives"),
                     (label, f"/representatives/{person_id}")])],
-                body=_profile_body(db, person_id, p))
+                body=_profile_body(db, person_id, p, role=role,
+                                   full_name=full_name, record=record))
         except sqlite3.Error:
             return plain(request)
 
@@ -1159,6 +1444,8 @@ def register(app) -> None:
                 (f"A(z) {date_hu} tartott ülésnap" if date_hu else "Ülésnap")
                 + " jegyzőkönyve, felszólalásai, szó-felhője és a legtöbbet "
                   "beszélő képviselők a Parlamonitoron.")
+            house = {"@type": "Organization", "name": "Magyar Országgyűlés",
+                     "url": "https://www.parlament.hu"}
             event = {
                 "@context": "https://schema.org",
                 "@type": "Event",
@@ -1168,13 +1455,16 @@ def register(app) -> None:
                 "eventStatus": "https://schema.org/EventScheduled",
                 "location": {"@type": "Place", "name": "Országház",
                              "address": "Budapest, Kossuth Lajos tér 1–3."},
-                "organizer": {"@type": "Organization",
-                              "name": "Magyar Országgyűlés",
-                              "url": "https://www.parlament.hu"},
+                "organizer": house,
+                "performer": house,
+                "description": description,
+                "image": _abs(request, DEFAULT_OG_IMAGE),
                 "url": _abs(request, f"/sessions/{session_id}"),
             }
+            # No `offers`: nobody sells tickets to a sitting, and inventing one to
+            # quiet a non-critical warning would be structured data that lies.
             if ss["date"]:
-                event["startDate"] = ss["date"]
+                event["startDate"] = event["endDate"] = ss["date"]
             return render(
                 request, title=title, description=description,
                 url_path=f"/sessions/{session_id}", og_type="article",
@@ -1182,7 +1472,7 @@ def register(app) -> None:
                 jsonld=[event, _breadcrumbs(request, [
                     ("Parlamonitor", "/"), ("Ülésnapok", "/sessions"),
                     (date_hu or "Ülésnap", f"/sessions/{session_id}")])],
-                body=_session_body(db, session_id, date_hu))
+                body=_session_body(db, session_id, date_hu, ss))
         except sqlite3.Error:
             return plain(request)
 

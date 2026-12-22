@@ -29,7 +29,7 @@ import SpeechMetricsBadge from '../../components/SpeechMetricsBadge.vue'
 import TopicBadge from '../../components/TopicBadge.vue'
 import ShareButton from '../../components/ShareButton.vue'
 import ExportDialog from '../../components/ExportDialog.vue'
-import { titleDate, usePageTitle } from '../../lib/pageTitle.js'
+import { clipTitle, titleDate, usePageTitle } from '../../lib/pageTitle.js'
 
 const props = defineProps({ uid: String })
 const route = useRoute()
@@ -99,8 +99,10 @@ usePageTitle(() => {
   const name = speech.value?.speaker?.label
   if (!name) return ''
   const faction = speech.value.faction?.label
+  const agenda = speech.value.agenda?.title
   const date = titleDate(session.value?.date)
-  return [faction ? `${name} (${faction})` : name, date].filter(Boolean).join(' · ')
+  const who = faction ? `${name} (${faction})` : name
+  return [agenda ? `${who}: ${clipTitle(agenda, 80)}` : who, date].filter(Boolean).join(' · ')
 })
 
 // Attribute named heckles ("Vitályos Eszter: …") to representatives so they get

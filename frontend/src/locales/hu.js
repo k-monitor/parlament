@@ -1858,9 +1858,10 @@ export default {
   // elküldött — az egyiket módosítva a másikat is kövesd. A „· Parlamonitor”
   // utótagot a kód teszi hozzá.
   pageTitle: {
-    // Böngészőoldalak, útvonalnév szerint (og.py `_ROUTE_CARDS`). Ami nincs itt,
-    // az a puszta „Parlamonitor” — a főoldal is.
+    // Böngészőoldalak, útvonalnév szerint (og.py `_ROUTE_CARDS`, a főoldalé ott
+    // `_HOME_TITLE`). Ami nincs itt, az a puszta „Parlamonitor”.
     routes: {
+      home: 'Parlamenti felszólalások, szavazások és képviselők',
       about: 'A projektről',
       search: 'Keresés a parlamenti jegyzőkönyvekben',
       sessions: 'Ülésnapok',
@@ -1891,6 +1892,12 @@ export default {
     },
     // Részletoldalak: a szöveg az oldal saját adatai körül (az og.py megfelelő
     // `share_*` függvénye szerint).
+    // A profiloldal: „Név (Frakció) – szerep”.
+    role: {
+      mp: 'országgyűlési képviselő',
+      advocate: 'nemzetiségi szószóló',
+      speaker: 'felszólaló',
+    },
     session: 'Országgyűlési ülésnap – {date}',
     sessionUndated: 'Országgyűlési ülésnap',
     portfolio: '{name} – kérdések és irományok',

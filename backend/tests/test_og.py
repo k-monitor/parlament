@@ -419,7 +419,7 @@ def test_share_representatives_index_is_not_hijacked(og_client):
     m = _meta(r.text)
     assert m["og:type"] == "website"  # a browse page, not "profile"
     assert m["og:title"] == "Frakciók · Parlamonitor"
-    assert "robots" not in m  # indexable
+    assert "noindex" not in m["robots"]  # indexable
     assert m["og:image"].endswith("/og-image.png")
     assert m["og:url"] == "https://parlamonitor.k-monitor.hu/representatives/factions"
 
@@ -433,7 +433,7 @@ def test_share_merged_speaker_list_card(og_client):
     m = _meta(r.text)
     assert m["og:type"] == "website"
     assert m["og:title"] == "Felszólalók · Parlamonitor"
-    assert "robots" not in m  # indexable, just not advertised in the sitemap
+    assert "noindex" not in m["robots"]  # indexable, just not advertised in the sitemap
     assert m["og:url"] == "https://parlamonitor.k-monitor.hu/representatives/all"
 
 
@@ -499,7 +499,9 @@ def test_home_and_list_routes_get_default_card(spa_client):
     # The home page (root) — served as index.html by StaticFiles, now with the
     # default card injected, and og:image/og:url made absolute.
     m = _meta(client.get("/").text)
-    assert m["og:title"] == "Parlamonitor"
+    # Titled by what is here, not by the site's name alone.
+    assert m["og:title"] == ("Parlamenti felszólalások, szavazások és képviselők "
+                             "· Parlamonitor")
     assert m["og:type"] == "website"
     assert m["og:image"] == "https://parlamonitor.k-monitor.hu/og-image.png"
     assert m["og:url"] == "https://parlamonitor.k-monitor.hu/"
@@ -651,3 +653,123 @@ def test_share_bill_links_its_committee_submitter(og_client, db_path):
     assert '<a href="/representatives/committees/biz-1">Költségvetési Bizottság</a>' in html
     assert "<li>Házbizottság</li>" in html
     assert '"@type": "Organization", "name": "Költségvetési Bizottság"' in html
+
+
+# --- what a search result is made of (SEO-3/SEO-5/SEO-6) --------------------
+
+def test_a_speech_is_titled_by_its_agenda_item(og_client, conn):
+    """A member speaks several times a day: name and date alone gave all of those
+    pages one title, and Google filed them as duplicates of each other."""
+    conn.execute("UPDATE agenda_item SET title = 'A költségvetés vitája' WHERE id = "
+                 "(SELECT agenda_item_id FROM speech WHERE uid = '43001-1')")
+    conn.commit()
+    html = og_client.get("/proceedings/43001-1").text
+    assert ": A költségvetés vitája · 2026. május 9." in _meta(html)["og:title"]
+    article = next(b for b in _jsonld(html) if b["@type"] == "Article")
+    assert article["about"] == "A költségvetés vitája"
+    assert article["author"]["url"].startswith(
+        "https://parlamonitor.k-monitor.hu/representatives/")
+
+
+def test_a_speech_is_quoted_by_its_first_sentence_that_says_something(og_client, conn):
+    """"Köszönöm a szót, elnök úr." opens nearly every speech; as a description it
+    is the same line under every address."""
+    said = ("Az önök által benyújtott javaslat a vidéki kórházak felének a "
+            "bezárásához vezetne három éven belül.")
+    conn.execute("DELETE FROM sentence WHERE speech_id = '43001-1'")
+    for i, text in enumerate((
+            "DR. KOVÁCS BÉLA, a Törvényalkotási Bizottság előadója: Köszönöm a szót.",
+            "Tisztelt Ház!", said)):
+        conn.execute("INSERT INTO sentence (speech_id, ord, text) VALUES (?, ?, ?)",
+                     ("43001-1", i, text))
+    conn.commit()
+    html = og_client.get("/proceedings/43001-1").text
+    assert said in _meta(html)["og:description"]
+    # …while a sentence somebody picked is still quoted as picked.
+    picked = _meta(og_client.get("/proceedings/43001-1?s=1").text)
+    assert "Tisztelt Ház!" in picked["og:description"]
+
+
+def test_a_speech_links_to_its_speaker_and_its_neighbours(og_client, conn):
+    person = conn.execute("SELECT person_id FROM speech WHERE uid='43001-1'").fetchone()[0]
+    body = og_client.get("/proceedings/43001-1").text
+    assert f'<h1><a href="/representatives/{person}">' in body
+    assert 'href="/proceedings/43001-2">Következő felszólalás' in body
+
+
+def test_a_profile_says_who_this_is(og_client, conn):
+    person = conn.execute("SELECT person_id FROM speech WHERE uid='43001-1'").fetchone()[0]
+    conn.execute("UPDATE person SET label_full = 'Dr. ' || label, "
+                 "photo_uri = '/media/photos/x.jpg' WHERE person_id = ?", (person,))
+    conn.commit()
+    label = conn.execute("SELECT label FROM person WHERE person_id=?", (person,)).fetchone()[0]
+    html = og_client.get(f"/representatives/{person}").text
+    m = _meta(html)
+    assert "– országgyűlési képviselő" in m["og:title"]
+    # Findable with the title as well as without it.
+    assert m["og:description"].startswith(f"Dr. {label} országgyűlési képviselő")
+    ld = next(b for b in _jsonld(html) if b["@type"] == "Person")
+    assert (ld["name"], ld["alternateName"]) == (label, f"Dr. {label}")
+    assert f"<h1>Dr. {label}</h1>" in html
+    assert f'alt="Dr. {label}"' in html  # the portrait is on the page itself
+
+
+def test_a_profile_figure_is_the_one_the_profile_shows(og_client, conn):
+    """The count comes with its cycle, and from the row the API serves."""
+    row = conn.execute("SELECT person_id, speech_count FROM person_stats "
+                       "WHERE period_number = 43 AND speech_count > 0").fetchone()
+    description = _meta(og_client.get(f"/representatives/{row[0]}").text)["og:description"]
+    assert f"{row[1]} felszólalás a 2026– ciklusban" in description
+
+
+def test_browse_pages_list_what_they_are_about(spa_client, conn):
+    """The rows come from the API, so without this a browse page is a title and a
+    menu, and nothing on the site links to a profile, a sitting or a vote."""
+    person = conn.execute("SELECT person_id FROM membership m JOIN person p "
+                          "USING (person_id) WHERE m.period_number = 43 "
+                          "AND p.is_mp = 1").fetchone()[0]
+    assert f'href="/representatives/{person}"' in spa_client.get("/representatives").text
+    assert 'href="/sessions/43001"' in spa_client.get("/sessions").text
+    assert 'href="/sessions/43001"' in spa_client.get("/").text
+    assert 'href="/bills/bill-uuid-1"' in spa_client.get("/bills").text
+    # Each iromány under its one address, whichever list it is in.
+    documents = spa_client.get("/documents").text
+    assert 'href="/documents/doc-uuid-3"' in documents
+    assert 'href="/documents/bill-uuid-1"' not in documents
+    assert 'href="/votes/' in spa_client.get("/votes").text
+
+
+def test_a_browse_page_survives_a_database_that_cannot_answer(spa_client, monkeypatch):
+    monkeypatch.setattr(og, "open_connection",
+                        lambda: (_ for _ in ()).throw(sqlite3.OperationalError("no")))
+    monkeypatch.setattr(og, "cached_aggregate", lambda name, params, compute: compute())
+    r = spa_client.get("/votes")
+    assert r.status_code == 200
+    assert "<h1>Szavazások</h1>" in r.text
+
+
+def test_a_sitting_day_event_is_complete(og_client):
+    event = next(b for b in _jsonld(og_client.get("/sessions/43001").text)
+                 if b["@type"] == "Event")
+    assert event["startDate"] == event["endDate"] == "2026-05-09"
+    assert event["description"] and event["image"] and event["performer"]
+    assert "offers" not in event  # nobody sells tickets to a sitting
+
+
+def test_a_bundle_of_another_build_is_served_from_the_archive(
+        spa_client, tmp_path, monkeypatch):
+    """While a deploy has both colors serving, a page from one asks the other for
+    its scripts (config.py `assets_archive`)."""
+    from app import main as main_module
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    (archive / "StateBlock-OTHER123.js").write_text("export {}", encoding="utf-8")
+    assert spa_client.get("/assets/StateBlock-OTHER123.js").status_code == 404
+    monkeypatch.setattr(main_module.settings, "assets_archive", str(archive))
+    r = spa_client.get("/assets/StateBlock-OTHER123.js")
+    assert r.status_code == 200 and "javascript" in r.headers["content-type"]
+    assert spa_client.get("/assets/nowhere-00000000.js").status_code == 404
+    # …and only from it: an encoded `..` does not climb out.
+    (tmp_path / "secret.txt").write_text("SECRET", encoding="utf-8")
+    climbed = spa_client.get("/assets/%2e%2e/secret.txt")
+    assert climbed.status_code == 404 and "SECRET" not in climbed.text

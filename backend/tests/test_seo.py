@@ -59,10 +59,45 @@ def test_robots_points_at_the_sitemap_and_closes_the_facets(seo_client):
     # …but the cycle scope is NOT closed off: those URLs must stay crawlable so
     # the canonical tag on them is actually read and consolidated.
     assert "cycle=" not in body
-    assert "Disallow: /api/" in body
     # The embeds stay crawlable: they carry their own noindex, and a crawler
     # can only read that if it is allowed to fetch them.
     assert "Disallow: /embed/" not in body
+
+
+def _allowed(robots: str, url: str) -> bool:
+    """Whether a `*` crawler may fetch `url` under RFC 9309: the longest matching
+    rule decides, and a tie goes to Allow."""
+    best = (-1, True)
+    for line in robots.splitlines():
+        kind, _, pattern = line.partition(": ")
+        if kind not in ("Allow", "Disallow"):
+            continue
+        regex = "".join(".*" if c == "*" else re.escape(c) for c in pattern)
+        if re.match(regex, url):
+            best = max(best, (len(pattern), kind == "Allow"))
+    return best[1]
+
+
+def test_a_crawler_may_fetch_what_a_page_is_drawn_from(seo_client):
+    """The app draws every page from the API. With `/api/` closed, a crawler that
+    runs JavaScript got the same error message at every address, and Google filed
+    100 000 pages as duplicates of one another."""
+    robots = seo_client.get("/robots.txt").text
+    for url in ("/api/v1/meta", "/api/v1/proceedings/speeches/43001-1",
+                "/api/v1/representatives/m1/vote-days?period=43",
+                # …including where a facet rule names the same parameter.
+                "/api/v1/bills?sponsor=m1&limit=100&period=43&main_type_in=T%2CH",
+                "/api/v1/representatives?period=43&faction=7&sort=speaking_time",
+                "/api/v1/committees/c1/meetings?status=held&offset=0",
+                "/api/v1/proceedings/search/trend?q=k%C3%B6lts%C3%A9gvet%C3%A9s"):
+        assert _allowed(robots, url), url
+    # The browse pages' own permutations stay closed, and so does full-text search.
+    for url in ("/votes?person=m1&value=missed", "/documents?sponsor=m1",
+                "/search?q=adat", "/representatives?faction=7",
+                "/api/v1/proceedings/search?q=adat&period=43"):
+        assert not _allowed(robots, url), url
+    for url in ("/", "/proceedings/43001-1", "/representatives?cycle=42"):
+        assert _allowed(robots, url), url
 
 
 # --- the sitemap index ------------------------------------------------------
@@ -135,6 +170,32 @@ def test_speech_sitemap_carries_content_pages_with_their_date(
     # 43001-2 is the video-only speech with no transcript (VIE-8): a page with
     # nothing to read is left out rather than offered up to be crawled.
     assert not any(loc.endswith("/proceedings/43001-2") for loc, _ in urls)
+
+
+def test_the_chairs_turns_are_left_out_of_the_sitemap(seo_client, conn, monkeypatch):
+    """"Megadom a szót…" is not a page anybody searches for, and there are 170 000."""
+    monkeypatch.setattr(seo, "MIN_SENTENCES", 2)
+    monkeypatch.setattr(seo, "_cache", {})
+    conn.execute("UPDATE speech SET procedural = 1 WHERE uid = '43001-1'")
+    conn.commit()
+    assert _locs(seo_client.get("/sitemap-speeches-1.xml").text) == []
+
+
+def test_a_profile_is_dated_by_the_day_its_owner_last_spoke(seo_client, conn):
+    person = conn.execute("SELECT person_id FROM speech WHERE uid='43001-1'").fetchone()[0]
+    root = ET.fromstring(seo_client.get("/sitemap-representatives-1.xml").text)
+    dated = {u.find(SM + "loc").text.rsplit("/", 1)[1]:
+             getattr(u.find(SM + "lastmod"), "text", None) for u in root.iter(SM + "url")}
+    assert dated[person] == "2026-05-09"
+
+
+def test_the_constituency_lookup_is_advertised_only_where_it_is_on(
+        seo_client, monkeypatch):
+    url = "https://parlamonitor.k-monitor.hu/representatives/lookup"
+    monkeypatch.setattr(seo.settings, "evk_lookup", True)
+    assert url in _locs(seo_client.get("/sitemap-core-1.xml").text)
+    monkeypatch.setattr(seo.settings, "evk_lookup", False)
+    assert url not in _locs(seo_client.get("/sitemap-core-1.xml").text)
 
 
 def test_thin_speeches_are_left_out_of_the_sitemap(seo_client):

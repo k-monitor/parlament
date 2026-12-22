@@ -9,9 +9,10 @@ rather than on the filter permutations of the browse pages.
 
 Three routes do that:
 
-- ``/robots.txt`` — opens the content pages, closes the faceted/parameterised
-  views (which all carry a ``<link rel="canonical">`` back to their clean URL
-  anyway, see `og.py`) and points at the sitemap index.
+- ``/robots.txt`` — opens the content pages **and the API they are drawn from**,
+  closes the faceted/parameterised views (which all carry a ``<link
+  rel="canonical">`` back to their clean URL anyway, see `og.py`) and points at
+  the sitemap index.
 - ``/sitemap.xml`` — a **sitemap index** over per-section child sitemaps
   (``/sitemap-<section>-<n>.xml``), each capped at ``URLS_PER_SITEMAP`` entries.
   Children are generated straight from SQLite on request and cached in-process
@@ -85,6 +86,9 @@ STATIC_PATHS: tuple[tuple[str, str | tuple[str, ...] | None], ...] = (
     ("/representatives/officials", "representatives"),
     ("/representatives/portfolios", "portfolios"),
     ("/representatives/committees", "committees"),
+    # "Ki a képviselőm?" (REP-10): the question people actually type into a search
+    # engine, so it is advertised — where the external lookup behind it is on.
+    ("/representatives/lookup", "constituency_lookup"),
     ("/bills", "bills"),
     # Kérdések (BILL-13) — the questions browse page, its own entry point into the
     # 90 000-odd question-type irományok the all-irományok list below buries.
@@ -115,6 +119,8 @@ def static_enabled(module: str | tuple[str, ...] | None) -> bool:
     list, so the sitemap and that nav can never disagree."""
     if module is None:
         return True
+    if module == "constituency_lookup":  # a capability, not a module (REP-10)
+        return settings.evk_lookup and settings.module_enabled("representatives")
     if isinstance(module, tuple):
         return any(settings.module_enabled(m) for m in module)
     return settings.module_enabled(module)
@@ -159,7 +165,7 @@ def _sections() -> tuple[_Section, ...]:
     page) are advertised unchanged."""
     window = settings.site_periods
     ses = period_and(window, "period_number")                       # "" when unwindowed
-    sp_where = f"WHERE {period_sql(window, 'sp.period_number')}" if window else ""
+    sp_and = period_and(window, "sp.period_number")
     votes_where = f" WHERE {period_sql(window, 'period_number')}" if window else ""
     # Appended to an existing WHERE (the committee sections already filter on
     # `parent_id IS NULL`), so this is an AND rather than a WHERE of its own.
@@ -179,25 +185,24 @@ def _sections() -> tuple[_Section, ...]:
         "bontva, napirendi pontok, szó-felhő és beszédidő-toplista.",
       ),
       # Speeches are the corpus — everything with enough text to be a page of its
-      # own (MIN_SENTENCES).
+      # own (MIN_SENTENCES), except the chair running the sitting (`procedural`).
+      # "Köszönöm szépen. Megadom a szót…" is 170 000 near-identical pages: two in
+      # five of everything this section used to submit, crawled at the expense of
+      # the speeches somebody might be searching for.
       _Section(
         "speeches", "proceedings",
-        """SELECT COUNT(*) FROM (SELECT speech_id FROM sentence
-                                  GROUP BY speech_id
-                                  HAVING COUNT(*) >= :min_sentences)"""
-        if not window else
         f"""SELECT COUNT(*) FROM speech sp
               JOIN (SELECT speech_id FROM sentence
                      GROUP BY speech_id HAVING COUNT(*) >= :min_sentences) t
                 ON t.speech_id = sp.uid
-             {sp_where}""",
+             WHERE COALESCE(sp.procedural, 0) = 0{sp_and}""",
         f"""SELECT '/proceedings/' || sp.uid AS path, ss.date AS lastmod
              FROM speech sp
              JOIN session ss ON ss.id = sp.session_id
              JOIN (SELECT speech_id FROM sentence
                     GROUP BY speech_id HAVING COUNT(*) >= :min_sentences) t
                ON t.speech_id = sp.uid
-            {sp_where}
+            WHERE COALESCE(sp.procedural, 0) = 0{sp_and}
             ORDER BY sp.session_id DESC, sp.speech_index
             LIMIT :limit OFFSET :offset""",
         "/proceedings/{felszolalas_uid}",
@@ -210,8 +215,15 @@ def _sections() -> tuple[_Section, ...]:
       _Section(
         "representatives", "representatives",
         f"SELECT COUNT(*) FROM person WHERE {_people_where(window)}",
-        f"""SELECT '/representatives/' || person_id AS path, NULL AS lastmod
+        # `lastmod` is the day they last spoke: that is when the page last gained
+        # something, and it is what tells a crawler which of 1 900 profiles to come
+        # back to. (Session ids sort chronologically: "<cycle><sitting>".)
+        f"""SELECT '/representatives/' || person_id AS path, ss.date AS lastmod
              FROM person
+             LEFT JOIN (SELECT person_id AS pid, MAX(session_id) AS last_session
+                          FROM speech WHERE person_id IS NOT NULL
+                         GROUP BY person_id) l ON l.pid = person.person_id
+             LEFT JOIN session ss ON ss.id = l.last_session
             WHERE {_people_where(window)}
             ORDER BY is_mp DESC, label
             LIMIT :limit OFFSET :offset""",
@@ -622,8 +634,9 @@ def _llms_txt(base: str, db: sqlite3.Connection) -> str:
         "forrásmegjelölés — érdemes ezzel kezdeni.",
         f"- [Sitemap index]({base}/sitemap.xml): minden tartalmi oldal címe.",
         f"- [robots.txt]({base}/robots.txt): a keresőknek szóló szabályok. Az "
-        "`/api/` útvonalat elzárja a *keresőktől* (nem oldal, nem indexelendő) — "
-        "az API maga nyilvános, és ez a fájl éppen erre irányít.",
+        "`/api/` útvonal nyitva áll (csak a teljes szövegű keresést kérjük "
+        "robotokkal nem hívni); a válaszai nem oldalak, ezért `noindex` "
+        "fejlécet kapnak.",
         "",
         "## Optional",
         "",
@@ -672,10 +685,18 @@ def register(app) -> None:
         lines += [f"Disallow: /*?*{name}=" for name in facets]
         lines += [
             "",
-            "# Not a page: the JSON API. (The chrome-free chart iframes under",
-            "# /embed/ stay crawlable on purpose — they carry their own noindex,",
-            "# which a crawler can only read if it is allowed to fetch them.)",
-            "Disallow: /api/",
+            "# The JSON API is open: the pages are drawn from it, so a crawler that",
+            "# runs JavaScript but may not fetch it sees an error message instead of",
+            "# the page. It is not a search result itself, and says so in its own",
+            "# X-Robots-Tag: noindex. (Likewise the chart iframes under /embed/: they",
+            "# carry a noindex a crawler can only read if it may fetch them.) The",
+            "# second rule outranks the facet rules above, which would otherwise close",
+            "# every API address carrying one of the same parameters.",
+            "Allow: /api/",
+            "Allow: /api/v1/*?*=*",
+            "# …except full-text search, which no indexable page needs and which is",
+            "# the one expensive thing here.",
+            "Disallow: /api/v1/*/search?",
             "",
             f"Sitemap: {base}/sitemap.xml",
             "",

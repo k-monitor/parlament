@@ -1858,27 +1858,28 @@ export default {
   // elküldött — az egyiket módosítva a másikat is kövesd. A „· Parlamonitor”
   // utótagot a kód teszi hozzá.
   pageTitle: {
-    // Böngészőoldalak, útvonalnév szerint (og.py `_ROUTE_CARDS`, a főoldalé ott
-    // `_HOME_TITLE`). Ami nincs itt, az a puszta „Parlamonitor”.
+    // Böngészőoldalak, útvonalnév szerint (og.py `_ROUTE_TITLES`, ami ott nincs,
+    // az `_ROUTE_CARDS`; a főoldalé `_HOME_TITLE`). Ami itt sincs, az a puszta
+    // „Parlamonitor”.
     routes: {
       home: 'Parlamenti felszólalások, szavazások és képviselők',
       about: 'A projektről',
       search: 'Keresés a parlamenti jegyzőkönyvekben',
-      sessions: 'Ülésnapok',
-      representatives: 'Képviselők',
+      sessions: 'Parlamenti ülésnapok és jegyzőkönyvek',
+      representatives: 'Országgyűlési képviselők névsora',
       factions: 'Frakciók',
       advocates: 'Nemzetiségi szószólók',
       speakers: 'Egyéb felszólalók',
       allSpeakers: 'Felszólalók',
       officials: 'Tisztségviselők',
       portfolios: 'Tárcák',
-      committees: 'Bizottságok',
+      committees: 'Az Országgyűlés bizottságai és tagjaik',
       compare: 'Képviselők összehasonlítása',
       lookup: 'Ki a képviselőm?',
-      bills: 'Törvényjavaslatok',
+      bills: 'Benyújtott és folyamatban lévő törvényjavaslatok',
       questionList: 'Kérdések és interpellációk',
-      documents: 'Minden iromány',
-      votes: 'Szavazások',
+      documents: 'Parlamenti irományok',
+      votes: 'Parlamenti szavazások',
       analyses: 'Elemzések',
       cohesion: 'Frakcióelemzés',
       questions: 'Kérdések elemzése',
@@ -1901,7 +1902,7 @@ export default {
     session: 'Országgyűlési ülésnap – {date}',
     sessionUndated: 'Országgyűlési ülésnap',
     portfolio: '{name} – kérdések és irományok',
-    committee: '{name} – tagok és ülések',
+    committee: '{name} tagjai és ülései',
     minutes: '{committee} – jegyzőkönyv',
     meeting: '{committee} – ülés',
     vote: 'Szavazás – {subject}',

@@ -56,7 +56,12 @@ const QUORATE = 'Határozatképes'
 const data = ref(null)
 const list = ref(null)
 // Tab title, as the server's card has it (og.py).
-usePageTitle(() => (data.value?.name ? clipTitle(t('pageTitle.committee', { name: data.value.name })) : ''))
+usePageTitle(() => {
+  const { name, dateStart, dateEnd } = data.value || {}
+  if (!name) return ''
+  const title = t('pageTitle.committee', { name: clipTitle(name, 80) })
+  return dateStart ? `${title} (${dateStart.slice(0, 4)}–${(dateEnd || '').slice(0, 4)})` : title
+})
 const loading = ref(false)
 const error = ref(false)
 const listLoading = ref(false)

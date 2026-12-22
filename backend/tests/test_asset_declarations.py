@@ -124,6 +124,69 @@ def test_update_relinks_when_only_the_people_changed(data_dir, db_path):
     assert person_of("DR. ISMERETLEN ELEK") == "u777"
 
 
+@pytest.mark.parametrize("registry_file_changes", [True, False])
+def test_a_name_the_registry_corrected_brings_the_links_back(
+        data_dir, tmp_path, registry_file_changes):
+    """The registry first published this state secretary misspelled, and the DB kept
+    that name, so neither their declaration nor their committee speech was theirs.
+    The correction must reach a DB in both states: when it arrives in a new
+    registry file, and when it was loaded long ago and ignored (the one-off
+    repair), where no file will change to bring it in."""
+    processed = data_dir / "processed"
+
+    def write_registry(lastname):
+        reg = _officeholders_registry()
+        reg["data"].append({
+            "personID": "v777", "label": f"{lastname} Viktor",
+            "labelFull": f"Dr. {lastname} Viktor", "firstname": "Viktor",
+            "lastname": lastname,
+            "offices": [{"title": "Pénzügyminisztérium államtitkára",
+                         "category": "state-secretary",
+                         "start": "2026-05-14T22:00:00Z", "end": None}]})
+        (processed / "officeholders.json").write_text(
+            json.dumps(reg, ensure_ascii=False))
+
+    declarations = _asset_declarations_registry()
+    declarations["data"][1].update(
+        name="DR. VENDÉG VIKTOR", finalizedAt="2026-06-20T11:48:04",
+        office="Országgyűlési képviselői megbízással nem rendelkező politikai felsővezető")
+    (processed / "asset-declarations.json").write_text(
+        json.dumps(declarations, ensure_ascii=False))
+    write_registry("Vendégh")
+    db = tmp_path / "renamed.db"
+    loader.build_database(data_dir, db)
+
+    def links():
+        c = sqlite3.connect(db)
+        try:
+            return (
+                c.execute("SELECT label, label_full, firstname, lastname FROM person "
+                          "WHERE person_id = 'v777'").fetchone(),
+                c.execute("SELECT person_id FROM asset_declaration "
+                          "WHERE name = 'DR. VENDÉG VIKTOR'").fetchone()[0],
+                c.execute("SELECT person_id FROM committee_speech "
+                          "WHERE name = 'Vendég Viktor'").fetchone()[0])
+        finally:
+            c.close()
+
+    assert links() == (("Vendégh Viktor", "Dr. Vendégh Viktor", "Viktor", "Vendégh"),
+                       None, None)
+
+    write_registry("Vendég")
+    if not registry_file_changes:
+        c = sqlite3.connect(db)
+        c.row_factory = sqlite3.Row
+        loader._write_load_state(c, processed / "officeholders.json")
+        c.execute("UPDATE build_meta SET value = '1' WHERE key = 'link_repairs'")
+        c.commit()
+        c.close()
+
+    assert loader.update_database(data_dir, db) is True
+    assert links() == (("Vendég Viktor", "Dr. Vendég Viktor", "Viktor", "Vendég"),
+                       "v777", "v777")
+    assert loader.update_database(data_dir, db) is False
+
+
 # --- linking ------------------------------------------------------------------
 
 @pytest.fixture

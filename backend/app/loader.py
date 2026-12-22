@@ -638,6 +638,7 @@ def load_advocates(conn: sqlite3.Connection, registry: dict) -> int:
 
 def _load_office_holders_file(conn: sqlite3.Connection, data_dir: Path) -> int:
     """Load ``processed/officeholders.json`` if the scrape has produced one.
+    Returns the number of people whose name it corrected.
 
     Absent on a corpus scraped before this stage existed, which is not an error —
     profiles then fall back to dating an office from its speeches."""
@@ -647,6 +648,34 @@ def _load_office_holders_file(conn: sqlite3.Connection, data_dir: Path) -> int:
                     path.parent)
         return 0
     return load_office_holders(conn, json.loads(path.read_text()))
+
+
+def _correct_registry_name(conn: sqlite3.Connection, rec: dict) -> bool:
+    """Bring a non-MP's stored name in line with the registry's current spelling.
+
+    The registry corrects itself: Hoffman István was first published as
+    "Hoffmann". Declarations and committee minutes are joined to a person by name
+    (REP-18, BIZ-15), so a kept misspelling silently costs a profile both. MPs and
+    advocates are left alone, their rosters own their names. A missing
+    ``label_full`` stays missing: this corrects names, it does not add titles."""
+    label = rec.get("label")
+    if not label:
+        return False
+    full = rec.get("labelFull") or label
+    new = (label, rec.get("firstname"), rec.get("lastname"))
+    row = conn.execute(
+        "SELECT label, firstname, lastname, label_full FROM person "
+        "WHERE person_id = ? AND NOT COALESCE(is_mp, 0) "
+        "AND NOT COALESCE(is_advocate, 0)", (rec["personID"],)).fetchone()
+    if row is None or (tuple(row)[:3] == new and row[3] in (None, full)):
+        return False
+    conn.execute(
+        "UPDATE person SET label = ?, firstname = ?, lastname = ?, "
+        "label_full = CASE WHEN label_full IS NOT NULL THEN ? END "
+        "WHERE person_id = ?", (*new, full, rec["personID"]))
+    logger.info("Office-holder registry renames %s: %s -> %s",
+                rec["personID"], row[3] or row[0], full)
+    return True
 
 
 def load_office_holders(conn: sqlite3.Connection, registry: dict) -> int:
@@ -665,12 +694,17 @@ def load_office_holders(conn: sqlite3.Connection, registry: dict) -> int:
     all-time listing, so leaving them out would silently halve it. Their profile is
     an office history and nothing else, which is what the source says about them.
 
+    A non-MP already in ``person`` takes the registry's current name (see
+    ``_correct_registry_name``). Returns how many did, because rows matched to a
+    person by name have to be matched again after that.
+
     Safe to re-run — it replaces the registry-sourced terms of every person it names
     (ING-4), leaving the roster-sourced ones alone."""
     _ensure_person_office(conn)
+    _ensure_advocate_columns(conn)
     data = registry.get("data", [])
     known = {r[0] for r in conn.execute("SELECT person_id FROM person")}
-    people = terms = added = 0
+    people = terms = added = renamed = 0
     for rec in data:
         pid = rec.get("personID")
         if not pid:
@@ -684,14 +718,16 @@ def load_office_holders(conn: sqlite3.Connection, registry: dict) -> int:
                          "WHERE person_id = ?", (rec.get("labelFull"), pid))
             known.add(pid)
             added += 1
+        elif _correct_registry_name(conn, rec):
+            renamed += 1
         n = _load_person_offices(conn, pid, rec.get("offices"), "registry")
         if n:
             people += 1
             terms += n
     conn.commit()
-    logger.info("Loaded %d office term(s) for %d people (%d new to the corpus)",
-                terms, people, added)
-    return terms
+    logger.info("Loaded %d office term(s) for %d people (%d new to the corpus, "
+                "%d renamed)", terms, people, added, renamed)
+    return renamed
 
 
 # ---------------------------------------------------------------------------
@@ -5989,8 +6025,10 @@ def load_asset_declarations(conn: sqlite3.Connection, registry: dict) -> int:
 # source file will never change again (the archive cycles) — so no incremental
 # update would ever reload them. Bump the version when adding a step: the next
 # `--update` then runs the pass once, even when no processed file moved.
+# v2: non-MP names follow the office-holder registry (`_correct_registry_name`);
+# that step is the registry reload `update_database` does when this is stale.
 _LINK_REPAIRS_KEY = "link_repairs"
-_LINK_REPAIRS_VERSION = "1"
+_LINK_REPAIRS_VERSION = "2"
 
 
 def _link_repairs_stale(conn: sqlite3.Connection) -> bool:
@@ -6541,8 +6579,12 @@ def _update_database(data_dir: str | Path, db_path: str | Path, *,
         # non-MP minister becomes a `person` row the day their first speech lands,
         # and this registry is the only thing that dates their office (REP-2). It is
         # a single small file, so re-reading it costs nothing.
-        if changed["officeholders.json"] or loaded_sessions:
-            _load_office_holders_file(conn, data_dir)
+        if changed["officeholders.json"] or loaded_sessions or repairs_stale:
+            # A corrected name can match committee speakers it did not before, and
+            # their minutes may not change again for weeks (a recess) or ever.
+            if _load_office_holders_file(conn, data_dir):
+                for p in sorted(processed.glob("committee-minutes-*.json")):
+                    load_committee_minutes(conn, json.loads(p.read_text()))
 
         # The Aktuális page (NR-3). Reloaded whenever its file changed, and also
         # when the bill registry did: an order paper links to its irományok by
@@ -6557,7 +6599,7 @@ def _update_database(data_dir: str | Path, db_path: str | Path, *,
         # office-holder refresh), and the link is a match against who is there.
         if changed["asset-declarations.json"]:
             _load_asset_declarations_file(conn, data_dir)
-        elif ((loaded_sessions or changed["representatives-*.json"]
+        elif ((loaded_sessions or repairs_stale or changed["representatives-*.json"]
                or changed["advocates-*.json"] or changed["officeholders.json"])
               and _table_exists(conn, "asset_declaration")):
             _link_asset_declarations(conn)

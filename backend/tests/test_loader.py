@@ -210,6 +210,30 @@ def test_office_terms_are_per_source_so_a_reload_keeps_the_other(db_path):
     c.close()
 
 
+def test_the_registry_renames_only_people_no_roster_names(db_path):
+    """The office-holder registry owns a non-MP's name; an MP's and an advocate's
+    come from their rosters. A full name nobody supplied is not filled in."""
+    c = loader.connect(db_path)
+    c.execute("INSERT INTO person(person_id, label, is_mp) VALUES ('m1','Régi Miniszter',0)")
+    c.execute("INSERT INTO person(person_id, label, is_mp, is_advocate) "
+              "VALUES ('a1','Régi Szószóló',0,1)")
+    before = c.execute("SELECT label FROM person WHERE person_id='k001'").fetchone()[0]
+    registry = {"data": [
+        {"personID": pid, "label": "Új Név", "labelFull": "Dr. Új Név",
+         "firstname": "Név", "lastname": "Új", "offices": []}
+        for pid in ("m1", "a1", "k001")]}
+
+    assert loader.load_office_holders(c, registry) == 1
+    names = {r[0]: tuple(r)[1:] for r in c.execute(
+        "SELECT person_id, label, label_full FROM person "
+        "WHERE person_id IN ('m1','a1','k001')")}
+    assert names["m1"] == ("Új Név", None)
+    assert names["a1"][0] == "Régi Szószóló"
+    assert names["k001"][0] == before
+    assert loader.load_office_holders(c, registry) == 0     # nothing left to correct
+    c.close()
+
+
 def test_wire_nonmp_photos(db_path, tmp_path):
     """A non-MP speaker's downloaded portrait (`<pid>.jpg` on disk) is wired onto
     their profile; an MP's roster photo and a non-MP with no file are untouched."""

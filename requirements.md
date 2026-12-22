@@ -2302,7 +2302,9 @@ to decide and the coming sitting).
     filing date), and by holding it around the filing date. Anything else stays
     **unlinked and still listed**: a filer the corpus does not know yet is no
     reason to hide a declaration the House published. Links are re-derived
-    whenever the people change.
+    whenever the people change, and a non-MP's name follows the office-holder
+    registry's current spelling (REP-11), so a name the House later corrects
+    does not keep its holder's declaration unlinked.
   - Biography, like REP-13: **not cycle-scoped**, listed with the adatlap's
     declarations in one list, newest first.
 

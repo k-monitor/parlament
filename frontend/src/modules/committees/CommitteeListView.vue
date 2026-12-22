@@ -18,6 +18,7 @@ import { store, loadMeta, currentCycleLabel } from '../../store.js'
 import { formatSpeakingTime } from '../../format.js'
 import { createSearchClicks } from '../../lib/searchClicks.js'
 import StateBlock from '../../components/StateBlock.vue'
+import ArchiveLinks from '../../components/ArchiveLinks.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -302,6 +303,7 @@ onUnmounted(() => clearTimeout(searchTimer))
         <p class="small muted">{{ $t('committees.methodology') }}</p>
       </details>
     </div>
+    <ArchiveLinks />
   </StateBlock>
 </template>
 

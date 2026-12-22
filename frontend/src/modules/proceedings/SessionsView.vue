@@ -18,6 +18,7 @@ import { api } from '../../api.js'
 import { store, loadMeta } from '../../store.js'
 import { formatDate, formatSpeakingTime } from '../../format.js'
 import StateBlock from '../../components/StateBlock.vue'
+import ArchiveLinks from '../../components/ArchiveLinks.vue'
 import CommitteeAgendaPreview from '../../components/CommitteeAgendaPreview.vue'
 import Pagination from '../../components/Pagination.vue'
 
@@ -314,6 +315,7 @@ onBeforeUnmount(() => {
       </router-link>
     </div>
     <Pagination v-if="data" :page="page" :total-pages="totalPages" @goto="gotoPage" />
+    <ArchiveLinks />
   </StateBlock>
 
   <!-- One preview for the committee list; the card being hovered drives it. -->

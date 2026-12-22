@@ -20,7 +20,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import parlacap, readability, seo
+from . import archive, parlacap, readability, seo
 from .analytics import RESERVED_PARAMS, SOURCES, search_analytics
 from .caching import CacheControlMiddleware
 from .config import settings
@@ -91,6 +91,8 @@ app.add_middleware(CacheControlMiddleware)
 _MODULES = [m for m in load_modules() if settings.module_enabled(m.name)]
 for spec in _MODULES:
     app.include_router(spec.router, prefix=API_PREFIX)
+# The archive (SEO-11) spans the modules, listing whichever of them are enabled.
+app.include_router(archive.router, prefix=API_PREFIX)
 
 # robots.txt + the XML sitemaps (SEO-1/SEO-3). Registered here, ahead of the SPA
 # mount below: they carry a file extension, so the static handler would 404 them

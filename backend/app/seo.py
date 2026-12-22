@@ -2,10 +2,10 @@
 (SEO-1…SEO-4, SEO-7).
 
 The site is a client-rendered SPA over ~260 000 content pages (every speech,
-sitting day, MP, iromány and vote). Nothing links to most of them from a
-crawlable index — the browse pages paginate through an API — so **discovery has
-to come from a sitemap**, and the crawl budget has to be spent on content pages
-rather than on the filter permutations of the browse pages.
+sitting day, MP, iromány and vote). The browse pages paginate through an API, so
+**discovery has to come from a sitemap** (and from the archive's complete lists, see
+archive.py), and the crawl budget has to be spent on content pages rather than on the
+filter permutations of the browse pages.
 
 Three routes do that:
 
@@ -37,8 +37,10 @@ from xml.sax.saxutils import escape
 from fastapi import Depends, Request
 from fastapi.responses import PlainTextResponse, Response
 
+from . import archive
 from .config import settings
 from .db import get_db, period_and, period_sql
+from .publication import hu_int as _hu_int
 
 logger = logging.getLogger(__name__)
 
@@ -122,6 +124,8 @@ STATIC_PATHS: tuple[tuple[str, str | tuple[str, ...] | None], ...] = (
     # proceedings but never ran the classification pass serves the page's "not
     # classified" state, exactly as an unbuilt interjection table does.
     ("/analyses/topics", "proceedings"),
+    # Archívum (SEO-11): the way from here to every item there is, cycle by cycle.
+    ("/archive", archive.MODULES),
 )
 
 
@@ -489,11 +493,6 @@ def _pages(count: int) -> int:
 # the site itself does not show is the one failure mode this file can cause.
 
 
-def _hu_int(n: int) -> str:
-    """A figure the way the site writes it: 2 582, not 2,582."""
-    return f"{n:,}".replace(",", "\u00a0")
-
-
 def _llms_coverage(db: sqlite3.Connection) -> list[str]:
     """What this deployment actually holds, in figures.
 
@@ -571,7 +570,12 @@ def _llms_browse(base: str) -> list[str]:
 def _llms_patterns() -> list[str]:
     """The shape of a detail URL in each mounted section — what a model needs to
     build a link to a specific speech or vote, rather than guessing one."""
-    return [f"- `{s.pattern}` — {s.blurb}" for s in _enabled_sections()]
+    return [f"- `{s.pattern}` — {s.blurb}" for s in _enabled_sections()] + [
+        "- `/archive/{lista}/{ciklus}` — Egy ciklus teljes listája egy oldalon, minden "
+        "tételhez linkkel (complete list for one term). A listák: "
+        + ", ".join(f"`{k.kind}`" for k in archive.KINDS
+                    if settings.module_enabled(k.module))
+        + ". A hosszabbak hónapokra bontva: `/archive/{lista}/{ciklus}/{éééé-hh}`."]
 
 
 def _llms_txt(base: str, db: sqlite3.Connection) -> str:
@@ -752,7 +756,7 @@ def register(app) -> None:
             counts = _section_counts(db)
             out = ['<?xml version="1.0" encoding="UTF-8"?>',
                    '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">']
-            for name in ["core"] + [s.name for s in _enabled_sections()]:
+            for name in ["core", "archive"] + [s.name for s in _enabled_sections()]:
                 for page in range(1, _pages(counts.get(name, 0)) + 1):
                     out.append("<sitemap><loc>"
                                + _loc(base, f"/sitemap-{name}-{page}.xml")
@@ -777,6 +781,12 @@ def register(app) -> None:
                 return Response(status_code=404)
             rows = [(p, None) for p in _enabled_static()]
             return _xml(_urlset(base, rows))
+
+        if name == "archive":
+            if page != 1:
+                return Response(status_code=404)
+            return _xml(_cached(db, f"archive:{base}", lambda: _urlset(
+                base, [(p, None) for p in archive.paths(db)])))
 
         section = next((s for s in _enabled_sections() if s.name == name), None)
         if section is None:

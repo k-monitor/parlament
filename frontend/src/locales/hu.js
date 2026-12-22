@@ -1885,6 +1885,7 @@ export default {
       questions: 'Kérdések elemzése',
       topics: 'Miről szól a Parlament?',
       interjections: 'Közbeszólások',
+      archive: 'Parlamenti archívum ciklusonként',
       // A két településoldalnak nincs kártyája az og.py-ban (nincsenek az
       // indexben), így ezek csak itt élnek.
       settlements: 'Települések',
@@ -1947,6 +1948,55 @@ export default {
     moreOptionsButton: 'További támogatási lehetőségek',
     footer: 'Támogatás',
     close: 'Bezárás',
+  },
+  // Archívum (SEO-11). A `kinds` szövegei az archive.py `KINDS` másai (cím, rövid
+  // név, bevezető); az egyezést teszt őrzi (test_archive.py).
+  archive: {
+    title: 'Archívum',
+    lead: 'Az Országgyűlés teljes nyilvános anyaga ciklusonként: ülésnapok, képviselők, bizottságok, törvényjavaslatok, irományok és szavazások.',
+    total: 'Összesen: {n}.',
+    byCycle: '{name} ciklusonként',
+    otherLists: 'A {years} ciklus többi listája',
+    undated: 'Dátum nélkül',
+    notFound: 'Nincs ilyen lista az archívumban.',
+    groups: { members: 'Képviselők', advocates: 'Nemzetiségi szószólók', speakers: 'Egyéb felszólalók' },
+    kinds: {
+      sessions: {
+        name: 'Ülésnapok',
+        title: 'Parlamenti ülésnapok',
+        lead: 'A ciklus összes ülésnapja. Mindegyik oldalán ott a nap jegyzőkönyve felszólalásokra bontva.',
+      },
+      representatives: {
+        name: 'Képviselők',
+        title: 'Országgyűlési képviselők',
+        lead: 'A ciklus képviselői, nemzetiségi szószólói, és mindenki más, aki felszólalt: miniszterek, államtitkárok, meghívottak.',
+      },
+      committees: {
+        name: 'Bizottságok',
+        title: 'Az Országgyűlés bizottságai',
+        lead: 'A ciklus bizottságai. Mindegyik oldalán ott vannak a tagjai, az ülései és az általa tárgyalt irományok.',
+      },
+      'committee-meetings': {
+        name: 'Bizottsági jegyzőkönyvek',
+        title: 'Bizottsági ülések jegyzőkönyvei',
+        lead: 'A ciklus bizottsági ülései, amelyeknek olvasható a jegyzőkönyve.',
+      },
+      bills: {
+        name: 'Törvényjavaslatok',
+        title: 'Törvényjavaslatok',
+        lead: 'A ciklusban benyújtott összes törvényjavaslat, a sorsával együtt.',
+      },
+      documents: {
+        name: 'Egyéb irományok',
+        title: 'Parlamenti irományok',
+        lead: 'Kérdések, interpellációk, határozati javaslatok, beszámolók és minden más iromány. A törvényjavaslatoknak külön listájuk van.',
+      },
+      votes: {
+        name: 'Szavazások',
+        title: 'Parlamenti szavazások',
+        lead: 'Az Országgyűlés szavazásai, az eredménnyel és a szavazatokkal (igen–nem–tartózkodás).',
+      },
+    },
   },
   footer: {
     aboutHeading: 'Parlamonitor',

@@ -1697,7 +1697,7 @@ files to maintain, nothing to regenerate after a sync:
 | URL | What it is |
 | --- | --- |
 | `/robots.txt` | Opens the content pages and the API they are drawn from (which answers `X-Robots-Tag: noindex`), closes the faceted browse URLs (`?person=`, `?sponsor=`, …) and full-text search, limits the bulk AI crawlers (`seo.BULK_CRAWLERS`) to the pages themselves, and names the sitemap. |
-| `/sitemap.xml` | Sitemap **index** over `/sitemap-<section>-<n>.xml` (core, sessions, speeches, representatives, bills, documents, votes) — ~260 000 URLs in ≤25 000-URL files. |
+| `/sitemap.xml` | Sitemap **index** over `/sitemap-<section>-<n>.xml` (core, archive, sessions, speeches, representatives, bills, documents, portfolios, committees, committee-minutes, votes) — ~260 000 URLs in ≤25 000-URL files. |
 
 `PARLAMONITOR_SITE_URL` (set above) is what makes the URLs inside them absolute
 and on the right host — **without it they are built from whatever `Host` the

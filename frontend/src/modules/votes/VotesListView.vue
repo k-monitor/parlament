@@ -8,6 +8,7 @@ import { api } from '../../api.js'
 import { store, loadMeta } from '../../store.js'
 import { createSearchClicks } from '../../lib/searchClicks.js'
 import StateBlock from '../../components/StateBlock.vue'
+import ArchiveLinks from '../../components/ArchiveLinks.vue'
 import Pagination from '../../components/Pagination.vue'
 import VoteCard from '../../components/VoteCard.vue'
 import { ANALYSIS_BY_ROUTE, analysisAvailable } from '../analyses/registry.js'
@@ -271,6 +272,7 @@ onUnmounted(() => clearTimeout(searchTimer))
       </ul>
       <Pagination :page="page" :total-pages="totalPages" @goto="gotoPage" />
     </div>
+    <ArchiveLinks />
   </StateBlock>
 </template>
 

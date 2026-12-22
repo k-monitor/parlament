@@ -39,11 +39,12 @@ import sqlite3
 from fastapi import Depends, Request
 from fastapi.responses import HTMLResponse
 
+from . import archive
 from .config import settings
 from .db import get_db, open_connection, period_and, period_in_scope
 # The Hungarian long date is shared with the API and the Bluesky announcer, so the
 # three describe the same day the same way (app/publication.py).
-from .publication import hu_date as _hu_date
+from .publication import hu_date as _hu_date, hu_int as _hu_int
 from .query_cache import cached_aggregate
 
 # --- app-shell loading ------------------------------------------------------
@@ -376,6 +377,11 @@ _ROUTE_CARDS: dict[str, tuple[str, str]] = {
         "Az Országgyűlés napirendje szakpolitikai témák szerint: miről beszélnek "
         "a plenáris ülésen, mi kerül be irományként, és melyik frakció mivel "
         "foglalkozik."),
+    # Archívum (SEO-11): the hub of the by-cycle lists (archive.py).
+    "/archive": (
+        "Archívum",
+        "Az Országgyűlés teljes nyilvános anyaga ciklusonként: ülésnapok, képviselők, "
+        "bizottságok, törvényjavaslatok, irományok és szavazások."),
 }
 
 # The <title> of a browse page whose name is one word on its tab. "Bizottságok" is
@@ -391,6 +397,7 @@ _ROUTE_TITLES: dict[str, str] = {
     "/representatives/committees": "Az Országgyűlés bizottságai és tagjaik",
     "/sessions": "Parlamenti ülésnapok és jegyzőkönyvek",
     "/votes": "Parlamenti szavazások",
+    "/archive": "Parlamenti archívum ciklusonként",
 }
 
 # Which browse page an iromány belongs on, by fotipus — the breadcrumb parent of
@@ -408,7 +415,7 @@ _BROWSE_PARENT: dict[str, tuple[str, str]] = {
 # 404 view, which must not be indexed as a real page (a 200-with-"not found"
 # body is the "Soft 404" Search Console reports).
 _KNOWN_PREFIXES = ("/proceedings/", "/representatives/", "/sessions/",
-                   "/bills/", "/documents/", "/votes/", "/embed/")
+                   "/bills/", "/documents/", "/votes/", "/archive/", "/embed/")
 
 
 def _published_time(value: str | None) -> list[tuple[str, str]]:
@@ -599,7 +606,19 @@ def _browse_rows(db: sqlite3.Connection, route: str) -> list[tuple[str, str, str
                           JOIN person p ON p.person_id = m.person_id
                           LEFT JOIN faction f ON f.id = m.faction_id
                          WHERE m.period_number = {latest} AND {who}
-                         GROUP BY p.person_id ORDER BY p.label""")]
+                         GROUP BY p.person_id ORDER BY fold(p.label)""")]
+    if route == "/representatives/speakers":
+        return [(f"/representatives/{r['person_id']}", r["label"], "")
+                for r in db.execute(
+                    f"""SELECT p.person_id, p.label
+                          FROM person_stats s
+                          JOIN person p ON p.person_id = s.person_id
+                         WHERE s.period_number = {latest} AND s.speech_count > 0
+                           AND NOT EXISTS (
+                               SELECT 1 FROM membership m
+                                WHERE m.person_id = s.person_id
+                                  AND m.period_number = s.period_number)
+                         ORDER BY fold(p.label)""")]
     if route == "/representatives/portfolios":
         return [(f"/representatives/portfolios/{r['slug']}", r["name"], "")
                 for r in db.execute("SELECT slug, name FROM portfolio ORDER BY ord")]
@@ -663,10 +682,12 @@ def _browse_list(route: str) -> str:
     def compute() -> str:
         conn = open_connection()
         try:
+            if route == "/archive":
+                return _archive_hub(archive.index(conn))
             rows = _browse_rows(conn, route)
+            return (_items(rows) if rows else "") + _archive_links(conn, route)
         finally:
             conn.close()
-        return _items(rows) if rows else ""
 
     try:
         return cached_aggregate(f"browse_list:{route}", settings.site_periods, compute)
@@ -686,6 +707,78 @@ def _browse_body(title: str, description: str, listing: str = "") -> str:
         if path in _ROUTE_CARDS and static_enabled(module)]
     nav = "<nav><ul>" + "".join(items) + "</ul></nav>" if items else ""
     return _wrap(f"<h1>{_esc(title)}</h1><p>{_esc(description)}</p>{listing}{nav}")
+
+
+def _inline_links(pairs) -> str:
+    """`(path, label)` pairs on one line."""
+    return "<p>" + " · ".join(_link(path, label) for path, label in pairs) + "</p>"
+
+
+def _archive_hub(entries: list[dict]) -> str:
+    """What the archive holds: each kind of list, cycle by cycle (SEO-11)."""
+    return "".join(
+        f"<h2>{_esc(archive.spec(e['kind']).name)}</h2>"
+        + _counted((c["path"], c["years"], c["count"]) for c in e["cycles"])
+        for e in entries)
+
+
+def _archive_links(db: sqlite3.Connection, route: str) -> str:
+    """Under a browse page's newest rows, the way to all the others: the same thing
+    listed in full for every cycle."""
+    return "".join(
+        f"<h2>{_esc(archive.spec(e['kind']).name)} ciklusonként</h2>"
+        + _inline_links((c["path"], c["years"]) for c in e["cycles"])
+        for e in archive.index(db) if e["browse"] == route)
+
+
+# The heading over a category of people; every other list is grouped by year.
+_ARCHIVE_GROUPS = {
+    "members": "Képviselők",
+    "advocates": "Nemzetiségi szószólók",
+    "speakers": "Egyéb felszólalók",
+    None: "Dátum nélkül",
+}
+
+
+def _counted(rows) -> str:
+    """`(path, label, count)` rows as a list of links, each with how many there are."""
+    return "<ul>" + "".join(
+        f"<li>{_link(path, label)} ({_hu_int(n)})</li>" for path, label, n in rows
+    ) + "</ul>"
+
+
+def _archive_body(p: dict, title: str) -> str:
+    """One archive page in full. A row's link says what the item is; a sitting day has
+    no name but its date."""
+    kind = archive.spec(p["kind"])
+    out = ["<p>", _link("/archive", "Archívum")]
+    if p["month"]:
+        out += [" › ", _link(archive.path_of(p["kind"], p["cycle"]),
+                             f"{kind.name} ({p['years']})")]
+    out += ["</p>", f"<h1>{_esc(title)}</h1><p>{_esc(kind.lead)} "
+                    f"Összesen: {_hu_int(p['total'])}.</p>"]
+    for g in p["groups"]:
+        if not p["month"]:
+            out.append(f"<h2>{_esc(_ARCHIVE_GROUPS.get(g['key'], g['key']))}</h2>")
+        if g.get("months"):
+            out.append(_counted((m["path"], archive.month_name(m["month"]), m["count"])
+                                for m in g["months"]))
+        if g.get("rows"):
+            out.append(_items(
+                (r["path"], r.get("label") or _hu_date(r.get("date")),
+                 ", ".join(x for x in (_hu_date(r.get("date")) if r.get("label")
+                                       else "", r.get("note")) if x))
+                for r in g["rows"]))
+    if p["previous"] or p["next"]:
+        out.append(_inline_links(
+            (archive.path_of(p["kind"], p["cycle"], m), archive.month_name(m))
+            for m in (p["previous"], p["next"]) if m))
+    out.append(f"<h2>{_esc(kind.name)} ciklusonként</h2>"
+               + _inline_links((c["path"], c["years"]) for c in p["cycles"]))
+    out.append(f"<h2>A {_esc(p['years'])} ciklus többi listája</h2>" + _inline_links(
+        (k["path"], archive.spec(k["kind"]).name) for k in p["kinds"]
+        if k["kind"] != p["kind"]))
+    return _wrap("".join(out))
 
 
 def _photo(uri: str | None, name: str) -> str:
@@ -1724,3 +1817,38 @@ def register(app) -> None:
                 body=_vote_body(v, subjects, _truncate(title, 120)))
         except sqlite3.Error:
             return plain(request)
+
+    @app.get("/archive/{kind}", response_class=HTMLResponse, include_in_schema=False)
+    def share_archive_kind(kind: str, request: Request):
+        """Not a page: a list always belongs to a cycle."""
+        return _missing(request)
+
+    @app.get("/archive/{kind}/{cycle}", response_class=HTMLResponse,
+             include_in_schema=False)
+    @app.get("/archive/{kind}/{cycle}/{month}", response_class=HTMLResponse,
+             include_in_schema=False)
+    def share_archive(kind: str, cycle: str, request: Request,
+                      month: str | None = None,
+                      db: sqlite3.Connection = Depends(get_db)):
+        """One archive list (SEO-11). Its hub, `/archive`, is a browse page like the
+        others and served as one (`plain`)."""
+        try:
+            p = archive.page(db, kind, cycle, month)
+        except sqlite3.Error:
+            return plain(request)
+        if p is None:
+            return _missing(request)
+        title = archive.heading(p)
+        trail = [("Parlamonitor", "/"), ("Archívum", "/archive")]
+        if month:
+            trail += [(f"{archive.spec(kind).name} ({p['years']})",
+                       archive.path_of(kind, p["cycle"])),
+                      (archive.month_name(month), p["canonical"])]
+        else:
+            trail.append((f"{archive.spec(kind).name} ({p['years']})", p["canonical"]))
+        return render(
+            request, title=title,
+            description=_truncate(f"{title}. {archive.spec(kind).lead} "
+                                  f"Összesen: {_hu_int(p['total'])}."),
+            url_path=p["canonical"], jsonld=[_breadcrumbs(request, trail)],
+            body=_archive_body(p, title))

@@ -4386,6 +4386,17 @@ also states it outright (SEO-7).
   every page that imports it.
 - **SEO-10 (SHOULD).** Content does not move once shown (**CLS below 0.1** on the
   home page and every detail page).
+- **SEO-11 (MUST).** Every sitting day, person, committee, committee sitting, iromány
+  and vote the sitemap offers is also **linked from a page of the site**: the archive
+  (`/archive`, `/archive/<kind>/<cycle>`), one complete list per kind and electoral
+  cycle, by month (`/archive/<kind>/<cycle>/<yyyy-mm>`) where a cycle runs to
+  thousands. The browse pages show the newest fifty and page on by script, so an older
+  item was known to a search engine from the sitemap alone, and 395 000 of them sat at
+  "discovered, not indexed" (December 2026). The cycle is in the address, never the
+  global scope; the served HTML and the page drawn over it come from one builder
+  (`archive.py`); and where a browse page already lists the whole newest cycle
+  (members, committees), that page is the list and the archive address canonicalises
+  to it.
 
 ### 8.7 Social announcements (Bluesky)
 

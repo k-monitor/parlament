@@ -10,6 +10,7 @@ import { store, loadMeta } from '../../store.js'
 import { formatDate } from '../../format.js'
 import { createSearchClicks } from '../../lib/searchClicks.js'
 import StateBlock from '../../components/StateBlock.vue'
+import ArchiveLinks from '../../components/ArchiveLinks.vue'
 import FactionBadge from '../../components/FactionBadge.vue'
 import TopicBadge from '../../components/TopicBadge.vue'
 import MultiSelect from '../../components/MultiSelect.vue'
@@ -269,6 +270,7 @@ onUnmounted(() => clearTimeout(t))
       </ul>
       <Pagination :page="page" :total-pages="totalPages" @goto="gotoPage" />
     </div>
+    <ArchiveLinks />
   </StateBlock>
 </template>
 

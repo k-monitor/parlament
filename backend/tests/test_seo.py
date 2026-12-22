@@ -141,8 +141,8 @@ def test_sitemap_index_lists_a_child_per_section(seo_client):
     assert r.headers["content-type"].startswith("application/xml")
     locs = _locs(r.text)
     names = {re.search(r"/sitemap-(.+)-\d+\.xml$", loc).group(1) for loc in locs}
-    assert names == {"core", "sessions", "speeches", "representatives",
-                     "bills", "documents", "portfolios", "committees",
+    assert names == {"core", "archive", "sessions", "speeches",
+                     "representatives", "bills", "documents", "portfolios", "committees",
                      "committee-minutes", "votes"}
     assert all(loc.startswith("https://parlamonitor.k-monitor.hu/") for loc in locs)
 

@@ -11,6 +11,9 @@ import { computed } from 'vue'
 const props = defineProps({
   segments: { type: Array, default: () => [] },
   caption: { type: String, default: '' },
+  // When false the caption still labels the chart for assistive tech but isn't
+  // shown as a visible figcaption (the parent provides its own heading).
+  showCaption: { type: Boolean, default: true },
   // Small label rendered under the total in the pie's centre (e.g. "vote").
   totalLabel: { type: String, default: '' },
   // Extra legend rows [{ key?, label, value, color }] shown below a divider but
@@ -64,7 +67,7 @@ function fmtPct(v) {
 
 <template>
   <figure v-if="total > 0" class="pie" style="margin:0;">
-    <figcaption v-if="caption" class="small soft" style="margin-bottom:.6rem;">{{ caption }}</figcaption>
+    <figcaption v-if="caption && showCaption" class="small soft" style="margin-bottom:.6rem;">{{ caption }}</figcaption>
 
     <div class="pie-wrap">
       <svg viewBox="0 0 120 120" class="pie-svg" role="img" :aria-label="caption">

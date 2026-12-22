@@ -55,6 +55,18 @@ MIN_SENTENCES = 3
 # Sitemaps change only when the DB is rebuilt (every sync interval at most), and
 # a crawler re-reads them rarely. Cache them hard at the edge.
 SITEMAP_CACHE_CONTROL = "public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800"
+# AI crawlers that take the corpus wholesale, by robots.txt token. On 2026-12-22 the
+# two made 843 000 of the site's 904 000 daily requests, a large share of them for
+# scripts and styles, and one that runs those scripts would now call the API from
+# every page as well. A crawler obeys only the most specific group naming it, so
+# robots.txt repeats the general rules for these. With the scripts closed the page
+# they read is the HTML as served (og.py), which holds a speech, vote or iromány in
+# full and a committee sitting's agenda and speakers. Not here on purpose: search engines
+# (Googlebot, Bingbot, …) judge a page as rendered and need its scripts, and
+# ChatGPT's search and on-demand fetchers (OAI-SearchBot, ChatGPT-User) are the ones
+# that send readers.
+BULK_CRAWLERS = ("GPTBot", "Epochal-Search")
+
 ROBOTS_CACHE_CONTROL = "public, max-age=3600, s-maxage=86400"
 
 
@@ -673,6 +685,7 @@ def register(app) -> None:
         # leaves the budget for the corpus.
         facets = ("q", "sponsor", "person", "value", "faction", "status", "type",
                   "sort", "offset", "page", "from", "to")
+        closed = [f"Disallow: /*?*{name}=" for name in facets]
         lines = [
             "# Parlamonitor — civic-tech mirror of the Hungarian National Assembly's",
             "# public proceedings. Source: parlament.hu.",
@@ -681,9 +694,7 @@ def register(app) -> None:
             "",
             "# Filter/pagination permutations of the browse pages: same content as the",
             "# clean URL they canonicalise to, and effectively unbounded in number.",
-        ]
-        lines += [f"Disallow: /*?*{name}=" for name in facets]
-        lines += [
+            *closed,
             "",
             "# The JSON API is open: the pages are drawn from it, so a crawler that",
             "# runs JavaScript but may not fetch it sees an error message instead of",
@@ -697,6 +708,15 @@ def register(app) -> None:
             "# …except full-text search, which no indexable page needs and which is",
             "# the one expensive thing here.",
             "Disallow: /api/v1/*/search?",
+            "",
+            "# Crawlers reading the whole corpus for an AI index or a model. Every page",
+            "# is open to them and carries its text in the HTML as served; what is",
+            "# closed is the application around it, a dozen more requests per page.",
+            *[f"User-agent: {name}" for name in BULK_CRAWLERS],
+            "Allow: /",
+            *closed,
+            "Disallow: /assets/",
+            "Disallow: /api/",
             "",
             f"Sitemap: {base}/sitemap.xml",
             "",

@@ -4333,7 +4333,11 @@ also states it outright (SEO-7).
   derived from what is on it: a speech by its speaker, **agenda item** and day (a
   member speaks several times a day), quoted by its first sentence that says
   something rather than by its greeting; a profile by name, faction and role, with
-  the name's title ("Dr.") and a figure that carries its cycle. The SPA writes the
+  the name's title ("Dr."), a figure that carries its cycle, and whether it holds
+  their **CV and degrees** (named, never quoted); a committee by **its members and
+  its years**, since the same body returns in every cycle. A browse page's title says
+  whose list it is ("Benyújtott és folyamatban lévő törvényjavaslatok") while its
+  heading and the links to it keep the short name. The SPA writes the
   same titles. Faceted/parameterised browse URLs are closed off in
   `robots.txt` so the crawl budget is spent on content pages.
 - **SEO-4 (MUST).** A URL that resolves to nothing answers **404** (with the app
@@ -4371,7 +4375,11 @@ also states it outright (SEO-7).
   Every page is drawn from it, so with `/api/` closed in `robots.txt` a search
   engine that runs JavaScript saw one identical error message at every address and
   filed 104 000 pages as duplicates of each other (December 2026). API responses
-  carry `X-Robots-Tag: noindex` instead: fetchable, but not results.
+  carry `X-Robots-Tag: noindex` instead: fetchable, but not results. The exception is
+  a crawler that takes the whole corpus for an AI index or a model (`GPTBot`,
+  `Epochal-Search`: 93% of all requests on 2026-12-22). It may read every page, whose
+  text is in the HTML as served (SEO-6), but not `/assets/` or `/api/`. Search engines
+  and the fetchers that act for a reader MUST NOT be put in that group.
 - **SEO-9 (MUST).** An **error is never cacheable** (`no-store`), and a bundle of a
   recent build stays available after the next one is deployed. A 404 for one
   script, asked for in the middle of a blue-green swap and held at the edge, blanks

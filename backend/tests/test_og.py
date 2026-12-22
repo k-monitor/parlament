@@ -8,6 +8,7 @@ minimal app-shell and assert the injected `<head>` metadata.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 
 import pytest
@@ -341,8 +342,9 @@ def test_every_browse_card_has_a_title_of_its_own(spa_client):
     Google files as "Duplicate, Google chose a different canonical" and indexes
     neither of. The near-miss this guards is the pair about questions — the
     browse list (`/bills/questions`) and the Sankey (`/analyses/questions`)."""
-    from app.og import _ROUTE_CARDS
-    titles = [t for t, _ in _ROUTE_CARDS.values()]
+    from app.og import _ROUTE_CARDS, _ROUTE_TITLES
+    assert set(_ROUTE_TITLES) <= set(_ROUTE_CARDS)
+    titles = [_ROUTE_TITLES.get(path, t) for path, (t, _) in _ROUTE_CARDS.items()]
     assert len(titles) == len(set(titles)), \
         sorted(t for t in titles if titles.count(t) > 1)
     assert _meta(spa_client.get("/analyses/questions").text)["og:title"] \
@@ -517,7 +519,7 @@ def test_home_and_list_routes_get_default_card(spa_client):
     # a site whose every page is titled "Parlamonitor" gives a search engine
     # nothing to tell its pages apart by (§SEO-2).
     m2 = _meta(client.get("/representatives").text)
-    assert m2["og:title"] == "Képviselők · Parlamonitor"
+    assert m2["og:title"] == "Országgyűlési képviselők névsora · Parlamonitor"
     assert m2["og:image"].endswith("/og-image.png")
     assert m2["og:url"] == "https://parlamonitor.k-monitor.hu/representatives"
 
@@ -566,6 +568,25 @@ def test_committee_page_has_its_own_share_card(og_client):
     assert "Kovács Béla" in html
     # …and a plain label where they are not (SCR-5).
     assert "Külső Elek" in html
+
+
+def test_a_committee_is_titled_by_its_members_and_its_cycle(og_client, conn):
+    """"… bizottság tagjai" is what is searched for, and the same committee exists
+    in every cycle: without the years its pages are titled alike."""
+    conn.execute("UPDATE committee SET date_start = '2018-05-08', "
+                 "date_end = '2022-05-01' WHERE id = 'biz-1'")
+    conn.commit()
+    m = _meta(og_client.get("/representatives/committees/biz-1").text)
+    assert m["og:title"] == ("Költségvetési Bizottság tagjai és ülései (2018–2022)"
+                             " · Parlamonitor")
+    # The names are the answer, so they are in the description too.
+    assert "Tagjai: " in m["og:description"] and "Külső Elek" in m["og:description"]
+    # A name of any length leaves room for the years.
+    conn.execute("UPDATE committee SET name = ?, date_end = NULL WHERE id = 'biz-1'",
+                 ("Nagyon hosszú nevű albizottság " * 8,))
+    conn.commit()
+    title = _meta(og_client.get("/representatives/committees/biz-1").text)["og:title"]
+    assert title.endswith("… tagjai és ülései (2018–) · Parlamonitor")
 
 
 def test_committee_card_carries_a_breadcrumb_to_the_list(og_client):
@@ -720,6 +741,46 @@ def test_a_profile_figure_is_the_one_the_profile_shows(og_client, conn):
                        "WHERE period_number = 43 AND speech_count > 0").fetchone()
     description = _meta(og_client.get(f"/representatives/{row[0]}").text)["og:description"]
     assert f"{row[1]} felszólalás a 2026– ciklusban" in description
+
+
+def test_a_profile_carries_the_cv_it_is_searched_for(og_client, conn):
+    """A name is typed in with "önéletrajz" more than with anything else but the
+    party. The card says the page has one only when it does."""
+    conn.execute("UPDATE person SET cv_url = NULL, education_json = NULL "
+                 "WHERE person_id = 'k001'")
+    conn.commit()
+    before = og_client.get("/representatives/k001").text
+    assert "önéletrajz" not in _meta(before)["og:description"]
+    conn.execute(
+        "UPDATE person SET cv_url = 'https://www.parlament.hu/kepv/k001.pdf', "
+        "education_json = ?, offices_json = ? WHERE person_id = 'k001'",
+        (json.dumps([{"degree": "jogász", "institution": "ELTE", "year": 2001}]),
+         json.dumps([{"title": "az Országgyűlés jegyzője",
+                      "start": "2018-05-08T10:00:00Z", "end": None}])))
+    conn.commit()
+    html = og_client.get("/representatives/k001").text
+    description = _meta(html)["og:description"]
+    assert "önéletrajz, végzettség, " in description
+    # Which paper a search result shows about somebody is not ours to pick.
+    assert "jogász" not in description
+    body = html[html.index('<div id="app">'):]
+    assert "<h2>Önéletrajz és végzettség</h2>" in body
+    assert 'href="https://www.parlament.hu/kepv/k001.pdf"' in body
+    assert "<li>jogász, ELTE, 2001</li>" in body
+    assert "<li>az Országgyűlés jegyzője (2018–)</li>" in body
+
+
+def test_browse_titles_say_whose_they_are(spa_client, conn):
+    """In a list of results "Törvényjavaslatok" does not say what the page has. The
+    heading on the page and the links to it keep the short name."""
+    html = spa_client.get("/bills").text
+    assert _meta(html)["og:title"] \
+        == "Benyújtott és folyamatban lévő törvényjavaslatok · Parlamonitor"
+    assert "<h1>Törvényjavaslatok</h1>" in html
+    assert '<a href="/bills">Törvényjavaslatok</a>' in html
+    # …and each row says where it stands.
+    status = conn.execute("SELECT status FROM bill WHERE id = 'bill-uuid-1'").fetchone()[0]
+    assert status and status in html
 
 
 def test_browse_pages_list_what_they_are_about(spa_client, conn):

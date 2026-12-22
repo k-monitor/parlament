@@ -64,14 +64,28 @@ def test_robots_points_at_the_sitemap_and_closes_the_facets(seo_client):
     assert "Disallow: /embed/" not in body
 
 
-def _allowed(robots: str, url: str) -> bool:
-    """Whether a `*` crawler may fetch `url` under RFC 9309: the longest matching
-    rule decides, and a tie goes to Allow."""
-    best = (-1, True)
+def _rules(robots: str, agent: str) -> list[tuple[str, str]]:
+    """The rules `agent` obeys under RFC 9309: those of the groups that name it,
+    or the `*` group's when none does — never both."""
+    groups, names, rules = {}, [], None
     for line in robots.splitlines():
-        kind, _, pattern = line.partition(": ")
-        if kind not in ("Allow", "Disallow"):
-            continue
+        kind, _, value = line.partition(": ")
+        if kind == "User-agent":
+            if rules is not None:
+                names, rules = [], None
+            names.append(value)
+        elif kind in ("Allow", "Disallow"):
+            rules = rules if rules is not None else []
+            for name in names:
+                groups.setdefault(name, []).append((kind, value))
+    return groups.get(agent, groups["*"])
+
+
+def _allowed(robots: str, url: str, agent: str = "Googlebot") -> bool:
+    """Whether `agent` may fetch `url`: the longest matching rule decides, and a tie
+    goes to Allow."""
+    best = (-1, True)
+    for kind, pattern in _rules(robots, agent):
         regex = "".join(".*" if c == "*" else re.escape(c) for c in pattern)
         if re.match(regex, url):
             best = max(best, (len(pattern), kind == "Allow"))
@@ -98,6 +112,25 @@ def test_a_crawler_may_fetch_what_a_page_is_drawn_from(seo_client):
         assert not _allowed(robots, url), url
     for url in ("/", "/proceedings/43001-1", "/representatives?cycle=42"):
         assert _allowed(robots, url), url
+
+
+def test_a_bulk_crawler_reads_the_pages_but_not_the_application(seo_client):
+    """Two crawlers made nine requests in ten, scripts and styles included. The
+    pages are served with their text in them, so that is all those two may fetch —
+    while whoever ranks a page as rendered, or fetches it for a reader, gets all of
+    it."""
+    robots = seo_client.get("/robots.txt").text
+    pages = ("/", "/proceedings/43001-1", "/representatives/m1", "/llms.txt")
+    application = ("/assets/index-abc.js", "/api/v1/meta",
+                   "/api/v1/bills?sponsor=m1&limit=100")
+    for agent in ("GPTBot", "Epochal-Search"):
+        assert all(_allowed(robots, url, agent) for url in pages)
+        assert not any(_allowed(robots, url, agent) for url in application)
+        # Naming a crawler takes it out of the `*` group, so the rules there have
+        # to be repeated or the facets are open to it again.
+        assert not _allowed(robots, "/votes?person=m1&value=missed", agent)
+    for agent in ("Googlebot", "Bingbot", "OAI-SearchBot", "ChatGPT-User"):
+        assert all(_allowed(robots, url, agent) for url in pages + application)
 
 
 # --- the sitemap index ------------------------------------------------------

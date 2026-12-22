@@ -1636,6 +1636,14 @@ Rules turn those on (Rules → Cache Rules, order matters):
    same thing more slowly: the reader's saved page names scripts a deploy has
    since replaced.
 
+   **Look for a rule covering the whole zone, too.** Later rules win, and here a
+   general "static files" rule (matching on the file extension, with a fixed Edge
+   and Browser TTL) was overriding this one for `/assets/`. Exclude the host from it
+   (`and http.host ne "parlamonitor.example.org"`), and set this rule's own Browser
+   TTL to _Respect origin TTL_ if the zone's setting has to stay as it is. To check:
+   `curl -sI https://<host>/assets/no-such-file.js` twice must never show
+   `cf-cache-status: HIT`.
+
 With that in place a hot endpoint costs the origin one request per 5 minutes
 per Cloudflare data center; everything else is served from the edge. Also
 worth enabling:
@@ -1651,6 +1659,11 @@ worth enabling:
   (`PARLAMONITOR_MAX_SEARCH_TOTAL`). **Exempt verified bots** (`not cf.client.bot`
   in the rule's expression): search engines draw every page from the API, and one
   that is refused it indexes an error message instead of the page.
+- **Challenges for foreign visitors** (Security → Security rules): use _Managed
+  Challenge_, which most people pass without noticing, never _Interactive_. Exempt
+  `cf.client.bot`, `/api`, `/embed/`, `/robots.txt`, `/llms.txt` and the sitemaps.
+  Match a referring site with `contains`: the `Referer` header is a full URL, so
+  `eq "example.org"` never matches.
 - **Compression** (Speed → Optimization): Brotli/gzip toward visitors is on by
   default; leave it — Cloudflare re-encodes the origin's gzip.
 - **SSL/TLS: Full (strict)** with an origin certificate, so the
@@ -1683,7 +1696,7 @@ files to maintain, nothing to regenerate after a sync:
 
 | URL | What it is |
 | --- | --- |
-| `/robots.txt` | Opens the content pages and the API they are drawn from (which answers `X-Robots-Tag: noindex`), closes the faceted browse URLs (`?person=`, `?sponsor=`, …) and full-text search, and names the sitemap. |
+| `/robots.txt` | Opens the content pages and the API they are drawn from (which answers `X-Robots-Tag: noindex`), closes the faceted browse URLs (`?person=`, `?sponsor=`, …) and full-text search, limits the bulk AI crawlers (`seo.BULK_CRAWLERS`) to the pages themselves, and names the sitemap. |
 | `/sitemap.xml` | Sitemap **index** over `/sitemap-<section>-<n>.xml` (core, sessions, speeches, representatives, bills, documents, votes) — ~260 000 URLs in ≤25 000-URL files. |
 
 `PARLAMONITOR_SITE_URL` (set above) is what makes the URLs inside them absolute

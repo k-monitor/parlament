@@ -326,8 +326,9 @@ _ROUTE_CARDS: dict[str, tuple[str, str]] = {
         "országgyűlési képviselőt."),
     "/bills": (
         "Törvényjavaslatok",
-        "A benyújtott törvényjavaslatok: benyújtók, státusz, jogalkotási "
-        "állomások és a kapcsolódó felszólalások."),
+        "Az Országgyűlés elé benyújtott törvényjavaslatok naprakész listája: "
+        "melyik van folyamatban, melyiket fogadták el vagy hirdették ki, és ki "
+        "nyújtotta be."),
     # Kérdések (BILL-13) — the question browse page. It needs a card of its own
     # for the same reason `/representatives/all` and `/representatives/compare`
     # do: without one this path falls through to the `/bills/{bill_id}` route
@@ -375,6 +376,21 @@ _ROUTE_CARDS: dict[str, tuple[str, str]] = {
         "Az Országgyűlés napirendje szakpolitikai témák szerint: miről beszélnek "
         "a plenáris ülésen, mi kerül be irományként, és melyik frakció mivel "
         "foglalkozik."),
+}
+
+# The <title> of a browse page whose name is one word on its tab. "Bizottságok" is
+# enough next to the other tabs; in a list of search results it does not say whose
+# committees, and the searches these pages appear for do ("benyújtott
+# törvényjavaslatok", "parlamenti irományok", "országgyűlés bizottságai"). Only the
+# <title> and the shared card: the heading and the links keep the short name.
+# Mirrored by `pageTitle.routes`, as above.
+_ROUTE_TITLES: dict[str, str] = {
+    "/bills": "Benyújtott és folyamatban lévő törvényjavaslatok",
+    "/documents": "Parlamenti irományok",
+    "/representatives": "Országgyűlési képviselők névsora",
+    "/representatives/committees": "Az Országgyűlés bizottságai és tagjaik",
+    "/sessions": "Parlamenti ülésnapok és jegyzőkönyvek",
+    "/votes": "Parlamenti szavazások",
 }
 
 # Which browse page an iromány belongs on, by fotipus — the breadcrumb parent of
@@ -496,8 +512,8 @@ def plain(request: Request, *, status_code: int = 200,
         route, (_HOME_TITLE if route == "/" else _DEFAULT_TITLE, _DEFAULT_DESC))
     if noindex is None:
         noindex = not _should_index(route)
-    return render(request, title=title, description=description,
-                  url_path=path, og_type="website",
+    return render(request, title=_ROUTE_TITLES.get(route, title),
+                  description=description, url_path=path, og_type="website",
                   jsonld=_site_jsonld(request) if path == "/" else None,
                   # What the page is, the first screenful of what it lists, and
                   # the site's own navigation — which is exactly what a first-pass
@@ -606,9 +622,11 @@ def _browse_rows(db: sqlite3.Connection, route: str) -> list[tuple[str, str, str
                 "/bills/questions": " AND main_type IN ('A', 'I', 'K')"}.get(route, "")
         return [(_bill_path(r), " – ".join(
                     x for x in (r["bill_number"], r["title"]) if x) or "Iromány",
-                 _hu_date(r["submitted_date"]))
+                 ", ".join(x for x in (_hu_date(r["submitted_date"]),
+                                       r["status"]) if x))
                 for r in db.execute(
-                    f"""SELECT id, bill_number, title, main_type, submitted_date
+                    f"""SELECT id, bill_number, title, main_type, submitted_date,
+                               status
                           FROM bill WHERE 1 = 1{kind}{scope}
                          ORDER BY submitted_date DESC, id LIMIT :limit""", recent)]
     if route == "/votes":
@@ -717,6 +735,11 @@ def _loads(value: str | None) -> list:
         return []
 
 
+def _years(start: str | None, end: str | None) -> str:
+    """"2018–2022", or "2026–" for what is still running; "" without a start."""
+    return f"{start[:4]}–{(end or '')[:4]}" if start else ""
+
+
 def _profile_record(db: sqlite3.Connection, person_id: str) -> str:
     """"16 felszólalás a 2026– ciklusban" — the newest cycle they spoke in, from
     the same precomputed row the profile's own figure is read from (REP-3), or ""
@@ -731,8 +754,8 @@ def _profile_record(db: sqlite3.Connection, person_id: str) -> str:
         + " ORDER BY ps.period_number DESC LIMIT 1", (person_id,)).fetchone()
     if not row:
         return ""
-    years = f"{row['date_start'][:4]}–{(row['date_end'] or '')[:4]}"
-    return f"{row['speech_count']} felszólalás a {years} ciklusban"
+    return (f"{row['speech_count']} felszólalás a "
+            f"{_years(row['date_start'], row['date_end'])} ciklusban")
 
 
 def _profile_body(db: sqlite3.Connection, person_id: str, p, *, role: str,
@@ -770,6 +793,11 @@ def _profile_body(db: sqlite3.Connection, person_id: str, p, *, role: str,
         "<li>" + _esc(", ".join(str(x) for x in (
             e.get("degree"), e.get("institution"), e.get("year")) if x)) + "</li>"
         for e in _loads(p["education_json"]) if e.get("degree"))
+    # Every office they held, newest first, as the profile lists them.
+    offices = "".join(
+        "<li>" + _esc(o["title"]) + (f" ({years})" if years else "") + "</li>"
+        for o, years in ((o, _years(o.get("start"), o.get("end")))
+                         for o in _loads(p["offices_json"])) if o.get("title"))
     # Ordered and cut down to 20 BEFORE joining the sitting for its date: an
     # MP with 28 000 speeches otherwise costs a 28 000-row join and sort on
     # every page load (367 ms → 22 ms). `session_id` is "<period><sitting>",
@@ -800,14 +828,24 @@ def _profile_body(db: sqlite3.Connection, person_id: str, p, *, role: str,
              ] if settings.module_enabled("bills") else []
     body = f"<h1>{_esc(full_name)}</h1>" + _photo(p["photo_uri"], full_name)
     body += "<p>" + " · ".join(facts) + "</p>"
+    # Who they are comes before what they said: the CV is what a name is most often
+    # searched together with.
+    if p["cv_url"] or degrees:
+        body += "<h2>" + " és ".join(
+            x for x, held in (("Önéletrajz", p["cv_url"]), ("végzettség", degrees))
+            if held).capitalize() + "</h2>"
+        if p["cv_url"]:
+            body += "<p>" + _link(p["cv_url"], f"{full_name} önéletrajza (PDF)") + "</p>"
+        if degrees:
+            body += "<ul>" + degrees + "</ul>"
+    if offices:
+        body += "<h2>Tisztségek</h2><ul>" + offices + "</ul>"
     if committees:
         body += "<h2>Bizottságok</h2><ul>" + committees + "</ul>"
     if items:
         body += "<h2>Legutóbbi felszólalások</h2><ul>" + items + "</ul>"
     if bills:
         body += "<h2>Benyújtott irományok</h2>" + _items(bills)
-    if degrees:
-        body += "<h2>Végzettség</h2><ul>" + degrees + "</ul>"
     return _wrap(body)
 
 
@@ -1147,6 +1185,7 @@ def register(app) -> None:
                 """SELECT p.label, p.label_full, p.photo_uri, p.constituency,
                           p.wikipedia_url, p.wikidata_id, p.website, p.is_mp,
                           p.is_advocate, p.committees_json, p.education_json,
+                          p.offices_json, p.cv_url,
                           f.label AS faction_label
                    FROM person p
                    LEFT JOIN membership m ON m.person_id = p.person_id
@@ -1168,11 +1207,19 @@ def register(app) -> None:
             title = f"{title} – {role}"
             record = _profile_record(db, person_id)
             where = ", ".join(x for x in (faction, p["constituency"]) if x)
+            # What the page has on them, in the order people ask. The CV and the
+            # degrees are named only where the page carries them, and never quoted:
+            # which of somebody's papers a search result shows is not ours to pick.
+            holds = [x for x, held in (
+                ("önéletrajz", p["cv_url"]),
+                ("végzettség", any(e.get("degree")
+                                   for e in _loads(p["education_json"]))),
+                (record or "felszólalások", True),
+                ("szavazatok", p["is_mp"]),
+                ("benyújtott irományok", True)) if held]
             description = (
-                f"{full_name} {role}" + (f" ({where})" if where else "")
-                + (f": {record}. Beszédei" if record else ". Beszédei")
-                + (", szavazatai" if p["is_mp"] else "")
-                + ", benyújtott irományai és statisztikái a Parlamonitoron.")
+                f"{full_name} {role}" + (f" ({where})" if where else "") + ": "
+                + ", ".join(holds[:-1]) + f" és {holds[-1]} a Parlamonitoron.")
             has_photo = bool(p["photo_uri"])
             # `sameAs` is what lets a search engine tie this page to the person
             # as an entity rather than to a name string (EXT-2's Wikidata link
@@ -1369,7 +1416,7 @@ def register(app) -> None:
         try:
             c = db.execute("""
                 SELECT c.id, c.name, c.kind, c.meetings, c.period_number,
-                       p.name AS parent_name
+                       c.date_start, c.date_end, p.name AS parent_name
                   FROM committee c
                   LEFT JOIN committee p ON p.id = c.parent_id
                  WHERE c.id = ?""", (committee_id,)).fetchone()
@@ -1403,17 +1450,23 @@ def register(app) -> None:
         # Matched on the normalised slug, not the free-text Hungarian title the
         # source happens to use — the same key the ORDER BY above ranks on.
         chair = next((nm for _, nm, role, _, _ in members if role == "chair"), None)
-        title = f"{c['name']} – tagok és ülések"
+        # "… bizottság tagjai" is how these pages are searched for. The years tell
+        # a standing committee from its namesakes in the other cycles, so they are
+        # kept whatever the length of the name.
+        title = f"{_truncate(c['name'], 80)} tagjai és ülései"
+        if years := _years(c["date_start"], c["date_end"]):
+            title += f" ({years})"
         bits = [f"{counts['members']} tag"]
         if chair:
             bits.append(f"elnöke {chair}")
         if c["meetings"]:
             bits.append(f"{c['meetings']} ülés")
-        description = (f"{c['name']}: " + ", ".join(bits)
-                       + ", a jegyzőkönyvekkel és a bizottság által tárgyalt "
-                         "irományokkal a Parlamonitoron.")
+        # …so the answer itself goes in the description, as far as it fits.
+        rest = [nm for _, nm, role, _, _ in members if nm and role != "chair"]
+        description = (f"{_truncate(c['name'], 120)}: " + ", ".join(bits) + "."
+                       + (" Tagjai: " + ", ".join(rest) + "." if rest else ""))
         return render(
-            request, title=_truncate(title, 120),
+            request, title=title,
             description=_truncate(description),
             url_path=f"/representatives/committees/{committee_id}",
             og_type="article",

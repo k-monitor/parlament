@@ -7,7 +7,7 @@
 //
 // One writer, two sources:
 // - a browse page is titled by its route name (`pageTitle.routes.<name>` in the
-//   locales, whose Hungarian copies og.py's `_ROUTE_CARDS`);
+//   locales, whose Hungarian copies og.py's `_ROUTE_TITLES` and `_ROUTE_CARDS`);
 // - a detail page names itself once its data is in (`usePageTitle`), built the
 //   way og.py builds that page's card, so a crawler that renders the page reads
 //   the same title the server already sent.

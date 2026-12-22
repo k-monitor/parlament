@@ -161,6 +161,10 @@ export const api = {
     get(`/committees/meetings/${meetingId}/agenda`, { limit }),
   // The committee's recordings on the House's own YouTube channel (BIZ-16).
   committeeVideos: (id, params) => get(`/committees/${id}/videos`, params),
+  // The committees' reports on bills (BIZ-36): the list by bill or by
+  // committee, and one report with every amendment point it decided.
+  committeeReports: (params) => get('/committees/reports', params),
+  committeeReport: (id) => get(`/committees/reports/${id}`),
   // One person's seats, for the block on their profile (BIZ-7).
   repCommittees: (id, period) => get(`/committees/representative/${id}`, { period }),
   // The committee sittings they spoke at (BIZ-35), and — on expand — what they

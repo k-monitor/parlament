@@ -40,6 +40,9 @@ politeness/transport knobs come from the environment or flags, never hard-coded
     # Committees (bizottságok): bodies, membership, meetings and irományok
     python -m parlamonitor committees --cycle 43 ./data
 
+    # The committees' reports on bills: what they said to each amendment point
+    python -m parlamonitor committee-reports --cycle 43 ./data
+
     # Office holders (tisztségviselők): every office term with its real dates
     python -m parlamonitor officeholders ./data
 
@@ -84,6 +87,7 @@ from .committees.scrape import (fetch_committees, save_committees,
                                 load_previous as load_committees_file)
 from .committees.minutes_scrape import (fetch_minutes, meetings_with_minutes,
                                         save_minutes)
+from .committees.reports_scrape import fetch_reports, save_reports
 from .committees.videos import (fetch_videos, save_videos,
                                 load_previous as load_videos_file)
 from .committees.timing import (build_timing, save_timing,
@@ -707,6 +711,35 @@ def cmd_committee_minutes(args) -> None:
                        **parsed["meta"]["counts"]})
 
 
+def cmd_committee_reports(args) -> None:
+    """Read the committees' reports on the cycle's bills (BIZ-36).
+
+    The list comes from the saved ``bills-<cycle>.json`` (every report is a
+    dependent motion of its bill), so it runs after ``bills``. The stored
+    extraction is the cache: a re-run parses from disk and fetches only what is
+    new (SCR-2)."""
+    paths = Paths(args.data_dir)
+    paths.ensure()
+    registry = load_registry(paths, args.cycle)
+    http = None if args.offline else HttpClient(RuntimeConfig.from_env(
+        sleep=args.sleep, retry_count=args.retry_count, proxy=args.proxy,
+        captcha_retries=args.captcha_retries, ssh_host=args.ssh_host,
+        ssh_port=args.ssh_port, ssh_user=args.ssh_user, ssh_key=args.ssh_key,
+        ssh_known_hosts=args.ssh_known_hosts))
+    try:
+        with acquire(paths.lockfile, force=args.force_lock):
+            result = fetch_reports(http, paths, args.cycle, registry,
+                                   limit=args.limit, force=args.force)
+            save_reports(paths, args.cycle, result)
+    finally:
+        if http:
+            http.close()
+    _write_log(paths, {"command": "committee-reports", "cycle": args.cycle,
+                       "ranAt": datetime.now(timezone.utc).isoformat(
+                           timespec="seconds"),
+                       **result["meta"]["counts"]})
+
+
 def cmd_committee_videos(args) -> None:
     """Read the Országgyűlés YouTube channel into a video registry (BIZ-16).
 
@@ -1114,6 +1147,20 @@ def build_parser() -> argparse.ArgumentParser:
                     help="also keep the source PDFs on disk; they are ~20x the "
                          "size of the text in them and stay linked either way")
     sp.set_defaults(func=cmd_committee_minutes)
+
+    sp = sub.add_parser("committee-reports",
+                        help="download and parse the committees' reports on "
+                             "bills (what they decided on each amendment)")
+    _common(sp)
+    sp.add_argument("--limit", type=int, default=None,
+                    help="stop after fetching this many NEW documents, leaving "
+                         "the rest for the next pass (default: no cap)")
+    sp.add_argument("--force", action="store_true",
+                    help="fetch every report again, ignoring the stored "
+                         "extractions (default: only new reports are downloaded)")
+    sp.add_argument("--offline", action="store_true",
+                    help="re-parse the stored extractions without any request")
+    sp.set_defaults(func=cmd_committee_reports)
 
     sp = sub.add_parser("committee-videos",
                         help="read the Országgyűlés YouTube channel for "

@@ -413,6 +413,23 @@ reaches the site until the loader's `--update` picks up
 `processed/law-changes-<cycle>.json`, which it does on its own (the file is a new
 processed glob; the tables are created in place).
 
+#### What the committees decided (`committee-reports`)
+
+The committees' decisions on each amendment (BIZ-36) come from the PDF reports
+they file with a bill. The sync reads the **latest cycle's** on its own, right
+after the irományok, at most 40 new ones per pass: a first pass over cycle 43
+(289 reports in December 2026) is done after eight. There is no setting, and the
+next `--update` creates the tables in place. The extracted text is cached in
+`data/committees/reports/` (about 1 MB for cycle 43); the PDFs are not kept.
+
+Earlier cycles are not fetched unless asked, one run each:
+
+```bash
+podman-compose run --rm --no-deps sync committee-reports --cycle 42   # ~940 PDFs
+```
+
+A stopped run picks up where it was, and `--limit 200` does it in parts.
+
 #### Classifying irományok
 
 The iromány half of the pass (TOPIC-8) runs inside the same

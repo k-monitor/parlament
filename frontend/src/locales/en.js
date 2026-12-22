@@ -448,8 +448,8 @@ export default {
   },
   sessions: {
     noCommitteeMeetings: 'No committee sitting recorded for this cycle.',
-    onlyAvailable: 'Only with video or minutes',
-    noAvailableCommitteeMeetings: 'No committee sitting with a video or minutes in this cycle.',
+    onlyAvailable: 'Only with video, minutes or reports',
+    noAvailableCommitteeMeetings: 'No committee sitting with a video, minutes or reports in this cycle.',
     speechesCount: '{count} contributions',
     minutesNotRead: 'Minutes (PDF)',
     committeeSitting: 'committee sitting',
@@ -721,6 +721,11 @@ export default {
     // the minutes follow weeks later.
     recordingOnly: 'No minutes have been published for this sitting yet — for '
       + 'now there is only the recording.',
+    // Only the reports (BIZ-36): they are filed the day the committee sat.
+    reportsOnly: 'No minutes have been published for this sitting yet — for '
+      + 'now there are only the committee\'s reports.',
+    recordingAndReports: 'No minutes have been published for this sitting yet — for '
+      + 'now there are the recording and the committee\'s reports.',
     backToCommittee: 'Back to the committee',
     agenda: 'Proposed agenda',
     // The sitting's agenda on hovering a list row (BIZ-4b) — the committee
@@ -1273,6 +1278,98 @@ export default {
     was: '({n} in the bill as submitted)',
     // a section of the bill itself: added by the consolidation, or left out of it
     kind: { new: 'new', repealed: 'dropped' },
+  },
+  // The committees' reports on bills (BIZ-36).
+  committeeReports: {
+    title: 'What did the committees decide?',
+    hint: 'What the committees decided on the amendments tabled, point by point. It is read '
+      + 'from the PDF reports the committees file, which give the decision but not how the '
+      + 'members voted. A committee\'s support does not adopt an amendment: the plenary '
+      + 'votes on it in the end.',
+    tab: 'Reports',
+    sittingTitle: 'Reports the committee adopted at this sitting',
+    committeeIntro: 'The committee\'s reports on bills: what it decided on each amendment. '
+      + 'The decision is not final, as the plenary votes on the amendments.',
+    none: 'No report of this committee has been read.',
+    count: '{n} report | {n} reports',
+    kinds: {
+      debate: 'Report on the detailed debate',
+      summary: 'Summary report',
+    },
+    rule: 'House rule {ref}',
+    openSitting: 'Open the committee sitting',
+    openReport: 'Open report {number}',
+    pdf: 'Report (PDF)',
+    minority: 'Minority opinion (PDF)',
+    minorityAttached: 'With a minority opinion',
+    show: 'Details',
+    showPoints: 'Decisions by point ({n})',
+    hide: 'Close',
+    loadFailed: 'The report could not be loaded.',
+    unreadable: 'This report could not be read; the PDF can be opened.',
+    unread: 'The document holds {n} decisions that cannot be read point by point. The PDF can be opened.',
+    noPoints: 'The report holds no decision on an amendment.',
+    scan: 'A scanned document: its text may contain recognition errors, and the proposed '
+      + 'changes cannot be read from it.',
+    scanText: 'The text of the amendment cannot be read from a scanned document. It is in the PDF.',
+    facts: {
+      noAmendments: 'No MP tabled an amendment.',
+      noPosition: 'The committee took no position on the MPs\' amendments.',
+      ownProposal: 'The committee proposed changes of its own as well.',
+      noOwnProposal: 'The committee proposed no further changes.',
+      filedDebate: 'The committee filed an amendment closing the detailed debate.',
+      notFiledDebate: 'The committee filed no amendment closing the detailed debate.',
+      filedSummary: 'The committee filed a summary amendment.',
+      notFiledSummary: 'The committee filed no summary amendment.',
+      overreaching: 'The committee also filed an overreaching amendment, one that goes '
+        + 'beyond the bill\'s original subject.',
+    },
+    opinion: 'The committee\'s opinion',
+    opinionMore: 'The whole opinion',
+    opinionLess: 'Less',
+    points: 'Amendment points',
+    pointsHint: 'The committee decides on every point of an amendment separately. The '
+      + '“submitter” is whoever tabled the bill or speaks for them; the “Government” is the '
+      + 'Government\'s representative at the sitting. An amendment the committee finds to be '
+      + 'against the House rules is not judged on its substance.',
+    filter: 'Filter by the committee\'s decision',
+    showAll: 'All {n} points',
+    showAllReports: 'All {n} reports',
+    pointCount: 'Amendment points: {n}',
+    pointNo: 'Point {n}',
+    noTarget: 'Provision not named',
+    showText: 'Text of the amendment',
+    hideText: 'Hide the text',
+    related: 'Points connected in substance: {list}',
+    moreNames: 'and {n} more',
+    fewerNames: 'fewer',
+    verdict: {
+      supported: 'Supported',
+      modified: 'Kept with changes',
+      rejected: 'Not supported',
+      inadmissible: 'Against the House rules',
+      unknown: 'Unreadable',
+    },
+    counts: {
+      supported: 'supported',
+      modified: 'kept with changes',
+      rejected: 'not supported',
+      inadmissible: 'against the House rules',
+      unknown: 'unreadable',
+    },
+    outcome: {
+      supported: 'supported it',
+      modified: 'kept it with changes',
+      rejected: 'did not support it',
+      inadmissible: 'found it against the House rules',
+    },
+    who: { presenter: 'Submitter', government: 'Government' },
+    position: { agrees: 'agrees', disagrees: 'disagrees', absent: 'was not present' },
+    factionsTitle: 'Whose amendments did the committee support?',
+    factionsHint: 'The amendment points tabled by MPs, from all the committee\'s reports read '
+      + 'here. A point tabled jointly by several groups counts for each of them.',
+    faction: 'Group',
+    pointsShort: 'Points',
   },
   amendment: {
     show: 'Changes ({n} points)',

@@ -36,6 +36,7 @@ import FactionBadge from '../../components/FactionBadge.vue'
 import SpeakerLink from '../../components/SpeakerLink.vue'
 import ShareButton from '../../components/ShareButton.vue'
 import HelpTip from '../../components/HelpTip.vue'
+import CommitteeReport from '../../components/CommitteeReport.vue'
 import { clipTitle, titleDate, usePageTitle } from '../../lib/pageTitle.js'
 
 const props = defineProps({ meetingId: { type: String, required: true } })
@@ -54,12 +55,13 @@ const shareTitle = computed(() => {
   return d ? `${d.committeeName} · ${formatDate(d.heldOn || d.heldAt)}` : ''
 })
 
-// Tab title: the record — or, where it has a recording, the sitting — and its
-// date, as the server's card has it (og.py `share_committee_minutes`).
+// Tab title: the record — or, where it has a recording or no record, the
+// sitting — and its date, as the server's card has it (og.py `share_committee_minutes`).
 usePageTitle(() => {
   const d = data.value
   if (!d?.committeeName) return ''
-  const title = t(d.videos?.length ? 'pageTitle.meeting' : 'pageTitle.minutes', { committee: d.committeeName })
+  const title = t(d.videos?.length || d.hasMinutes === false ? 'pageTitle.meeting' : 'pageTitle.minutes',
+    { committee: d.committeeName })
   const date = titleDate(d.heldOn || d.heldAt)
   return clipTitle(date ? `${title}, ${date}` : title)
 })
@@ -540,7 +542,8 @@ watch(() => props.meetingId, () => {
            absence of everything else: the reader came for the sitting, and
            "there is no record of this yet" is the page's main fact. -->
       <p v-if="recordingOnly" class="notice small">
-        {{ $t('committees.recordingOnly') }}
+        {{ $t(!data.reports.length ? 'committees.recordingOnly'
+          : hasVideos ? 'committees.recordingAndReports' : 'committees.reportsOnly') }}
       </p>
       <!-- The document was fetched but could not be read (a scan, a damaged
            file). Said plainly rather than shown as an empty sitting: "we could
@@ -603,6 +606,18 @@ watch(() => props.meetingId, () => {
                 </span>
               </li>
             </ol>
+          </section>
+
+          <!-- What the committee decided that day on the bills' amendments:
+               on a recent sitting the reports are filed weeks before the
+               jegyzőkönyv (BIZ-36). -->
+          <section v-if="data.reports && data.reports.length" class="card pad block">
+            <h2 class="wcloud-title">{{ $t('committeeReports.sittingTitle') }}</h2>
+            <ul class="report-list">
+              <li v-for="r in data.reports" :key="r.id">
+                <CommitteeReport :report="r" on="sitting" />
+              </li>
+            </ul>
           </section>
 
           <details v-if="hasParticipants" class="card pad block">
@@ -910,6 +925,7 @@ watch(() => props.meetingId, () => {
    player is the page, so it leads the main column at a watchable size rather
    than sitting in the side column next to an empty one. */
 .session-body.player-leads { display: flex; flex-direction: column; margin-right: 0; }
+.session-body.player-leads .session-main { width: 100%; }
 .session-body.player-leads .session-toc { display: block; order: -1; margin-bottom: 1rem; }
 .session-body.player-leads .side-inner { position: static; max-height: none; }
 .session-body.player-leads .side-player { width: 100%; max-width: 760px; }
@@ -967,6 +983,10 @@ watch(() => props.meetingId, () => {
   .top-rows { grid-template-columns: 1fr auto; column-gap: .5rem; }
   .top-row .bar-track { grid-column: 1 / -1; }
 }
+.report-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
+.report-list > li { padding: .8rem 0; border-top: 1px solid var(--line); }
+.report-list > li:first-child { padding-top: 0; border-top: 0; }
+.report-list > li:last-child { padding-bottom: 0; }
 .agenda-list { margin: 0; padding-left: 1.2rem; display: grid; gap: .5rem; }
 .agenda-list .atitle { overflow-wrap: anywhere; }
 .agenda-list .notes { display: block; }

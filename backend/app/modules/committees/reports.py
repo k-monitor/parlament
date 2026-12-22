@@ -1,0 +1,280 @@
+"""The committees' reports on bills (§6F / BIZ-36) — /api/v1/committees/reports.
+
+What a committee decided on each amendment point of a bill, from the PDF it files
+(the scraper's `committee-reports` stage). Three pages read it: the bill's, the
+committee's and the sitting's.
+
+A report names its sitting by nothing but the day, so the two are joined on body
+and date here, at query time, like every other cross-link of this module: neither
+a committee refresh nor a bills reload touches these rows.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from typing import List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+
+from ...db import get_db, period_in_scope, period_key, period_sql
+from ...query_cache import cached_aggregate
+
+router = APIRouter()
+
+# `inadmissible`: thrown out under the House rules, with no vote on its substance.
+VERDICTS = ("supported", "modified", "rejected", "inadmissible")
+
+# The day a meeting was held on. `held_at` is a UTC instant and a report carries
+# the Budapest date; two hours on is that date for every sitting but one called
+# between 23:00 and midnight in winter — and covers the ones the registry times
+# at local midnight, which a plain date() files under the day before.
+_MEETING_DAY = "date(m.held_at, '+2 hours')"
+
+
+def tables_present(db: sqlite3.Connection) -> bool:
+    """Whether this DB has the reports. One loaded before them serves the rest
+    of the module unchanged (EXT-6)."""
+    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND "
+                           "name='committee_report_point_sponsor'").fetchone())
+
+
+def _bool(value):
+    return None if value is None else bool(value)
+
+
+def _marks(items) -> str:
+    return ",".join("?" * len(items))
+
+
+def _heads(db: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[dict]:
+    """Report rows as the lists show them: the cover, what the committee says it
+    did, and how many points it decided which way."""
+    ids = [r["id"] for r in rows]
+    if not ids:
+        return []
+    tally: dict[str, dict] = {}
+    for t in db.execute(
+            f"""SELECT report_id, COALESCE(committee_position, 'none') AS code,
+                       COUNT(*) AS n
+                  FROM committee_report_point WHERE report_id IN ({_marks(ids)})
+                 GROUP BY report_id, code""", ids):
+        tally.setdefault(t["report_id"], {})[t["code"]] = t["n"]
+    days: dict[str, list] = {}
+    for d in db.execute(
+            f"""SELECT d.report_id, d.day,
+                       (SELECT m.id FROM committee_meeting m
+                         WHERE m.committee_id = d.committee_id
+                           AND {_MEETING_DAY} = d.day
+                         ORDER BY m.held_at, m.id LIMIT 1) AS meeting_id
+                  FROM committee_report_day d WHERE d.report_id IN ({_marks(ids)})
+                 ORDER BY d.day""", ids):
+        days.setdefault(d["report_id"], []).append(
+            {"day": d["day"], "meetingId": d["meeting_id"]})
+    out = []
+    for r in rows:
+        counts = tally.get(r["id"], {})
+        out.append({
+            "id": r["id"], "number": r["number"], "kind": r["kind"],
+            "period": r["period_number"],
+            "billId": r["bill_id"], "billNumber": r["bill_number"],
+            "billTitle": r["bill_title"],
+            # Linked only where this deployment holds the document (BIZ-11).
+            "held": r["held"] is not None,
+            "committeeId": r["committee_id"], "committeeName": r["committee_name"],
+            "submittedDate": r["submitted_date"], "url": r["url"],
+            "sittings": days.get(r["id"], []),
+            "role": r["role"], "roleRef": r["role_ref"],
+            "filedBy": ({"name": r["filed_by"], "role": r["filed_by_role"]}
+                        if r["filed_by"] else None),
+            "closedOn": r["closed_on"],
+            "ownProposal": _bool(r["own_proposal"]), "proposalNote": r["proposal_note"],
+            "ownMotion": _bool(r["own_motion"]),
+            "overreaching": bool(r["overreaching"]),
+            "noAmendments": bool(r["no_amendments"]),
+            "noPosition": bool(r["no_position"]),
+            "hasOpinion": bool(r["opinion"]),
+            "minority": bool(r["minority"]),
+            "minorityUrl": (f"{r['url']}#page={r['minority_page']}"
+                            if r["url"] and r["minority_page"] else None),
+            "scan": bool(r["scan"]), "unread": r["unread"] or 0, "error": r["error"],
+            "points": sum(counts.values()),
+            **{v: counts.get(v, 0) for v in VERDICTS},
+            # Points whose decision could not be read (a scan's OCR).
+            "undecided": sum(n for code, n in counts.items() if code not in VERDICTS),
+        })
+    return out
+
+
+_SELECT = """SELECT r.*, b.id AS held, b.title AS bill_title
+               FROM committee_report r LEFT JOIN bill b ON b.id = r.bill_id"""
+
+
+def sitting_reports(db: sqlite3.Connection, meeting_id: str) -> list[dict]:
+    """The reports a committee made on one of its sittings."""
+    if not tables_present(db):
+        return []
+    rows = db.execute(f"""{_SELECT}
+        JOIN committee_report_day d ON d.report_id = r.id
+        JOIN committee_meeting m ON m.committee_id = d.committee_id
+                                AND {_MEETING_DAY} = d.day
+       WHERE m.id = ? ORDER BY r.number_sort, r.id""", (meeting_id,)).fetchall()
+    return _heads(db, rows)
+
+
+def report_counts(db: sqlite3.Connection, meeting_ids: list[str]) -> dict[str, int]:
+    """How many reports each of these sittings produced, by meeting id."""
+    if not meeting_ids or not tables_present(db):
+        return {}
+    return {r["id"]: r["n"] for r in db.execute(f"""
+        SELECT m.id, COUNT(*) AS n FROM committee_meeting m
+          JOIN committee_report_day d ON d.committee_id = m.committee_id
+                                     AND d.day = {_MEETING_DAY}
+         WHERE m.id IN ({_marks(meeting_ids)}) GROUP BY m.id""", meeting_ids)}
+
+
+# For the sittings list's "left something behind" filter: `m` is the meeting.
+HAS_REPORT_SQL = (f"EXISTS (SELECT 1 FROM committee_report_day d "
+                  f"WHERE d.committee_id = m.committee_id AND d.day = {_MEETING_DAY})")
+
+
+def _faction_colors(db: sqlite3.Connection) -> dict[str, dict]:
+    return {f["label"].casefold(): {"id": f["id"], "label": f["label"], "color": f["color"]}
+            for f in db.execute("SELECT id, label, color FROM faction")}
+
+
+def _faction_tally(db: sqlite3.Connection, where: str, params: list) -> list[dict]:
+    """How the points MPs tabled fared, by the faction that tabled them, most
+    points first. A point tabled across factions counts for each of them."""
+    colors = _faction_colors(db)
+    out: dict[str, dict] = {}
+    for r in db.execute(f"""
+            SELECT s.faction, p.committee_position AS code, COUNT(DISTINCT p.id) AS n
+              FROM committee_report r
+              JOIN committee_report_point p ON p.report_id = r.id
+              JOIN committee_report_point_sponsor s ON s.point_id = p.id
+             WHERE {where} AND s.faction IS NOT NULL
+               AND p.committee_position IN ({_marks(VERDICTS)})
+             GROUP BY s.faction COLLATE NOCASE, code""", [*params, *VERDICTS]):
+        known = colors.get(r["faction"].casefold())
+        row = out.setdefault((known or {}).get("label") or r["faction"], {
+            "faction": known or {"id": None, "label": r["faction"], "color": None},
+            "points": 0, **{v: 0 for v in VERDICTS}})
+        row[r["code"]] += r["n"]
+        row["points"] += r["n"]
+    return sorted(out.values(), key=lambda x: (-x["points"], x["faction"]["label"]))
+
+
+def _motion_outcomes(db: sqlite3.Connection, bill_id: str) -> dict[str, list]:
+    """What became of each of a bill's motions in committee: for every motion
+    number, the reports that judged it with how many of its points went which
+    way."""
+    out: dict[str, dict] = {}
+    for r in db.execute("""
+            SELECT f.motion_number, r.id, r.number, r.kind, r.committee_name,
+                   COALESCE(p.committee_position, 'none') AS code,
+                   COUNT(DISTINCT p.id) AS n
+              FROM committee_report r
+              JOIN committee_report_point p ON p.report_id = r.id
+              JOIN committee_report_point_ref f ON f.point_id = p.id
+             WHERE r.bill_id = ?
+             GROUP BY f.motion_number, r.id, code
+             ORDER BY r.number_sort""", (bill_id,)):
+        row = out.setdefault(r["motion_number"], {}).setdefault(r["id"], {
+            "reportId": r["id"], "number": r["number"], "kind": r["kind"],
+            "committeeName": r["committee_name"], "points": 0, **{v: 0 for v in VERDICTS}})
+        row["points"] += r["n"]
+        if r["code"] in VERDICTS:
+            row[r["code"]] += r["n"]
+    return {number: list(rows.values()) for number, rows in out.items()}
+
+
+@router.get("/reports")
+def list_reports(
+    db: sqlite3.Connection = Depends(get_db),
+    period: Optional[List[int]] = Query(None),
+    bill_id: Optional[str] = Query(None, max_length=64),
+    committee_id: Optional[str] = Query(None, max_length=64),
+    limit: int = Query(20, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+):
+    """Committee reports on bills, newest first (§6F / BIZ-36).
+
+    Each row says who reported, on which sitting, and how many amendment points
+    it `supported`, upheld `modified` or `rejected`; the points themselves are
+    `/reports/{id}`. `factions` tallies the MPs' own points of the whole
+    selection by the faction that tabled them. With `bill_id`, `motions` gives
+    each motion of the bill what the committees decided on it."""
+    empty = {"total": 0, "limit": limit, "offset": offset, "items": [],
+             "factions": [], "motions": {}}
+    if not tables_present(db):
+        return empty
+    where, params = ["1=1"], []
+    scope = period_sql(period, "r.period_number")
+    if scope:
+        where.append(scope)
+    for column, value in (("r.bill_id", bill_id), ("r.committee_id", committee_id)):
+        if value:
+            where.append(f"{column} = ?")
+            params.append(value)
+    cond = " AND ".join(where)
+    total = db.execute(f"SELECT COUNT(*) AS n FROM committee_report r WHERE {cond}",
+                       params).fetchone()["n"]
+    if not total:
+        return empty
+    rows = db.execute(f"""{_SELECT} WHERE {cond}
+        ORDER BY r.submitted_date DESC, r.number_sort DESC, r.id LIMIT ? OFFSET ?""",
+                      [*params, limit, offset]).fetchall()
+    return {
+        "total": total, "limit": limit, "offset": offset, "items": _heads(db, rows),
+        "factions": cached_aggregate(
+            "committee-report-factions", (period_key(period), bill_id, committee_id),
+            lambda: _faction_tally(db, cond, params)),
+        "motions": _motion_outcomes(db, bill_id) if bill_id else {},
+    }
+
+
+@router.get("/reports/{report_id}")
+def get_report(report_id: str, db: sqlite3.Connection = Depends(get_db)):
+    """One committee report whole: its cover, the committee's opinion, and every
+    amendment point with who tabled it, what it changes (`segments`, null for a
+    scanned report) and what the committee, the bill's submitter and the
+    Government said to it. A position the report does not have is null."""
+    row = db.execute(f"{_SELECT} WHERE r.id = ?", (report_id,)).fetchone() \
+        if tables_present(db) else None
+    if not row or not period_in_scope(row["period_number"]):
+        raise HTTPException(404, "Report not found")
+    out = _heads(db, [row])[0]
+    out["opinion"] = row["opinion"].split("\n\n") if row["opinion"] else []
+
+    mine = "(SELECT id FROM committee_report_point WHERE report_id = ?)"
+    refs: dict[int, list] = {}
+    for r in db.execute(f"SELECT * FROM committee_report_point_ref WHERE point_id IN {mine} "
+                        "ORDER BY point_id, ord", (report_id,)):
+        refs.setdefault(r["point_id"], []).append(
+            {"motion": r["motion_number"], "point": r["motion_point"]})
+    colors = _faction_colors(db)
+    sponsors: dict[int, list] = {}
+    for s in db.execute(f"SELECT * FROM committee_report_point_sponsor "
+                        f"WHERE point_id IN {mine} ORDER BY point_id, ord", (report_id,)):
+        faction = s["faction"]
+        sponsors.setdefault(s["point_id"], []).append({
+            "name": s["name"], "personId": s["person_id"],
+            "committee": bool(s["is_committee"]), "committeeId": s["committee_id"],
+            "faction": (colors.get(faction.casefold())
+                        or {"id": None, "label": faction, "color": None}) if faction else None,
+        })
+
+    def loads(value, default):
+        return json.loads(value) if value else default
+
+    out["items"] = [{
+        "ord": p["ord"], "point": p["point"], "target": p["target"], "kind": p["kind"],
+        "refs": refs.get(p["id"], []), "sponsors": sponsors.get(p["id"], []),
+        "committee": p["committee_position"], "presenter": p["presenter_position"],
+        "government": p["government_position"], "words": loads(p["other_json"], {}),
+        "segments": loads(p["segments_json"], None),
+        "notes": loads(p["notes_json"], []), "related": loads(p["related_json"], []),
+    } for p in db.execute("SELECT * FROM committee_report_point WHERE report_id = ? "
+                          "ORDER BY ord", (report_id,))]
+    return out

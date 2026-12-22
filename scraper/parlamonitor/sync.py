@@ -82,6 +82,9 @@ from .committees.scrape import (fetch_committees, save_committees,
                                 load_previous as load_committees_file)
 from .committees.minutes_scrape import (fetch_minutes, meetings_with_minutes,
                                         save_minutes)
+from .committees.reports_scrape import (content_fingerprint as reports_fingerprint,
+                                        fetch_reports, input_fingerprint,
+                                        save_reports)
 from .committees.videos import (fetch_videos, save_videos,
                                 load_previous as load_videos_file)
 from .committees.timing import (ALIGN_VERSION as TIMING_ALIGN_VERSION,
@@ -679,6 +682,40 @@ def _minutes_fingerprint(parsed: dict) -> str:
         json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
 
+# New report PDFs one pass may fetch: a busy week files a dozen, so this only
+# spreads a cycle's first reading over several passes (SCR-4).
+DEFAULT_REPORTS_LIMIT = 40
+
+
+def _sync_committee_reports(http, paths: Paths, cycle: int, state: dict, *,
+                            force: bool, limit: int) -> object:
+    """Read any newly filed committee report on a bill (BIZ-36).
+
+    The list comes from the irományok registry, not the committees'. A pass that
+    left nothing pending or failed is remembered by what it read, so an idle one
+    costs a hash; otherwise only what is new is fetched, and the file is
+    rewritten only when a record changed."""
+    if not paths.bills_file(cycle).exists():
+        return False
+    registry = load_registry(paths, cycle)
+    prev = state.get("committeeReports") or {}
+    seen = input_fingerprint(registry)
+    out = paths.committee_reports_file(cycle)
+    if not force and prev.get("done") == seen and out.exists():
+        return False
+    result = fetch_reports(http, paths, cycle, registry, limit=limit or None, force=force)
+    counts = result["meta"]["counts"]
+    fp = reports_fingerprint(result)
+    changed = force or not out.exists() or prev.get("fp") != fp
+    if changed:
+        save_reports(paths, cycle, result)
+    done = not counts["pending"] and not counts["errors"] and result["meta"]["pymupdf"]
+    state["committeeReports"] = {"fp": fp, "done": seen if done else None,
+                                 "count": result["meta"]["count"], "at": _now()}
+    return {k: counts[k] for k in ("fetched", "errors", "pending", "points")} \
+        if changed else False
+
+
 def _sync_committee_videos(http, paths: Paths, state: dict, *,
                            force: bool) -> object:
     """Re-read the House's YouTube channel (BIZ-16).
@@ -962,7 +999,8 @@ def run_sync(felicitas: FelicitasClient, paths: Paths, cycle: int, *,
     summary = {"cycle": cycle, "checkedAt": _now(),
                "sessions": [], "removedSessions": [], "bills": False,
                "votes": False, "committees": False,
-               "committeeMinutes": False, "committeeVideos": False,
+               "committeeMinutes": False, "committeeReports": False,
+               "committeeVideos": False,
                "committeeTiming": False, "representatives": False, "advocates": False,
                "officeHolders": False, "documents": False, "aktualis": False,
                "assetDeclarations": False, "lawChanges": False, "errors": []}
@@ -1041,6 +1079,15 @@ def run_sync(felicitas: FelicitasClient, paths: Paths, cycle: int, *,
             logger.exception("Committee minutes sync failed")
             summary["errors"].append(f"committee-minutes: {e}")
 
+        # The reports on bills hang off the irományok registry read above.
+        try:
+            summary["committeeReports"] = _sync_committee_reports(
+                felicitas.http, paths, cycle, state, force=force,
+                limit=DEFAULT_REPORTS_LIMIT)
+        except Exception as e:
+            logger.exception("Committee reports sync failed")
+            summary["errors"].append(f"committee-reports: {e}")
+
         # The recordings are not scoped to a cycle and cost one request, so
         # they ride along with the committee stage rather than having a
         # cadence of their own.
@@ -1113,6 +1160,7 @@ def run_sync(felicitas: FelicitasClient, paths: Paths, cycle: int, *,
                               or summary["bills"] or summary["votes"]
                               or summary["committees"]
                               or summary["committeeMinutes"]
+                              or summary["committeeReports"]
                               or summary["committeeVideos"]
                               or summary["committeeTiming"]
                               or summary["representatives"]

@@ -527,8 +527,8 @@ export default {
   },
   sessions: {
     noCommitteeMeetings: 'Ebben a ciklusban nincs rögzített bizottsági ülés.',
-    onlyAvailable: 'Csak videóval vagy jegyzőkönyvvel',
-    noAvailableCommitteeMeetings: 'Ebben a ciklusban nincs videóval vagy jegyzőkönyvvel rendelkező bizottsági ülés.',
+    onlyAvailable: 'Csak videóval, jegyzőkönyvvel vagy jelentéssel',
+    noAvailableCommitteeMeetings: 'Ebben a ciklusban nincs videóval, jegyzőkönyvvel vagy jelentéssel rendelkező bizottsági ülés.',
     speechesCount: '{count} felszólalás',
     minutesNotRead: 'Jegyzőkönyv (PDF)',
     committeeSitting: 'bizottsági ülés',
@@ -818,6 +818,11 @@ export default {
     // jegyzőkönyv hetekkel később.
     recordingOnly: 'Ehhez az üléshez még nincs közzétett jegyzőkönyv – egyelőre '
       + 'csak a felvétel érhető el.',
+    // Csak a jelentések vannak meg (BIZ-36): azokat még az ülés napján benyújtják.
+    reportsOnly: 'Ehhez az üléshez még nincs közzétett jegyzőkönyv – egyelőre '
+      + 'csak a bizottság jelentései érhetők el.',
+    recordingAndReports: 'Ehhez az üléshez még nincs közzétett jegyzőkönyv – '
+      + 'egyelőre a felvétel és a bizottság jelentései érhetők el.',
     backToCommittee: 'Vissza a bizottsághoz',
     agenda: 'Napirendi javaslat',
     // Az ülés napirendje a listasorok fölé húzva (BIZ-4b) — a plenáris
@@ -1418,6 +1423,98 @@ export default {
     was: '(a benyújtott szövegben: {n})',
     // a section of the bill itself: added by the consolidation, or left out of it
     kind: { new: 'új', repealed: 'kimaradt' },
+  },
+  // A bizottságok jelentései a törvényjavaslatokról (BIZ-36).
+  committeeReports: {
+    title: 'Mit döntöttek a bizottságok?',
+    hint: 'A bizottságok döntései a benyújtott módosító javaslatokról, pontonként. '
+      + 'A bizottságok PDF-jelentéseiből olvassuk ki, amelyek a döntést közlik, azt '
+      + 'viszont nem, hogy a tagok hogyan szavaztak. A bizottság támogatása még nem '
+      + 'elfogadás: a módosításokról végül az Országgyűlés szavaz.',
+    tab: 'Jelentések',
+    sittingTitle: 'Jelentések, amelyeket a bizottság ezen az ülésen fogadott el',
+    committeeIntro: 'A bizottság jelentései a törvényjavaslatokról: mit döntött az '
+      + 'egyes módosító javaslatokról. A döntés nem végleges, a módosításokról az '
+      + 'Országgyűlés szavaz.',
+    none: 'Ennek a bizottságnak nincs feldolgozott jelentése.',
+    count: '{n} jelentés',
+    kinds: {
+      debate: 'Jelentés a részletes vitáról',
+      summary: 'Összegző jelentés',
+    },
+    rule: 'HHSZ {ref}',
+    openSitting: 'A bizottsági ülés megnyitása',
+    openReport: 'A(z) {number}. számú jelentés megnyitása',
+    pdf: 'Jelentés (PDF)',
+    minority: 'Kisebbségi vélemény (PDF)',
+    minorityAttached: 'Kisebbségi véleménnyel',
+    show: 'Részletek',
+    showPoints: 'Döntések pontonként ({n})',
+    hide: 'Bezárás',
+    loadFailed: 'A jelentést nem sikerült betölteni.',
+    unreadable: 'Ezt a jelentést nem sikerült feldolgozni, a PDF megnyitható.',
+    unread: 'A dokumentum {n} döntést tartalmaz, amely gépileg nem olvasható ki pontonként. A PDF megnyitható.',
+    noPoints: 'A jelentés nem tartalmaz döntést módosító javaslatról.',
+    scan: 'Beszkennelt dokumentum: a szövegben felismerési hibák lehetnek, és a javasolt '
+      + 'változtatások nem olvashatók ki belőle.',
+    scanText: 'A beszkennelt dokumentumból a módosítás szövege nem olvasható ki. A PDF-ben megtalálható.',
+    facts: {
+      noAmendments: 'Nem érkezett képviselői módosító javaslat.',
+      noPosition: 'A bizottság nem foglalt állást a képviselői módosító javaslatokról.',
+      ownProposal: 'A bizottság saját módosításokat is javasolt.',
+      noOwnProposal: 'A bizottság nem javasolt további módosítást.',
+      filedDebate: 'A bizottság részletes vitát lezáró módosító javaslatot nyújtott be.',
+      notFiledDebate: 'A bizottság nem nyújtott be részletes vitát lezáró módosító javaslatot.',
+      filedSummary: 'A bizottság összegző módosító javaslatot nyújtott be.',
+      notFiledSummary: 'A bizottság nem nyújtott be összegző módosító javaslatot.',
+      overreaching: 'A bizottság túlterjeszkedő módosító javaslatot is benyújtott, amely '
+        + 'a törvényjavaslat eredeti tárgyán túlmegy.',
+    },
+    opinion: 'A bizottság véleménye',
+    opinionMore: 'A teljes vélemény',
+    opinionLess: 'Kevesebb',
+    points: 'Módosítópontok',
+    pointsHint: 'A módosító javaslat minden pontjáról külön dönt a bizottság. Az „előterjesztő” '
+      + 'a törvényjavaslat benyújtója vagy képviselője, a „Kormány” a Kormány jelen lévő képviselője. '
+      + 'Amelyik módosítást a bizottság a Házszabálynak nem megfelelőnek találja, arról tartalmilag nem dönt.',
+    filter: 'Szűrés a bizottság döntése szerint',
+    showAll: 'Mind a(z) {n} pont',
+    showAllReports: 'Mind a(z) {n} jelentés',
+    pointCount: '{n} módosítópont',
+    pointNo: '{n}. pont',
+    noTarget: 'Meg nem nevezett rendelkezés',
+    showText: 'A módosítás szövege',
+    hideText: 'Szöveg elrejtése',
+    related: 'Tartalmilag összefüggő pontok: {list}',
+    moreNames: 'és további {n}',
+    fewerNames: 'kevesebb',
+    verdict: {
+      supported: 'Támogatta',
+      modified: 'Változtatással fenntartotta',
+      rejected: 'Nem támogatta',
+      inadmissible: 'Házszabálynak nem felel meg',
+      unknown: 'Nem olvasható',
+    },
+    counts: {
+      supported: 'támogatott',
+      modified: 'változtatással fenntartott',
+      rejected: 'nem támogatott',
+      inadmissible: 'házszabálynak nem megfelelő',
+      unknown: 'nem olvasható',
+    },
+    outcome: {
+      supported: 'támogatta',
+      modified: 'változtatással fenntartotta',
+      rejected: 'nem támogatta',
+      inadmissible: 'házszabálynak nem megfelelőnek találta',
+    },
+    who: { presenter: 'Előterjesztő', government: 'Kormány' },
+    position: { agrees: 'egyetért', disagrees: 'nem ért egyet', absent: 'nem volt jelen' },
+    factionsTitle: 'Mely frakciók módosításait támogatta a bizottság?',
+    factionsHint: 'A képviselők által benyújtott módosítópontok a bizottság összes feldolgozott '
+      + 'jelentéséből. A több frakció által közösen benyújtott pont mindegyik frakciónál számít.',
+    faction: 'Frakció',
+    pointsShort: 'Pont',
   },
   amendment: {
     show: 'Változtatások ({n} pont)',

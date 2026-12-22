@@ -3953,6 +3953,45 @@ this bill" is a question the corpus cannot answer at all.
   section **says which cycles it covers** rather than presenting a list that
   merely looks complete.
 
+### Reports on bills (BIZ-36)
+
+- **BIZ-36.** What a committee **decided on each amendment to a bill** is shown,
+  read out of the PDF reports it files with the bill (*Bizottsági jelentés
+  részletes vitáról* and the Törvényalkotási Bizottság's *Összegző jelentés*).
+  For every amendment point: whose it is, which provision it touches, whether the
+  committee supported it, kept it with changes, rejected it or threw it out as
+  breaching the House rules (which is no vote on its substance), what the proposer
+  and the Government said, and the text it would change as a diff. The report's
+  own statements come with it — the capacity the committee acted in, its opinion,
+  whether it proposed amendments itself, a minority opinion. The reports are the
+  only machine-readable trace of these decisions, and they are filed on the day
+  of the sitting or the next, weeks before its jegyzőkönyv.
+- **BIZ-37.** The same decisions are reachable **from the three things they
+  belong to**: the bill (one block per report, and the outcome on each
+  *módosító javaslat* in its own row), the committee (its reports, with how each
+  faction's amendments fared before it) and the sitting, which now also opens
+  where the reports are all it has left so far (extending BIZ-27). A report names its
+  sitting only by its day, so the two are joined on body and date.
+- **BIZ-38.** The pages **say what a decision is not**. A committee's support is
+  not adoption — the plenary votes on the amendments — and the reports give the
+  decision only, never how members voted, so no figure here is presented as
+  either. A point with several MPs' names counts once for each faction among
+  them, and committees' own amendments are left out of the faction tally.
+- **BIZ-39.** What could not be read is **said, not guessed**. Some reports are
+  scans: their decisions are read from the scan's text layer, a point whose
+  decision is illegible is shown as such, and their amendment text is not offered
+  as a diff, since the markup that tells an insertion from a deletion is lost.
+  Reports from before late 2016 follow no template; they are listed with a link
+  to the PDF and the number of decisions in them, without a point-by-point list.
+  Every report links to its original (LEGAL-1).
+
+> **Built 2026-12-22** and loaded for cycle 43 (289 reports, 1 628 points: 579
+> supported, 43 kept with changes, 1 004 rejected, 2 against the House rules; every
+> report joined to its bill and sitting, every MP submitter to a person). Scraper `committees/reports.py`
+> (parser) and `reports_scrape.py`, command `committee-reports`, and a sync pass
+> of at most 40 new reports. API `GET /committees/reports` and `/reports/{id}`.
+> Cycles 40–42 (~3 400 reports) are one manual run each and not fetched yet.
+
 ### Recordings (BIZ-16)
 
 - **BIZ-16 (MUST).** Committee meetings are **streamed to the House's own

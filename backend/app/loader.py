@@ -1958,6 +1958,95 @@ def _fold_committee(name: str | None) -> str:
     return _VIDEO_ARTICLE_RE.sub("", folded).strip()
 
 
+def _ensure_committee_report_tables(conn: sqlite3.Connection) -> None:
+    """Create the report tables (BIZ-36) on a DB built before them, from
+    schema.sql's own block, so the two cannot drift."""
+    if _table_exists(conn, "committee_report_point_sponsor"):
+        return
+    schema = SCHEMA_PATH.read_text(encoding="utf-8")
+    block = schema[schema.index("CREATE TABLE committee_report ("):
+                   schema.index("-- --- End of reports on bills")]
+    conn.executescript(block.replace("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ")
+                       .replace("CREATE INDEX ", "CREATE INDEX IF NOT EXISTS "))
+
+
+def load_committee_reports(conn: sqlite3.Connection, registry: dict) -> int:
+    """Load one cycle's committee reports on bills
+    (``processed/committee-reports-<cycle>.json``, BIZ-36), replacing that
+    cycle's rows. Bills, committees and sittings are referenced by id or by date
+    only, so neither their reload nor this one disturbs the other."""
+    _ensure_committee_report_tables(conn)
+    period = (registry.get("meta") or {}).get("cycle")
+    for tbl in ("committee_report_point_sponsor", "committee_report_point_ref",
+                "committee_report_point", "committee_report_day", "committee_report"):
+        conn.execute(f"DELETE FROM {tbl} WHERE period_number IS ?", (period,))
+    known_people = {r[0] for r in conn.execute("SELECT person_id FROM person")}
+
+    def _flag(value):
+        return None if value is None else int(bool(value))
+
+    n = points = 0
+    for rec in registry.get("data") or []:
+        rid = rec.get("reportId")
+        if not rid or not rec.get("billId"):
+            continue
+        n += 1
+        filed = rec.get("filedBy") or {}
+        conn.execute(
+            """INSERT OR REPLACE INTO committee_report(id, bill_id, period_number,
+                   bill_number, number, number_sort, kind, committee_id,
+                   committee_name, submitted_date, url, role, role_ref, filed_by,
+                   filed_by_role, closed_on, own_proposal, proposal_note, own_motion,
+                   overreaching, no_amendments, no_position, opinion, minority,
+                   minority_page, scan, unread, error)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (rid, rec["billId"], period, rec.get("billNumber"), rec.get("number"),
+             rec.get("numberSort"), rec.get("kind"), rec.get("committeeId"),
+             rec.get("committeeName"), rec.get("submittedDate"), rec.get("url"),
+             rec.get("role"), rec.get("roleRef"), filed.get("name"), filed.get("role"),
+             rec.get("closedOn"), _flag(rec.get("ownProposal")), rec.get("proposalNote"),
+             _flag(rec.get("ownMotion")), _flag(rec.get("overreaching")),
+             _flag(rec.get("noAmendments")), _flag(rec.get("noPosition")),
+             rec.get("opinion"), _flag(rec.get("minority")), rec.get("minorityPage"),
+             1 if rec.get("scan") else 0, rec.get("unread") or 0, rec.get("error")))
+        conn.executemany(
+            "INSERT OR IGNORE INTO committee_report_day(report_id, period_number, "
+            "committee_id, day) VALUES (?,?,?,?)",
+            [(rid, period, rec.get("committeeId"), d) for d in rec.get("sittingDates") or []])
+        for i, p in enumerate(rec.get("points") or []):
+            points += 1
+            pos = p.get("positions") or {}
+            said = {who: v["text"] for who, v in pos.items() if v.get("text")}
+            cur = conn.execute(
+                """INSERT INTO committee_report_point(report_id, period_number, ord,
+                       point, target, kind, committee_position, presenter_position,
+                       government_position, other_json, segments_json, notes_json,
+                       related_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (rid, period, i, p.get("n"), p.get("target"), p.get("kind"),
+                 (pos.get("committee") or {}).get("code"),
+                 (pos.get("presenter") or {}).get("code"),
+                 (pos.get("government") or {}).get("code"),
+                 _json_or_none(said), _json_or_none(p.get("segments")),
+                 _json_or_none(p.get("notes")), _json_or_none(p.get("related"))))
+            pid = cur.lastrowid
+            conn.executemany(
+                "INSERT INTO committee_report_point_ref(point_id, period_number, ord, "
+                "motion_number, motion_point) VALUES (?,?,?,?,?)",
+                [(pid, period, j, num, pt) for j, (num, pt) in enumerate(p.get("refs") or [])])
+            conn.executemany(
+                "INSERT INTO committee_report_point_sponsor(point_id, period_number, ord, "
+                "name, person_id, committee_id, is_committee, faction) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                [(pid, period, j, s.get("name"),
+                  s.get("personID") if s.get("personID") in known_people else None,
+                  s.get("committeeId"), 1 if s.get("committee") else 0, s.get("faction"))
+                 for j, s in enumerate(p.get("submitters") or [])])
+    conn.commit()
+    logger.info("Loaded %d committee reports on bills, %d amendment points (cycle %s)",
+                n, points, period)
+    return n
+
+
 def load_committee_videos(conn: sqlite3.Connection, registry: dict) -> int:
     """Load the committee recordings registry (§6F / BIZ-16).
 
@@ -6148,6 +6237,10 @@ def _build_database(data_dir: str | Path, db_path: str | Path, *,
         for mp in sorted((data_dir / "processed").glob("committee-minutes-*.json")):
             load_committee_minutes(conn, json.loads(mp.read_text()))
 
+        # What those committees decided on the bills' amendments (BIZ-36).
+        for rp in sorted((data_dir / "processed").glob("committee-reports-*.json")):
+            load_committee_reports(conn, json.loads(rp.read_text()))
+
         # Recordings last of the committee stages: a video is matched to a body
         # and then to that body's meeting, so both have to be in first (BIZ-16).
         vp = data_dir / "processed" / "committee-videos.json"
@@ -6253,7 +6346,8 @@ def _build_database(data_dir: str | Path, db_path: str | Path, *,
 _PROCESSED_GLOBS = ("representatives-*.json", "advocates-*.json", "bills-*.json",
                     "law-changes-*.json", "law-texts-*.jsonl.gz", "votes-*.json",
                     "committees-*.json",
-                    "committee-minutes-*.json", "committee-videos.json",
+                    "committee-minutes-*.json", "committee-reports-*.json",
+                    "committee-videos.json",
                     "committee-timing.json", "*-session.json", "officeholders.json", "aktualis.json",
                     "asset-declarations.json")
 
@@ -6543,6 +6637,10 @@ def _update_database(data_dir: str | Path, db_path: str | Path, *,
                 minutes_files.add(stale)
         for p in sorted(minutes_files):
             load_committee_minutes(conn, json.loads(p.read_text()))
+        # Linked to the bills and the sittings when served, so only a change to
+        # the file itself reloads it.
+        for p in changed["committee-reports-*.json"]:
+            load_committee_reports(conn, json.loads(p.read_text()))
         # A video points at a committee and a meeting, so the same reload
         # invalidates the matching. It is one small file and the whole of it is
         # rewritten each pass, so it is simply re-run whenever anything it links

@@ -1041,7 +1041,8 @@ def _committee_body(c, members: list, counts: dict) -> str:
     return _wrap(body)
 
 
-def _minutes_body(m, agenda: list, speakers: list, videos: list = ()) -> str:
+def _minutes_body(m, agenda: list, speakers: list, videos: list = (),
+                  reports: list = (), kind: str = "jegyzőkönyv") -> str:
     """The sitting's agenda and who spoke, for a crawler and a reader with JS
     off (§8.6 / BIZ-13).
 
@@ -1055,7 +1056,7 @@ def _minutes_body(m, agenda: list, speakers: list, videos: list = ()) -> str:
                          _hu_date(m["held_on"] or (m["held_at"] or "")[:10])) if x]
     if m["speeches"]:
         facts.append(f"{m['speeches']} felszólalás")
-    body = f"<h1>{_esc(m['committee_name'] or '')} – jegyzőkönyv</h1>"
+    body = f"<h1>{_esc(m['committee_name'] or '')} – {_esc(kind)}</h1>"
     if facts:
         body += "<p>" + " · ".join(_esc(x) for x in facts) + "</p>"
     if agenda:
@@ -1079,7 +1080,23 @@ def _minutes_body(m, agenda: list, speakers: list, videos: list = ()) -> str:
         body += "<h2>Felvétel</h2><ul>" + "".join(
             "<li>" + _link(v["url"], v["title"] or "Az ülés felvétele")
             + "</li>" for v in videos) + "</ul>"
+    # What it decided on the bills' amendments (BIZ-36): a recent sitting's
+    # reports are filed weeks before its minutes, and may be all it has.
+    if reports:
+        body += "<h2>A bizottság jelentései</h2><ul>" + "".join(
+            "<li>" + _report_line(r) + "</li>" for r in reports) + "</ul>"
     return _wrap(body)
+
+
+def _report_line(r: dict) -> str:
+    """One report in the crawlable body: the bill and how its points fared."""
+    label = " ".join(x for x in (r["billNumber"], r["billTitle"]) if x)
+    line = (_link(f"/bills/{r['billId']}", label) if r["held"] else _esc(label))
+    tally = [f"{r[key]} {word}" for key, word in (
+        ("supported", "támogatott"), ("modified", "változtatással fenntartott"),
+        ("rejected", "nem támogatott"),
+        ("inadmissible", "Házszabálynak nem megfelelő")) if r[key]]
+    return line + (" – módosítópontok: " + ", ".join(tally) if tally else "")
 
 
 def _vote_body(v, subjects: list, title: str) -> str:
@@ -1105,21 +1122,35 @@ def _vote_body(v, subjects: list, title: str) -> str:
 
 # --- route registration -----------------------------------------------------
 
-def _recorded_meeting(db: sqlite3.Connection, meeting_id: str):
+def _sitting_reports(db: sqlite3.Connection, meeting_id: str) -> list[dict]:
+    """The committee's reports made on this sitting, none where the DB predates
+    them (BIZ-36, EXT-6)."""
+    from .modules.committees.reports import sitting_reports
+    try:
+        return sitting_reports(db, meeting_id)
+    except sqlite3.Error:
+        return []
+
+
+def _recorded_meeting(db: sqlite3.Connection, meeting_id: str, reports: list):
     """A sitting we hold no minutes of, and the recordings of it (BIZ-27).
 
     Returns the same columns the minutes lookup selects, so the card and the
     crawlable body are built once for both states, and `(None, [])` where there
     is nothing to serve — no such meeting, or one that left neither a record nor
-    a recording. A DB without the video table answers that too (EXT-6).
+    a recording nor a report on a bill (BIZ-36), which is when the API has no
+    page for it either. A DB without the video table answers that too (EXT-6).
     """
     try:
         videos = [dict(v) for v in db.execute(
             """SELECT url, title FROM committee_video
                 WHERE meeting_id = ? ORDER BY continued, published_at""",
             (meeting_id,))]
-        if not videos:
-            return None, []
+    except sqlite3.Error:
+        videos = []
+    if not videos and not reports:
+        return None, []
+    try:
         m = db.execute("""
             SELECT mt.id AS meeting_id, mt.committee_id, mt.held_at,
                    mt.number_in_year, mt.minutes_url AS url, mt.period_number,
@@ -1432,12 +1463,14 @@ def register(app) -> None:
         except sqlite3.Error:
             return plain(request)
         videos: list = []
-        if not m:
-            # No record — but the sitting may still have been streamed, and the
-            # page is served for the recording alone (BIZ-27). Answering 404
-            # here would have the crawler, and every share preview, call a page
-            # that exists missing.
-            m, videos = _recorded_meeting(db, meeting_id)
+        reports = _sitting_reports(db, meeting_id)
+        minutes = m is not None
+        if not minutes:
+            # No record — but the sitting may still have been streamed, or have
+            # produced reports on bills, and the page is served for either alone
+            # (BIZ-27, BIZ-36). Answering 404 here would have the crawler, and
+            # every share preview, call a page that exists missing.
+            m, videos = _recorded_meeting(db, meeting_id, reports)
         if not m or not period_in_scope(m["period_number"]):
             return _missing(request)
         try:
@@ -1460,9 +1493,9 @@ def register(app) -> None:
 
         date_hu = _hu_date(m["held_on"] or (m["held_at"] or "")[:10])
         # What the page IS: the sitting's record, or — where we hold none — its
-        # recording. The card says which rather than promising a jegyzőkönyv
-        # that is still weeks from being published.
-        kind = "jegyzőkönyv" if not videos else "ülés"
+        # recording or its reports. The card says which rather than promising a
+        # jegyzőkönyv that is still weeks from being published.
+        kind = "jegyzőkönyv" if minutes else "ülés"
         title = f"{m['committee_name']} – {kind}"
         if date_hu:
             title += f", {date_hu}"
@@ -1475,10 +1508,13 @@ def register(app) -> None:
             bits.append(f"{len(agenda)} napirendi pont")
         if videos:
             bits.append(f"{len(videos)} felvétel")
+        if reports:
+            bits.append(f"{len(reports)} jelentés törvényjavaslatról")
         description = (f"A(z) {m['committee_name']} "
                        + (f"{date_hu} tartott " if date_hu else "")
-                       + ("ülésének felvétele" if videos
-                          else "ülésének jegyzőkönyve")
+                       + ("ülésének jegyzőkönyve" if minutes
+                          else "ülésének felvétele" if videos
+                          else "ülésének jelentései")
                        + (": " + ", ".join(bits) if bits else "")
                        + " a Parlamonitoron.")
         return render(
@@ -1494,9 +1530,10 @@ def register(app) -> None:
                 ("Bizottságok", "/representatives/committees"),
                 (_truncate(m["committee_name"], 60),
                  f"/representatives/committees/{m['committee_id']}"),
-                ("Felvétel" if videos else "Jegyzőkönyv",
+                ("Jegyzőkönyv" if minutes else "Felvétel" if videos
+                 else "Jelentések",
                  f"/representatives/committees/meetings/{meeting_id}")])],
-            body=_minutes_body(m, agenda, speakers, videos))
+            body=_minutes_body(m, agenda, speakers, videos, reports, kind))
 
     @app.get("/representatives/committees/{committee_id}",
              response_class=HTMLResponse, include_in_schema=False)

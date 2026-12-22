@@ -71,12 +71,14 @@ function setOnlyAvailable(on) {
 //                              recording is all there is
 //   a published PDF, unread    the committee's meeting list, where the row
 //                              offers the PDF itself
-//   neither                    nowhere. The card is rendered as a plain <div>:
+//   a report on a bill         the same page, which lists what the committee
+//                              decided that day (BIZ-36)
+//   none of these              nowhere. The card is rendered as a plain <div>:
 //                              a sitting that left no record and no recording
 //                              has nothing to open, and a link that lands on an
 //                              empty page is worse than one not offered.
 function meetingTarget(m) {
-  if (m.speeches || (m.videos || []).length) {
+  if (m.speeches || (m.videos || []).length || m.reports) {
     return { name: 'committee-minutes', params: { meetingId: m.id } }
   }
   if (m.minutesUrl) {
@@ -273,6 +275,9 @@ onBeforeUnmount(() => {
           </span>
           <span v-else class="badge upcoming">⏳ {{ $t('committees.noMinutes') }}</span>
           <span v-if="m.videos.length" class="badge partial">▶ {{ m.videos.length }}</span>
+          <span v-if="m.reports" class="badge partial">
+            {{ $t('committeeReports.count', { n: m.reports }, m.reports) }}
+          </span>
         </div>
       </component>
     </div>

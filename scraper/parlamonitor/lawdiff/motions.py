@@ -42,7 +42,7 @@ _TARGET = re.compile(r"^(?:Törvényjavaslat|Javaslat|Határozati javaslat|Öná
                      r" érintett rendelkezése:\s*(.*)$")
 _KIND = re.compile(r"^Módosítás jellege:\s*(.*)$")
 _STOP = re.compile(r"^(Indokolás|INDOKOLÁS)\b")
-_STARTS_PARAGRAPH = re.compile(
+STARTS_PARAGRAPH = re.compile(
     r"^(?:„|\(\d+[a-z]?\)\s|[a-z]{1,2}\)\s|\d+(?:/[A-Z])?\. §|\d+[a-z]?\.\s|\[)")
 
 
@@ -58,7 +58,7 @@ def _paragraphs(lines: list[dict]) -> list[list[list[str]]]:
     for ln in lines:
         text = "".join(t for _, t in ln["runs"]).strip()
         new = (prev is None
-               or _STARTS_PARAGRAPH.match(text)
+               or STARTS_PARAGRAPH.match(text)
                or _POINT.match(text) or _TARGET.match(text) or _KIND.match(text)
                or _STOP.match(text)
                or (prev is not None and prev["x1"] < 0.78 * prev["right"]))
@@ -73,10 +73,10 @@ def _paragraphs(lines: list[dict]) -> list[list[list[str]]]:
                 last.append([mark, joiner])
             last.extend(runs)
         prev = ln
-    return [_merge(p) for p in paras]
+    return [merge_runs(p) for p in paras]
 
 
-def _merge(runs: list[list[str]]) -> list[list[str]]:
+def merge_runs(runs: list[list[str]]) -> list[list[str]]:
     out: list[list[str]] = []
     for m, t in runs:
         if out and out[-1][0] == m:
@@ -90,7 +90,7 @@ def _plain(runs: list[list[str]]) -> str:
     return re.sub(r"\s+", " ", "".join(t for _, t in runs)).strip()
 
 
-def _segments(paras: list[list[list[str]]]) -> list[list[str]]:
+def segments(paras: list[list[list[str]]]) -> list[list[str]]:
     """Marked paragraphs → diff segments ``[op, text]`` (op ``eq``/``ins``/``del``).
 
     Underlined text is an insertion. A deletion is what sits inside a bracket
@@ -174,7 +174,7 @@ def parse(lines: list[dict]) -> dict:
     out = []
     marked = False
     for p in points:
-        segs = _segments(p["paras"])
+        segs = segments(p["paras"])
         marked = marked or any(op != "eq" for op, _ in segs)
         out.append({"n": p["n"], "target": p["target"], "kind": p["kind"],
                     "segments": segs})

@@ -77,7 +77,8 @@ def test_committee_sheet_separates_current_and_former_members(client):
     assert [(f["name"], f["reason"]) for f in c["formerMembers"]] == [
         ("Nagy Anna", "lemondott")]
     assert [s["name"] for s in c["subcommittees"]] == ["Ellenőrző Albizottság"]
-    assert c["counts"] == {"meetings": 2, "minutes": 1, "discussed": 2, "tabled": 1}
+    assert c["counts"] == {"meetings": 2, "minutes": 1, "discussed": 2, "tabled": 1,
+                           "reports": 0}
 
 
 def test_the_roster_carries_the_portrait_the_person_row_holds(conn, client):

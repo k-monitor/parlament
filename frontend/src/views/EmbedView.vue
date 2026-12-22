@@ -404,7 +404,7 @@ const siteHref = computed(() => {
             v-if="kind === 'search-trend'"
             :buckets="data.buckets" :granularity="data.granularity"
             :start="data.start" :end="data.end" :markers="cycleMarkers"
-            :caption="''" :unit="$t('search.results')"
+            :caption="title" :show-caption="false" :unit="$t('search.results')"
           />
 
           <!-- Faction speaking time (REP-4) -->
@@ -488,7 +488,7 @@ const siteHref = computed(() => {
             v-else-if="kind === 'vote-participation'"
             :segments="pieSegments" :extra="pieExtra"
             :extra-note="pieExtra.length ? $t('profile.vbNotMpNote') : ''"
-            :caption="''" :total-label="$t('profile.vbUnit')"
+            :caption="title" :show-caption="false" :total-label="$t('profile.vbUnit')"
           />
         </template>
       </StateBlock>

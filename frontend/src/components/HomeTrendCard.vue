@@ -84,6 +84,7 @@ const fmt = (n) => (n ?? 0).toLocaleString('hu-HU')
         :buckets="entry.trend.buckets" :granularity="entry.trend.granularity"
         :start="entry.trend.start" :end="entry.trend.end" :markers="cycleMarkers"
         :height="64" :unit="$t('search.results')"
+        :caption="$t('search.trendCaption', { q: term })" :show-caption="false"
       />
       <span v-else-if="entry" class="trendcard__empty soft small">{{ $t('home.examplesEmpty') }}</span>
       <span v-else class="trendcard__skeleton" aria-hidden="true"></span>

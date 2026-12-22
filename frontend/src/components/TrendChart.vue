@@ -19,6 +19,9 @@ const props = defineProps({
   // bucket that contains the date, deduped when several share one bucket.
   markers: { type: Array, default: () => [] },
   caption: { type: String, default: '' },
+  // When false the caption still labels the chart for assistive tech but isn't
+  // shown as a visible figcaption (the parent provides its own heading).
+  showCaption: { type: Boolean, default: true },
   unit: { type: String, default: '' },
   height: { type: Number, default: 120 }, // plot height in px (compact teasers pass less)
   // When true, clicking a bar emits `select` with the inclusive date range that
@@ -273,7 +276,7 @@ function tickStyle(t) {
 
 <template>
   <figure v-if="filled.length" class="trend" style="margin:0;">
-    <figcaption v-if="caption" class="small soft" style="margin-bottom:.5rem;">{{ caption }}</figcaption>
+    <figcaption v-if="caption && showCaption" class="small soft" style="margin-bottom:.5rem;">{{ caption }}</figcaption>
 
     <div ref="wrap" class="plot" :class="{ selectable }"
          @mousemove="onMove" @mouseleave="onLeave" @click="onClick">

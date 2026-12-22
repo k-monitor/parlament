@@ -11,6 +11,12 @@ Two sittings can share a date (e.g. an extraordinary sitting in the evening);
 they are separate rows, as on the site. Such a pair can carry the same playlist
 link, so clock times that disagree with the speech span are left blank.
 
+top_words: the day's three biggest word-cloud words, in the order the day page
+ranks them (/proceedings/sessions/{id}/wordcloud with the page's default of 80
+words, so the ranking is the same; TF-IDF against the rest of the cycle, chairing
+turns excluded). Since 22 December the site reduces cloud words to their base
+form on every cycle; the cycle-42 days (Feb-Mar) have no multi-word names.
+
 Output: out/09_longest_day/days.csv (longest first) + summary.json
 """
 import argparse
@@ -18,6 +24,8 @@ import urllib.parse
 from datetime import datetime, timedelta
 
 import common as c
+
+CLOUD_WORDS = 80  # the day page's word cloud size (the API default)
 
 
 def hms(s: str) -> timedelta:
@@ -43,6 +51,10 @@ def main() -> None:
     args = ap.parse_args()
 
     days = c.sitting_days()
+    clouds = c.get_many([(f"/proceedings/sessions/{d['id']}/wordcloud", {"limit": CLOUD_WORDS})
+                         for d in days], label="word clouds")
+    top_words = {d["id"]: ", ".join(w["text"] for w in ((cl or {}).get("words") or [])[:3])
+                 for d, cl in zip(days, clouds)}
     rows = []
     for d in c.session_details(days):
         s = d["session"]
@@ -67,6 +79,7 @@ def main() -> None:
             "speakers": len({(x.get("speaker") or {}).get("person_id") for x in own} - {None}),
             "speaking_time": c.hours(sum(x.get("duration") or 0 for x in own)),
             "agenda_items": len(d.get("agenda") or []),
+            "top_words": top_words.get(s["id"], ""),
             "processing": s.get("processing"),
             "page": f"{c.SITE}/sessions/{s['id']}", "seconds": span or 0,
         })
@@ -78,7 +91,7 @@ def main() -> None:
     out = c.out_dir("09_longest_day")
     fields = ["rank", "date", "sitting", "cycle", "length", "hours", "start", "end",
               "clock_hours", "speeches", "speakers", "speaking_time", "agenda_items",
-              "processing", "page"]
+              "top_words", "processing", "page"]
     c.write_csv(out / "days.csv", rows, fields)
     c.write_json(out / "summary.json", {
         "year": c.YEAR, "sitting_days": len(rows), "total_hours": round(total / 3600, 1),
@@ -86,7 +99,7 @@ def main() -> None:
         "longest": rows[0] if rows else None, "shortest": rows[-1] if rows else None,
     })
     c.print_table(rows, ["rank", "date", "length", "start", "end", "speeches", "speakers",
-                         "agenda_items"], args.top,
+                         "agenda_items", "top_words"], args.top,
                   f"{len(rows)} sitting days in {c.YEAR}, {total / 3600:.0f} hours in all")
     print(f"\n-> {out}/days.csv   ({c.http_summary()})")
 

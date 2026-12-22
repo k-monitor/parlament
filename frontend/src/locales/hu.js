@@ -1294,6 +1294,8 @@ export default {
     topic: 'Téma',
     sortNumber: 'Irományszám szerint',
     sortDate: 'Benyújtás szerint',
+    sortUpdated: 'Utolsó frissítés szerint',
+    updated: 'frissítve',
     count: 'törvényjavaslat',
     bySponsor: 'Benyújtó',
     viewProfile: 'Képviselő profilja',
@@ -1302,6 +1304,9 @@ export default {
     submitterPortfolio: 'A tárca oldala',
     submitters: 'Benyújtók',
     submittedDate: 'Benyújtás dátuma',
+    updatedDate: 'Utolsó frissítés',
+    updatedDateHint: 'Az irományhoz a parlament.hu-n rögzített legutóbbi dátum: esemény, bizottsági esemény, ' +
+      'szavazás, dokumentum, nem önálló iromány vagy kihirdetés. A határidők nem számítanak bele.',
     timeline: 'A törvényjavaslat útja',
     timelineNote: 'A jogalkotási szakaszok sorrendben; a megtett lépések kiemelve, a hátralévők halványítva.',
     stageDone: 'megtörtént',

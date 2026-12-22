@@ -698,6 +698,54 @@ def load_office_holders(conn: sqlite3.Connection, registry: dict) -> int:
 # Bills (irományok) registry
 # ---------------------------------------------------------------------------
 
+# The dated child records an iromány's last update is read from (BILL-17), next
+# to its own submission and promulgation dates. Deadlines are left out: they say
+# what is due, not what happened.
+_BILL_UPDATE_SOURCES = (("bill_event", "event_date"),
+                        ("bill_committee_event", "event_date"),
+                        ("bill_vote", "vote_date"),
+                        ("bill_document", "doc_date"),
+                        ("bill_motion", "submitted_date"))
+
+
+def _bill_updated_date_missing(conn: sqlite3.Connection) -> bool:
+    """Whether this DB's ``bill`` table predates ``updated_date`` (BILL-17)."""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(bill)")}
+    return bool(cols) and "updated_date" not in cols
+
+
+def _ensure_bill_updated_date(conn: sqlite3.Connection) -> None:
+    """Add ``bill.updated_date`` in place if missing and fill it for every cycle.
+
+    All cycles at once, because the archive ones have no other occasion: their
+    bills files never change again, so no incremental update reloads them."""
+    if _bill_updated_date_missing(conn):
+        conn.execute("ALTER TABLE bill ADD COLUMN updated_date TEXT")
+        refresh_bill_updated_dates(conn)
+
+
+def refresh_bill_updated_dates(conn: sqlite3.Connection,
+                               periods: list[int | None] | None = None) -> None:
+    """Derive each iromány's last update — the latest date on its record — for
+    ``periods``, or for every cycle when omitted (BILL-17).
+
+    Upstream publishes no modification date, so this is the newest of the
+    submission, the promulgation and the dated child records. A date still ahead
+    of the load is passed over: the source has mistyped years ("2121-11-26" on a
+    2021 committee event) that would otherwise head the list for a century."""
+    dates = " UNION ALL ".join(
+        ["SELECT bill.submitted_date AS d", "SELECT bill.promulgation_date"]
+        + [f"SELECT {column} FROM {table} WHERE bill_id = bill.id"
+           for table, column in _BILL_UPDATE_SOURCES])
+    sql = f"UPDATE bill SET updated_date = (SELECT MAX(d) FROM ({dates}) WHERE d <= ?)"
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if periods is None:
+        conn.execute(sql, (now,))
+    else:
+        for period in periods:
+            conn.execute(f"{sql} WHERE period_number IS ?", (now, period))
+
+
 def load_bills(conn: sqlite3.Connection, registry: dict) -> int:
     """Load a cycle's bills + sponsors (Bills module). Re-ingesting a cycle
     replaces its bills (idempotent, ING-4). Sponsors join to the shared person
@@ -714,6 +762,7 @@ def load_bills(conn: sqlite3.Connection, registry: dict) -> int:
     # through (schema.sql); it lands with the next bills load, no rebuild needed.
     conn.execute("CREATE INDEX IF NOT EXISTS idx_bill_motion_number "
                  "ON bill_motion(bill_number)")
+    _ensure_bill_updated_date(conn)
 
     # Replace this cycle's bills (delete children first for the FK). Every
     # per-bill child table is cleared so a re-ingest is fully idempotent.
@@ -813,6 +862,7 @@ def load_bills(conn: sqlite3.Connection, registry: dict) -> int:
                 (bid, pid, faction_id, sp.get("label"), i))
 
         _load_bill_detail(conn, bid, rec.get("detail") or {}, _person)
+    refresh_bill_updated_dates(conn, [period])
     _relink_agenda_bills(conn)
     conn.commit()
     logger.info("Loaded %d bills (cycle %s)", len(data), period)
@@ -6368,6 +6418,9 @@ def _update_database(data_dir: str | Path, db_path: str | Path, *,
         # a newly installed dictionary reaches every stored sitting, archive
         # included, which no processed file will ever reload.
         norm_stale = _word_norm_stale(live)
+        # And for the last-update column of a DB built before it (BILL-17): the
+        # archive cycles' bills files will never change to bring it in.
+        bill_dates_missing = _bill_updated_date_missing(live)
     finally:
         live.close()
 
@@ -6375,14 +6428,17 @@ def _update_database(data_dir: str | Path, db_path: str | Path, *,
     removed = _removed_sessions(processed, prev)
     n_changed = sum(len(v) for v in changed.values())
     if n_changed == 0 and not removed:
-        if not portfolios_stale and not repairs_stale and not norm_stale:
+        if not (portfolios_stale or repairs_stale or norm_stale
+                or bill_dates_missing):
             logger.info("No processed file changed since last load; DB is up to date")
             return False
         logger.info("No processed file changed, but %s did — updating",
                     " and ".join(what for what, stale in (
                         ("the portfolio mapping", portfolios_stale),
                         ("the link derivation", repairs_stale),
-                        ("the word normalization", norm_stale)) if stale))
+                        ("the word normalization", norm_stale),
+                        ("the bills' last-update column", bill_dates_missing))
+                        if stale))
     else:
         logger.info("Incremental update: %d changed file(s), %d removed sitting(s) — %s",
                     n_changed, len(removed),
@@ -6405,6 +6461,7 @@ def _update_database(data_dir: str | Path, db_path: str | Path, *,
             registry = json.loads(p.read_text())
             _load_period_meta(conn, registry.get("meta", {}))
             load_advocates(conn, registry)
+        _ensure_bill_updated_date(conn)
         reloaded_bill_periods: set[int] = set()
         for p in changed["bills-*.json"]:
             registry = json.loads(p.read_text())

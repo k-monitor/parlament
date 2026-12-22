@@ -433,10 +433,11 @@ def _published_time(value: str | None) -> list[tuple[str, str]]:
     day (`session.date`, because `date_start` is midnight-padded rather than a
     real time of day) and a full UTC timestamp for an iromány or a vote.
 
-    Nothing here emits `article:modified_time`: none of these records is ever
-    revised, and the timestamps that do move (`session.scraped_at`, a re-load of
-    an iromány) would churn on every re-scrape and claim a change to the content
-    that never happened.
+    Nothing here emits `article:modified_time`: a speech, a sitting day and a vote
+    are never revised, and the timestamps that do move (`session.scraped_at`, a
+    re-load of an iromány) would churn on every re-scrape and claim a change to the
+    content that never happened. The one record that does grow is an iromány, and
+    its `Legislation` block says when it last did (`dateModified`, BILL-17).
     """
     return [("article:published_time", value)] if value else []
 
@@ -1633,10 +1634,8 @@ def register(app) -> None:
         which is also the split the two browse pages and the sitemaps make,
         whichever of the two URLs was actually requested."""
         try:
-            b = db.execute(
-                """SELECT id, bill_number, title, type, main_type, status,
-                          submitted_date, text_url, period_number
-                   FROM bill WHERE id = ?""", (bill_id,)).fetchone()
+            # `*`, because `updated_date` is missing from a DB older than BILL-17.
+            b = db.execute("SELECT * FROM bill WHERE id = ?", (bill_id,)).fetchone()
             if not b or not period_in_scope(b["period_number"]):
                 return _missing(request)
             url_path = (f"/bills/{bill_id}" if b["main_type"] == "T"
@@ -1724,6 +1723,8 @@ def register(app) -> None:
                 legislation["legislationType"] = doc_type
             if b["submitted_date"]:
                 legislation["datePublished"] = b["submitted_date"]
+            if "updated_date" in b.keys() and b["updated_date"]:
+                legislation["dateModified"] = b["updated_date"]
             if sponsors:
                 # A sponsor with no person behind it is a body — the government
                 # through a tárca, or a committee — not a Person.

@@ -2402,9 +2402,10 @@ iromány type together**, those two included, is browsable on a third page
   iromány number** — readers cite an iromány by its number (`T/438`) as often as
   by title, so typing one must find it, and a fully typed number **ranks ahead**
   of the longer numbers it is a prefix of (`T/438` before `T/4388`). Text
-  matching is **accent- and case-insensitive** (§4B FOLD-1).
+  matching is **accent- and case-insensitive** (§4B FOLD-1). The list sorts by
+  **number** (default), **submission date** or **last update** (BILL-17).
 - **BILL-2 (MUST).** A **bill detail** view shows the bill number, title, type,
-  status, submission date, and its sponsors. It links to the **official bill
+  status, submission date, last update (BILL-17), and its sponsors. It links to the **official bill
   text on parlament.hu** (LEGAL-1); the PDF is **embedded inline but loaded on
   demand** (revealed by a button), so it is never fetched unless the user asks.
   Where no text exists, the view degrades gracefully and falls back to the
@@ -2610,6 +2611,21 @@ iromány type together**, those two included, is browsable on a third page
     a duplicate of the other. Part of the Bills module's vertical slice
     (BILL-5): it disappears with the module (EXT-6), and its tárca filter
     disappears with the §6C module on its own.
+
+- **BILL-17 (SHOULD).** Every iromány carries a **last update date**, shown on
+  the bills list (where it differs from the submission day) and on the detail
+  view, and the bills list can be **sorted by it**, most recent first
+  (`sort=updated`, in the URL like every other list state). parlament.hu
+  publishes no modification date, so it is **derived**: the latest of the
+  submission, the promulgation and the dated entries of the adatlap (BILL-7) —
+  events, committee events, votes, documents and dependent motions. **Deadlines
+  do not count** (they are what is due, not what happened), nor does any date
+  still in the future at load time (the source has mistyped years). The detail
+  view **says what the date counts** (TRUST-1). Stored as `bill.updated_date` by
+  the loader; a DB from before the column gains it, for every cycle, on the next
+  `--update`. Search engines are told the same date: it is the page's `lastmod` in
+  the sitemap (SEO-1; the submission date where there is none) and the
+  `dateModified` of its structured data (SEO-5).
 
 ### What a bill changes (BILL-14..16)
 

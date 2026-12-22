@@ -1159,11 +1159,15 @@ export default {
     // The machine-read label (TOPIC-8); the filter returns exactly the rows
     // whose chip shows it.
     topic: 'Topic',
-    sortNumber: 'By bill number', sortDate: 'By submission', count: 'bills',
+    sortNumber: 'By bill number', sortDate: 'By submission',
+    sortUpdated: 'By last update', updated: 'updated', count: 'bills',
     bySponsor: 'Submitter', viewProfile: 'View profile', clearSponsor: 'Clear filter',
     noResults: 'No matching bills.', submitters: 'Submitters',
     submitterPortfolio: 'Open portfolio page',
     submittedDate: 'Submission date',
+    updatedDate: 'Last update',
+    updatedDateHint: 'The latest date recorded for the document on parlament.hu: an event, committee event, ' +
+      'vote, document, dependent motion or promulgation. Deadlines do not count.',
     timeline: "The bill's progress",
     timelineNote: 'Legislative stages in order; completed steps are highlighted, upcoming ones dimmed.',
     stageDone: 'completed', stageCurrent: 'current status', stagePending: 'not yet reached',

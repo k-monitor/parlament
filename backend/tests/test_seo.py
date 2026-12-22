@@ -251,6 +251,67 @@ def test_irományok_are_split_the_way_their_canonical_is(seo_client):
     assert not any("doc-uuid-3" in loc for loc in bills)
 
 
+def _lastmods(client, path: str) -> dict[str, str | None]:
+    """id → lastmod of a child sitemap, in the order it lists them."""
+    return {u.find(SM + "loc").text.rsplit("/", 1)[1]:
+            getattr(u.find(SM + "lastmod"), "text", None)
+            for u in ET.fromstring(client.get(path).text).iter(SM + "url")}
+
+
+def test_an_iromány_is_dated_by_its_last_update(seo_client, conn):
+    """Dated by its submission, a bill's page looked unchanged ever since to a
+    search engine, whatever had been debated and voted on it (BILL-17)."""
+    # T/100 was submitted on 10 May; its last committee event is of 26 May.
+    assert _lastmods(seo_client, "/sitemap-bills-1.xml") == {
+        "bill-uuid-2": "2026-05-12T09:00:00Z",
+        "bill-uuid-1": "2026-05-26T17:01:00Z"}
+
+    conn.execute("UPDATE bill SET updated_date = '2026-06-09T08:00:00Z' "
+                 "WHERE id = 'doc-uuid-3'")
+    conn.commit()
+    assert _lastmods(seo_client, "/sitemap-documents-1.xml") == {
+        "doc-uuid-3": "2026-06-09T08:00:00Z"}
+
+
+def test_an_iromány_without_a_last_update_is_dated_by_its_submission(
+        seo_client, conn):
+    conn.execute("UPDATE bill SET updated_date = NULL WHERE id = 'bill-uuid-1'")
+    conn.commit()
+    assert _lastmods(seo_client, "/sitemap-bills-1.xml")["bill-uuid-1"] == \
+        "2026-05-10T09:00:00Z"
+
+
+def test_irományok_stay_in_the_sitemap_of_a_db_without_the_last_update_column(
+        seo_client, conn):
+    """The site runs on the old DB until the loader's next pass adds the column. A
+    query that names it there would not fail loudly: the section would be empty."""
+    conn.execute("ALTER TABLE bill DROP COLUMN updated_date")
+    conn.commit()
+    assert _lastmods(seo_client, "/sitemap-bills-1.xml") == {
+        "bill-uuid-2": "2026-05-12T09:00:00Z",
+        "bill-uuid-1": "2026-05-10T09:00:00Z"}
+    assert _lastmods(seo_client, "/sitemap-documents-1.xml") == {
+        "doc-uuid-3": "2026-06-01T09:00:00Z"}
+
+
+def test_an_update_does_not_move_an_iromány_to_another_sitemap(
+        seo_client, conn, monkeypatch):
+    """The children are cut by submission, which never changes: were they cut by
+    last update, every vote would reshuffle the URLs between them."""
+    monkeypatch.setattr(seo, "URLS_PER_SITEMAP", 1)
+
+    def pages():
+        monkeypatch.setattr(seo, "_cache", {})
+        return [list(_lastmods(seo_client, f"/sitemap-bills-{n}.xml")) for n in (1, 2)]
+
+    # T/100 is the older submission and already the more recently updated one.
+    assert pages() == [["bill-uuid-2"], ["bill-uuid-1"]]
+    conn.execute("UPDATE bill SET updated_date = '2026-06-09T08:00:00Z' "
+                 "WHERE id = 'bill-uuid-1'")
+    conn.commit()
+    assert pages() == [["bill-uuid-2"], ["bill-uuid-1"]]
+
+
 def test_unknown_section_or_page_is_a_404(seo_client):
     assert seo_client.get("/sitemap-nosuch-1.xml").status_code == 404
     assert seo_client.get("/sitemap-speeches-99.xml").status_code == 404

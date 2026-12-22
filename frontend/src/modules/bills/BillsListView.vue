@@ -7,7 +7,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { api } from '../../api.js'
 import { store, loadMeta } from '../../store.js'
-import { formatDate } from '../../format.js'
+import { formatDateLocal } from '../../format.js'
 import { createSearchClicks } from '../../lib/searchClicks.js'
 import StateBlock from '../../components/StateBlock.vue'
 import ArchiveLinks from '../../components/ArchiveLinks.vue'
@@ -238,6 +238,7 @@ onUnmounted(() => clearTimeout(t))
           <select v-model="f.sort" @change="apply">
             <option value="number">{{ $t('bills.sortNumber') }}</option>
             <option value="date">{{ $t('bills.sortDate') }}</option>
+            <option value="updated">{{ $t('bills.sortUpdated') }}</option>
           </select>
         </label>
       </div>
@@ -246,7 +247,12 @@ onUnmounted(() => clearTimeout(t))
           <div class="billhead">
             <router-link :to="{ name: 'bill', params: { id: b.id } }" class="billnum" @click="clicks.hit(i)">{{ b.bill_number }}</router-link>
             <span class="badge" v-if="b.status">{{ b.status }}</span>
-            <span class="muted small" v-if="b.submitted_date">{{ formatDate(b.submitted_date) }}</span>
+            <span class="muted small" v-if="b.submitted_date">{{ formatDateLocal(b.submitted_date) }}</span>
+            <!-- Only where something has happened since the submission day: an
+                 untouched bill would just show the same date twice (BILL-17). -->
+            <span class="muted small" v-if="b.updated_date && formatDateLocal(b.updated_date) !== formatDateLocal(b.submitted_date)">
+              {{ $t('bills.updated') }}: {{ formatDateLocal(b.updated_date) }}
+            </span>
             <!-- What the model read the iromány's own text as being about
                  (TOPIC-8). `compact` for the same reason the sitting-day list
                  uses it: below ~840px the full name costs the row a line. -->

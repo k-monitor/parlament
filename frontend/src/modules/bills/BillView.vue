@@ -9,13 +9,14 @@ import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { api } from '../../api.js'
 import { store, loadMeta } from '../../store.js'
-import { formatDate, formatDateTime, isWithdrawn } from '../../format.js'
+import { formatDate, formatDateLocal, formatDateTime, isWithdrawn } from '../../format.js'
 import StateBlock from '../../components/StateBlock.vue'
 import FactionBadge from '../../components/FactionBadge.vue'
 import SpeakerLink from '../../components/SpeakerLink.vue'
 import HlsPlayer from '../../components/HlsPlayer.vue'
 import ShareButton from '../../components/ShareButton.vue'
 import TopicBadge from '../../components/TopicBadge.vue'
+import HelpTip from '../../components/HelpTip.vue'
 import LawChanges from './LawChanges.vue'
 import BillEvolution from './BillEvolution.vue'
 import AmendmentPoints from './AmendmentPoints.vue'
@@ -89,7 +90,7 @@ const meta = computed(() => {
     ['currentEvent', b.current_event],
     ['promulgationNumber', b.promulgation_number],
     ['mkNumber', b.mk_number],
-    ['promulgationDate', b.promulgation_date ? formatDate(b.promulgation_date) : null],
+    ['promulgationDate', b.promulgation_date ? formatDateLocal(b.promulgation_date) : null],
     ['lastModifier', b.last_modifier],
     ['remark', b.remark],
   ]
@@ -226,7 +227,12 @@ watch(() => route.hash, () => revealMotion(true))
         </div>
         <h1 :class="{ withdrawn: isWithdrawn(bill.status) }">{{ bill.title }}</h1>
         <p class="muted small" v-if="bill.submitted_date">
-          {{ $t('bills.submittedDate') }}: {{ formatDate(bill.submitted_date) }}
+          {{ $t('bills.submittedDate') }}: {{ formatDateLocal(bill.submitted_date) }}
+        </p>
+        <!-- Derived, not stated by the source, so it says what it counts (BILL-17). -->
+        <p class="muted small" v-if="bill.updated_date">
+          {{ $t('bills.updatedDate') }}: {{ formatDateLocal(bill.updated_date) }}
+          <HelpTip :label="$t('bills.updatedDate')"><p>{{ $t('bills.updatedDateHint') }}</p></HelpTip>
         </p>
         <dl v-if="meta.length || kozlonyHref" class="meta">
           <template v-for="[k, v] in meta" :key="k">

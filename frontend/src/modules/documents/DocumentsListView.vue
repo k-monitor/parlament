@@ -21,6 +21,7 @@ import { api } from '../../api.js'
 import { store, loadMeta } from '../../store.js'
 import { createSearchClicks } from '../../lib/searchClicks.js'
 import StateBlock from '../../components/StateBlock.vue'
+import ArchiveLinks from '../../components/ArchiveLinks.vue'
 import DocumentCard from '../../components/DocumentCard.vue'
 import MultiSelect from '../../components/MultiSelect.vue'
 import { topicGlyph, topicName } from '../../lib/topics.js'
@@ -282,6 +283,7 @@ onUnmounted(() => clearTimeout(t))
       </ul>
       <Pagination :page="page" :total-pages="totalPages" @goto="gotoPage" />
     </div>
+    <ArchiveLinks />
   </StateBlock>
 </template>
 

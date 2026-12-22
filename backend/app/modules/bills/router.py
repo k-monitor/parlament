@@ -149,6 +149,13 @@ def _has_portfolios(db: sqlite3.Connection) -> bool:
                            "AND name='portfolio_bill'").fetchone())
 
 
+def _has_updated_date(db: sqlite3.Connection) -> bool:
+    """Whether irományok carry their last update (BILL-17) — false on a DB from
+    before the column, until the loader's next pass adds it."""
+    return any(r["name"] == "updated_date"
+               for r in db.execute("PRAGMA table_info(bill)"))
+
+
 def _has_committees(db: sqlite3.Connection) -> bool:
     """Whether the §6F committee tables are in this DB (they are ingested only for
     the cycles the registry covers, and are absent from a DB built before them)."""
@@ -186,6 +193,17 @@ def _source_url(b: sqlite3.Row) -> Optional[str]:
     fixed link reaches every loaded bill at once; the stored URL (PDF, legacy
     archive page or portal search) only where upstream has no adatlap for it."""
     return bill_page_url(b["id"]) or b["source_url"]
+
+
+def _texts(b: sqlite3.Row) -> list[dict]:
+    """The files of a text published in parts (a budget bill and its volumes),
+    the bill itself first; empty for the usual single file. A DB the loader has
+    not touched since the column was added has no such column."""
+    raw = b["texts_json"] if "texts_json" in b.keys() else None
+    try:
+        return json.loads(raw) if raw else []
+    except ValueError:
+        return []
 
 
 def _stages(stages_json: Optional[str]) -> list[dict]:
@@ -372,7 +390,10 @@ def list_bills(
         None, description="Submitted on or after this local date (YYYY-MM-DD)"),
     date_to: Optional[str] = Query(
         None, description="Submitted on or before this local date (YYYY-MM-DD)"),
-    sort: str = Query("number", pattern="^(number|date|date_asc)$"),
+    sort: str = Query(
+        "number", pattern="^(number|date|date_asc|updated)$",
+        description="`number` (newest first), `date` / `date_asc` by submission, "
+                    "or `updated` — most recently updated first"),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     db: sqlite3.Connection = Depends(get_db),
@@ -470,10 +491,18 @@ def list_bills(
     # number_sort restarts every cycle, so rank by period first — otherwise an
     # unscoped list pages through the previous cycle's high numbers before any
     # current-cycle bill appears.
-    order = {"number": "b.period_number DESC, b.number_sort DESC",
+    by_number = "b.period_number DESC, b.number_sort DESC"
+    # A DB without the column yet falls back to the submission date, which is the
+    # update date of everything nothing has happened to since.
+    has_updated = _has_updated_date(db)
+    updated_col = "b.updated_date" if has_updated else "b.submitted_date"
+    order = {"number": by_number,
              "date": "b.submitted_date DESC",
              # SQLite sorts NULL first ascending; an undated iromány is not the oldest.
-             "date_asc": "b.submitted_date IS NULL, b.submitted_date ASC"}[sort]
+             "date_asc": "b.submitted_date IS NULL, b.submitted_date ASC",
+             # Whole batches share an instant (a cycle's closing, one vote on many
+             # bills), so the number settles ties and keeps the pages stable.
+             "updated": f"{updated_col} DESC, {by_number}"}[sort]
     if q:
         # A reader who typed a whole iromány number wants *that* iromány first,
         # not the longer numbers it is a prefix of ("T/438" before "T/4388").
@@ -500,7 +529,8 @@ def list_bills(
 
     rows = db.execute(
         f"""SELECT b.id, b.bill_number, b.title, b.type, b.main_type, b.status,
-                   b.submitted_date, b.text_url, b.source_url, b.period_number
+                   b.submitted_date, b.text_url, b.source_url, b.period_number,
+                   {'b.updated_date' if has_updated else 'NULL'} AS updated_date
             FROM bill b WHERE {where_sql}
             ORDER BY {order} LIMIT :limit OFFSET :offset""",
         {**params, "limit": limit, "offset": offset}).fetchall()
@@ -513,7 +543,8 @@ def list_bills(
             {
                 "id": r["id"], "bill_number": r["bill_number"], "title": r["title"],
                 "type": r["type"], "main_type": r["main_type"], "status": r["status"],
-                "submitted_date": r["submitted_date"], "text_url": r["text_url"],
+                "submitted_date": r["submitted_date"],
+                "updated_date": r["updated_date"], "text_url": r["text_url"],
                 "source_url": _source_url(r), "period_number": r["period_number"],
                 "sponsors": sponsors.get(r["id"], []),
                 "responder": responders.get(r["id"]),
@@ -1875,8 +1906,12 @@ def get_bill(bill_id: str, db: sqlite3.Connection = Depends(get_db)):
     return {
         "id": b["id"], "bill_number": b["bill_number"], "title": b["title"],
         "type": b["type"], "main_type": b["main_type"], "status": b["status"],
-        "submitted_date": b["submitted_date"], "text_url": b["text_url"],
-        "text_caption": b["text_caption"], "source_url": _source_url(b),
+        "submitted_date": b["submitted_date"],
+        # The latest dated entry on the record (BILL-17); derived by the loader.
+        "updated_date": b["updated_date"] if "updated_date" in b.keys() else None,
+        "text_url": b["text_url"],
+        "text_caption": b["text_caption"], "texts": _texts(b),
+        "source_url": _source_url(b),
         "no_text": bool(b["no_text"]), "period_number": b["period_number"],
         "stages": _stages(b["stages_json"]),
         "sponsors": sponsors,

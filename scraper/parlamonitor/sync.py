@@ -280,12 +280,15 @@ def _text_available(felicitas: FelicitasClient, speeches: list[dict]) -> bool:
 
 def _bills_fingerprint(records: list[dict]) -> str:
     """Signature of the bills list: any new bill or status/stage progression
-    changes it (mirrors the detail cache's per-bill fingerprint, aggregated)."""
+    changes it (mirrors the detail cache's per-bill fingerprint, aggregated), and
+    so does a file added to a text published in parts — a budget's chapter volumes
+    can follow the bill without moving its status."""
     h = hashlib.sha1()
     for r in sorted(records, key=lambda r: r.get("billId") or ""):
         stages = "".join(f"{s.get('key')}{int(bool(s.get('done')))}"
                          for s in (r.get("stages") or []))
-        h.update(f"{r.get('billId')}|{r.get('status')}|{stages}\n".encode("utf-8"))
+        texts = "".join(f"|{t.get('url')}" for t in (r.get("texts") or []))
+        h.update(f"{r.get('billId')}|{r.get('status')}|{stages}{texts}\n".encode("utf-8"))
     return f"{len(records)}:{h.hexdigest()[:16]}"
 
 

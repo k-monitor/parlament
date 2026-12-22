@@ -430,6 +430,7 @@ onBeforeUnmount(() => {
       <nav class="footer-col" :aria-label="$t('footer.aboutHeading')">
         <h2 class="footer-h">{{ $t('footer.aboutHeading') }}</h2>
         <router-link :to="{ name: 'about' }">{{ $t('footer.about') }}</router-link>
+        <router-link :to="{ name: 'archive' }">{{ $t('archive.title') }}</router-link>
         <a href="/api/docs" target="_blank" rel="noopener">API</a>
       </nav>
 

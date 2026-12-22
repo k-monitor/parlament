@@ -235,6 +235,23 @@ def test_update_adds_the_declaration_columns_to_a_pre_feature_db(data_dir, db_pa
         c.close()
 
 
+def test_update_adds_the_last_update_column_when_no_file_changed(data_dir, db_path):
+    """BILL-17: the archive cycles' bills files never change again, so a DB from
+    before the column gains it, filled for every cycle, on a pass that has
+    nothing to reload — and only on that one."""
+    before = _count(db_path, "SELECT updated_date FROM bill WHERE id='bill-uuid-1'")
+    c = sqlite3.connect(db_path)
+    c.execute("ALTER TABLE bill DROP COLUMN updated_date")
+    c.commit()
+    c.close()
+
+    assert loader.update_database(data_dir, db_path) is True
+    assert _count(db_path, "SELECT updated_date FROM bill "
+                           "WHERE id='bill-uuid-1'") == before
+    assert _count(db_path, "SELECT COUNT(*) FROM bill WHERE updated_date IS NULL") == 0
+    assert loader.update_database(data_dir, db_path) is False
+
+
 def test_update_builds_when_db_missing(data_dir, tmp_path):
     target = tmp_path / "fresh.db"
     assert not target.exists()

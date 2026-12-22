@@ -1159,11 +1159,15 @@ export default {
     // The machine-read label (TOPIC-8); the filter returns exactly the rows
     // whose chip shows it.
     topic: 'Topic',
-    sortNumber: 'By bill number', sortDate: 'By submission', count: 'bills',
+    sortNumber: 'By bill number', sortDate: 'By submission',
+    sortUpdated: 'By last update', updated: 'updated', count: 'bills',
     bySponsor: 'Submitter', viewProfile: 'View profile', clearSponsor: 'Clear filter',
     noResults: 'No matching bills.', submitters: 'Submitters',
     submitterPortfolio: 'Open portfolio page',
     submittedDate: 'Submission date',
+    updatedDate: 'Last update',
+    updatedDateHint: 'The latest date recorded for the document on parlament.hu: an event, committee event, ' +
+      'vote, document, dependent motion or promulgation. Deadlines do not count.',
     timeline: "The bill's progress",
     timelineNote: 'Legislative stages in order; completed steps are highlighted, upcoming ones dimmed.',
     stageDone: 'completed', stageCurrent: 'current status', stagePending: 'not yet reached',
@@ -1717,6 +1721,7 @@ export default {
       questions: 'Question analysis',
       topics: 'What is Parliament talking about?',
       interjections: 'Interjections',
+      archive: 'Parliamentary archive by term',
       settlements: 'Settlements',
       settlementReps: 'Own constituency',
       notfound: 'Page not found',
@@ -1774,6 +1779,53 @@ export default {
     moreOptionsButton: 'More ways to support',
     footer: 'Support us',
     close: 'Close',
+  },
+  archive: {
+    title: 'Archive',
+    lead: 'The complete public record of the National Assembly, term by term: sittings, representatives, committees, bills, documents and votes.',
+    total: 'Total: {n}.',
+    byCycle: '{name} by term',
+    otherLists: 'Other lists of the {years} term',
+    undated: 'Undated',
+    notFound: 'There is no such list in the archive.',
+    groups: { members: 'Representatives', advocates: 'Nationality advocates', speakers: 'Other speakers' },
+    kinds: {
+      sessions: {
+        name: 'Sittings',
+        title: 'Parliamentary sittings',
+        lead: 'Every sitting day of the term. Each has the day\'s transcript, speech by speech.',
+      },
+      representatives: {
+        name: 'Representatives',
+        title: 'Members of the Hungarian Parliament',
+        lead: 'The term\'s representatives and nationality advocates, and everyone else who spoke: ministers, state secretaries, guests.',
+      },
+      committees: {
+        name: 'Committees',
+        title: 'Committees of the National Assembly',
+        lead: 'The term\'s committees. Each has its members, its meetings and the documents it discussed.',
+      },
+      'committee-meetings': {
+        name: 'Committee minutes',
+        title: 'Minutes of committee meetings',
+        lead: 'The committee meetings of the term whose minutes can be read here.',
+      },
+      bills: {
+        name: 'Bills',
+        title: 'Bills',
+        lead: 'Every bill submitted in the term, and what became of it.',
+      },
+      documents: {
+        name: 'Other documents',
+        title: 'Parliamentary documents',
+        lead: 'Questions, interpellations, draft resolutions, reports and every other document. Bills have a list of their own.',
+      },
+      votes: {
+        name: 'Votes',
+        title: 'Parliamentary votes',
+        lead: 'The votes of the National Assembly, with the result and the count (yes–no–abstain).',
+      },
+    },
   },
   footer: {
     aboutHeading: 'Parlamonitor',

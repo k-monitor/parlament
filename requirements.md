@@ -2302,7 +2302,9 @@ to decide and the coming sitting).
     filing date), and by holding it around the filing date. Anything else stays
     **unlinked and still listed**: a filer the corpus does not know yet is no
     reason to hide a declaration the House published. Links are re-derived
-    whenever the people change.
+    whenever the people change, and a non-MP's name follows the office-holder
+    registry's current spelling (REP-11), so a name the House later corrects
+    does not keep its holder's declaration unlinked.
   - Biography, like REP-13: **not cycle-scoped**, listed with the adatlap's
     declarations in one list, newest first.
 
@@ -2402,11 +2404,17 @@ iromány type together**, those two included, is browsable on a third page
   iromány number** — readers cite an iromány by its number (`T/438`) as often as
   by title, so typing one must find it, and a fully typed number **ranks ahead**
   of the longer numbers it is a prefix of (`T/438` before `T/4388`). Text
-  matching is **accent- and case-insensitive** (§4B FOLD-1).
+  matching is **accent- and case-insensitive** (§4B FOLD-1). The list sorts by
+  **number** (default), **submission date** or **last update** (BILL-17).
 - **BILL-2 (MUST).** A **bill detail** view shows the bill number, title, type,
-  status, submission date, and its sponsors. It links to the **official bill
+  status, submission date, last update (BILL-17), and its sponsors. It links to the **official bill
   text on parlament.hu** (LEGAL-1); the PDF is **embedded inline but loaded on
   demand** (revealed by a button), so it is never fetched unless the user asks.
+  A text **published in several files** (budget and final-accounts bills: the
+  bill, the annexes of its reasoning, the chapter volumes — behind an "HTML" link
+  on parlament.hu) MUST list **every file under its own title**, each opened the
+  same way, with the bill itself first and as the document's text everywhere else;
+  the portal's row order does not say which one that is, the file name does.
   Where no text exists, the view degrades gracefully and falls back to the
   generic portal page. **It also surfaces the full upstream detail sheet
   (BILL-7)** so the page is not limited to the bare list row.
@@ -2610,6 +2618,21 @@ iromány type together**, those two included, is browsable on a third page
     a duplicate of the other. Part of the Bills module's vertical slice
     (BILL-5): it disappears with the module (EXT-6), and its tárca filter
     disappears with the §6C module on its own.
+
+- **BILL-17 (SHOULD).** Every iromány carries a **last update date**, shown on
+  the bills list (where it differs from the submission day) and on the detail
+  view, and the bills list can be **sorted by it**, most recent first
+  (`sort=updated`, in the URL like every other list state). parlament.hu
+  publishes no modification date, so it is **derived**: the latest of the
+  submission, the promulgation and the dated entries of the adatlap (BILL-7) —
+  events, committee events, votes, documents and dependent motions. **Deadlines
+  do not count** (they are what is due, not what happened), nor does any date
+  still in the future at load time (the source has mistyped years). The detail
+  view **says what the date counts** (TRUST-1). Stored as `bill.updated_date` by
+  the loader; a DB from before the column gains it, for every cycle, on the next
+  `--update`. Search engines are told the same date: it is the page's `lastmod` in
+  the sitemap (SEO-1; the submission date where there is none) and the
+  `dateModified` of its structured data (SEO-5).
 
 ### What a bill changes (BILL-14..16)
 
@@ -4386,6 +4409,17 @@ also states it outright (SEO-7).
   every page that imports it.
 - **SEO-10 (SHOULD).** Content does not move once shown (**CLS below 0.1** on the
   home page and every detail page).
+- **SEO-11 (MUST).** Every sitting day, person, committee, committee sitting, iromány
+  and vote the sitemap offers is also **linked from a page of the site**: the archive
+  (`/archive`, `/archive/<kind>/<cycle>`), one complete list per kind and electoral
+  cycle, by month (`/archive/<kind>/<cycle>/<yyyy-mm>`) where a cycle runs to
+  thousands. The browse pages show the newest fifty and page on by script, so an older
+  item was known to a search engine from the sitemap alone, and 395 000 of them sat at
+  "discovered, not indexed" (December 2026). The cycle is in the address, never the
+  global scope; the served HTML and the page drawn over it come from one builder
+  (`archive.py`); and where a browse page already lists the whole newest cycle
+  (members, committees), that page is the list and the archive address canonicalises
+  to it.
 
 ### 8.7 Social announcements (Bluesky)
 

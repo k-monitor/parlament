@@ -119,6 +119,67 @@ def test_a_motions_list_that_ignores_the_bill_is_refused():
         fel.FelicitasClient(http).bill_detail(BILL)
 
 
+# --- the text link ----------------------------------------------------------
+
+def _listed(*texts: list) -> dict:
+    """The one record ``bills`` reads from a list row carrying ``texts``."""
+    class ListHttp(FakeHttp):
+        def post_json(self, url, body, headers=None):
+            return self._page([{
+                "iromanyId": BILL, "iromanyszam": "T/950",
+                "iromanyszoveg": _sub(["iromanyszovegCaption", "iromanyszovegLink",
+                                       "iromanyszovegCim"], list(texts))}])
+    (rec,) = fel.FelicitasClient(ListHttp([])).bills(43)
+    return rec
+
+
+def _pdf(name: str, title: str | None = None) -> list:
+    return ["szöveges PDF", f"/irom43/00950/{name}.pdf", title]
+
+
+def test_a_single_text_has_no_parts():
+    rec = _listed(_pdf("00950"))
+    assert rec["textUrl"] == "https://www.parlament.hu/irom43/00950/00950.pdf"
+    assert rec["textCaption"] == "szöveges PDF"
+    assert rec["texts"] == []
+
+
+def test_no_text_is_no_link():
+    rec = _listed()
+    assert (rec["textUrl"], rec["textCaption"], rec["texts"]) == (None, None, [])
+
+
+def test_every_file_of_a_text_in_parts_is_kept_the_bill_first():
+    """T/9894 lists its volumes ahead of the bill: the first row is an annex."""
+    rec = _listed(_pdf("00950KIEGSZ001", "Az indokolás mellékletei"),
+                  _pdf("00950KIEGSZ003", "II. fejezeti kötet"),
+                  _pdf("00950KIEGSZ002", "I. fejezeti kötet"),
+                  _pdf("00950", "Magyarország költségvetéséről"))
+    base = "https://www.parlament.hu/irom43/00950/00950"
+    assert rec["textUrl"] == f"{base}.pdf"
+    assert [(t["title"], t["url"]) for t in rec["texts"]] == [
+        ("Magyarország költségvetéséről", f"{base}.pdf"),
+        ("Az indokolás mellékletei", f"{base}KIEGSZ001.pdf"),
+        ("I. fejezeti kötet", f"{base}KIEGSZ002.pdf"),
+        ("II. fejezeti kötet", f"{base}KIEGSZ003.pdf")]
+
+
+def test_the_same_text_in_two_formats_is_not_two_parts():
+    """Cycles 37-38 publish some documents as HTML and as PDF, untitled."""
+    rec = _listed(["HTML", "/irom37/10146/10146.htm", None],
+                  ["szöveges PDF", "/irom37/10146/10146.pdf", None])
+    assert rec["textUrl"].endswith("/10146.pdf")
+    assert rec["texts"] == []
+
+
+def test_a_volume_added_later_changes_the_sync_signature():
+    from parlamonitor.sync import _bills_fingerprint
+    bill = _listed(_pdf("00950"))
+    whole = _listed(_pdf("00950", "A"), _pdf("00950KIEGSZ001", "B"))
+    assert _bills_fingerprint([bill]) != _bills_fingerprint([whole])
+    assert _bills_fingerprint([whole]) == _bills_fingerprint([dict(whole)])
+
+
 # --- the incremental cache --------------------------------------------------
 
 def _row(bill_id: str, number: str) -> dict:

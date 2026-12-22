@@ -82,6 +82,11 @@ HU_MONTHS = ("", "január", "február", "március", "április", "május", "júni
              "december")
 
 
+def hu_int(n: int) -> str:
+    """A figure the way the site writes it: 2 582, not 2,582."""
+    return f"{n:,}".replace(",", "\u00a0")
+
+
 def hu_date(iso: str | None) -> str:
     """`2026-06-18` → `2026. június 18.` (best-effort; passes through on a
     non-ISO value)."""

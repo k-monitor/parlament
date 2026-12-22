@@ -638,6 +638,7 @@ def load_advocates(conn: sqlite3.Connection, registry: dict) -> int:
 
 def _load_office_holders_file(conn: sqlite3.Connection, data_dir: Path) -> int:
     """Load ``processed/officeholders.json`` if the scrape has produced one.
+    Returns the number of people whose name it corrected.
 
     Absent on a corpus scraped before this stage existed, which is not an error —
     profiles then fall back to dating an office from its speeches."""
@@ -647,6 +648,34 @@ def _load_office_holders_file(conn: sqlite3.Connection, data_dir: Path) -> int:
                     path.parent)
         return 0
     return load_office_holders(conn, json.loads(path.read_text()))
+
+
+def _correct_registry_name(conn: sqlite3.Connection, rec: dict) -> bool:
+    """Bring a non-MP's stored name in line with the registry's current spelling.
+
+    The registry corrects itself: Hoffman István was first published as
+    "Hoffmann". Declarations and committee minutes are joined to a person by name
+    (REP-18, BIZ-15), so a kept misspelling silently costs a profile both. MPs and
+    advocates are left alone, their rosters own their names. A missing
+    ``label_full`` stays missing: this corrects names, it does not add titles."""
+    label = rec.get("label")
+    if not label:
+        return False
+    full = rec.get("labelFull") or label
+    new = (label, rec.get("firstname"), rec.get("lastname"))
+    row = conn.execute(
+        "SELECT label, firstname, lastname, label_full FROM person "
+        "WHERE person_id = ? AND NOT COALESCE(is_mp, 0) "
+        "AND NOT COALESCE(is_advocate, 0)", (rec["personID"],)).fetchone()
+    if row is None or (tuple(row)[:3] == new and row[3] in (None, full)):
+        return False
+    conn.execute(
+        "UPDATE person SET label = ?, firstname = ?, lastname = ?, "
+        "label_full = CASE WHEN label_full IS NOT NULL THEN ? END "
+        "WHERE person_id = ?", (*new, full, rec["personID"]))
+    logger.info("Office-holder registry renames %s: %s -> %s",
+                rec["personID"], row[3] or row[0], full)
+    return True
 
 
 def load_office_holders(conn: sqlite3.Connection, registry: dict) -> int:
@@ -665,12 +694,17 @@ def load_office_holders(conn: sqlite3.Connection, registry: dict) -> int:
     all-time listing, so leaving them out would silently halve it. Their profile is
     an office history and nothing else, which is what the source says about them.
 
+    A non-MP already in ``person`` takes the registry's current name (see
+    ``_correct_registry_name``). Returns how many did, because rows matched to a
+    person by name have to be matched again after that.
+
     Safe to re-run — it replaces the registry-sourced terms of every person it names
     (ING-4), leaving the roster-sourced ones alone."""
     _ensure_person_office(conn)
+    _ensure_advocate_columns(conn)
     data = registry.get("data", [])
     known = {r[0] for r in conn.execute("SELECT person_id FROM person")}
-    people = terms = added = 0
+    people = terms = added = renamed = 0
     for rec in data:
         pid = rec.get("personID")
         if not pid:
@@ -684,19 +718,76 @@ def load_office_holders(conn: sqlite3.Connection, registry: dict) -> int:
                          "WHERE person_id = ?", (rec.get("labelFull"), pid))
             known.add(pid)
             added += 1
+        elif _correct_registry_name(conn, rec):
+            renamed += 1
         n = _load_person_offices(conn, pid, rec.get("offices"), "registry")
         if n:
             people += 1
             terms += n
     conn.commit()
-    logger.info("Loaded %d office term(s) for %d people (%d new to the corpus)",
-                terms, people, added)
-    return terms
+    logger.info("Loaded %d office term(s) for %d people (%d new to the corpus, "
+                "%d renamed)", terms, people, added, renamed)
+    return renamed
 
 
 # ---------------------------------------------------------------------------
 # Bills (irományok) registry
 # ---------------------------------------------------------------------------
+
+# The dated child records an iromány's last update is read from (BILL-17), next
+# to its own submission and promulgation dates. Deadlines are left out: they say
+# what is due, not what happened.
+_BILL_UPDATE_SOURCES = (("bill_event", "event_date"),
+                        ("bill_committee_event", "event_date"),
+                        ("bill_vote", "vote_date"),
+                        ("bill_document", "doc_date"),
+                        ("bill_motion", "submitted_date"))
+
+
+def _bill_updated_date_missing(conn: sqlite3.Connection) -> bool:
+    """Whether this DB's ``bill`` table predates ``updated_date`` (BILL-17)."""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(bill)")}
+    return bool(cols) and "updated_date" not in cols
+
+
+def _ensure_bill_updated_date(conn: sqlite3.Connection) -> None:
+    """Add ``bill.updated_date`` in place if missing and fill it for every cycle.
+
+    All cycles at once, because the archive ones have no other occasion: their
+    bills files never change again, so no incremental update reloads them."""
+    if _bill_updated_date_missing(conn):
+        conn.execute("ALTER TABLE bill ADD COLUMN updated_date TEXT")
+        refresh_bill_updated_dates(conn)
+
+
+def _ensure_bill_texts(conn: sqlite3.Connection) -> None:
+    """Add ``bill.texts_json`` in place if missing (BILL-2). Nothing to fill for
+    the other cycles: the parts of a text come from the bills file itself."""
+    if "texts_json" not in {r[1] for r in conn.execute("PRAGMA table_info(bill)")}:
+        conn.execute("ALTER TABLE bill ADD COLUMN texts_json TEXT")
+
+
+def refresh_bill_updated_dates(conn: sqlite3.Connection,
+                               periods: list[int | None] | None = None) -> None:
+    """Derive each iromány's last update — the latest date on its record — for
+    ``periods``, or for every cycle when omitted (BILL-17).
+
+    Upstream publishes no modification date, so this is the newest of the
+    submission, the promulgation and the dated child records. A date still ahead
+    of the load is passed over: the source has mistyped years ("2121-11-26" on a
+    2021 committee event) that would otherwise head the list for a century."""
+    dates = " UNION ALL ".join(
+        ["SELECT bill.submitted_date AS d", "SELECT bill.promulgation_date"]
+        + [f"SELECT {column} FROM {table} WHERE bill_id = bill.id"
+           for table, column in _BILL_UPDATE_SOURCES])
+    sql = f"UPDATE bill SET updated_date = (SELECT MAX(d) FROM ({dates}) WHERE d <= ?)"
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if periods is None:
+        conn.execute(sql, (now,))
+    else:
+        for period in periods:
+            conn.execute(f"{sql} WHERE period_number IS ?", (now, period))
+
 
 def load_bills(conn: sqlite3.Connection, registry: dict) -> int:
     """Load a cycle's bills + sponsors (Bills module). Re-ingesting a cycle
@@ -714,6 +805,8 @@ def load_bills(conn: sqlite3.Connection, registry: dict) -> int:
     # through (schema.sql); it lands with the next bills load, no rebuild needed.
     conn.execute("CREATE INDEX IF NOT EXISTS idx_bill_motion_number "
                  "ON bill_motion(bill_number)")
+    _ensure_bill_updated_date(conn)
+    _ensure_bill_texts(conn)
 
     # Replace this cycle's bills (delete children first for the FK). Every
     # per-bill child table is cleared so a re-ingest is fully idempotent.
@@ -765,18 +858,19 @@ def load_bills(conn: sqlite3.Connection, registry: dict) -> int:
         conn.execute(
             """INSERT INTO bill(id, bill_number, number_sort, period_number,
                    title, type, main_type, status, submitted_date, text_url,
-                   text_caption, source_url, no_text, stages_json,
+                   text_caption, texts_json, source_url, no_text, stages_json,
                    subtype, character, negotiation_mode, status_type,
                    current_event, promulgation_number, mk_number,
                    promulgation_date, remark, last_modifier,
                    kozlony_url, kozlony_doc_url)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                ON CONFLICT(id) DO UPDATE SET
                    bill_number=excluded.bill_number, number_sort=excluded.number_sort,
                    period_number=excluded.period_number, title=excluded.title,
                    type=excluded.type, main_type=excluded.main_type,
                    status=excluded.status, submitted_date=excluded.submitted_date,
                    text_url=excluded.text_url, text_caption=excluded.text_caption,
+                   texts_json=excluded.texts_json,
                    source_url=excluded.source_url, no_text=excluded.no_text,
                    stages_json=excluded.stages_json,
                    subtype=excluded.subtype, character=excluded.character,
@@ -790,7 +884,7 @@ def load_bills(conn: sqlite3.Connection, registry: dict) -> int:
             (bid, rec.get("billNumber"), rec.get("billNumberSort"), period,
              rec.get("title"), rec.get("type"), rec.get("mainType"),
              rec.get("status"), rec.get("submittedDate"), text_url,
-             rec.get("textCaption"),
+             rec.get("textCaption"), _json_or_none(rec.get("texts")),
              bill_page_url(bid) or rec.get("sourceUrl") or text_url
              or _BILL_PORTAL_FALLBACK,
              1 if rec.get("noText") else 0, _json_or_none(rec.get("stages")),
@@ -813,6 +907,7 @@ def load_bills(conn: sqlite3.Connection, registry: dict) -> int:
                 (bid, pid, faction_id, sp.get("label"), i))
 
         _load_bill_detail(conn, bid, rec.get("detail") or {}, _person)
+    refresh_bill_updated_dates(conn, [period])
     _relink_agenda_bills(conn)
     conn.commit()
     logger.info("Loaded %d bills (cycle %s)", len(data), period)
@@ -5930,8 +6025,10 @@ def load_asset_declarations(conn: sqlite3.Connection, registry: dict) -> int:
 # source file will never change again (the archive cycles) — so no incremental
 # update would ever reload them. Bump the version when adding a step: the next
 # `--update` then runs the pass once, even when no processed file moved.
+# v2: non-MP names follow the office-holder registry (`_correct_registry_name`);
+# that step is the registry reload `update_database` does when this is stale.
 _LINK_REPAIRS_KEY = "link_repairs"
-_LINK_REPAIRS_VERSION = "1"
+_LINK_REPAIRS_VERSION = "2"
 
 
 def _link_repairs_stale(conn: sqlite3.Connection) -> bool:
@@ -6368,6 +6465,9 @@ def _update_database(data_dir: str | Path, db_path: str | Path, *,
         # a newly installed dictionary reaches every stored sitting, archive
         # included, which no processed file will ever reload.
         norm_stale = _word_norm_stale(live)
+        # And for the last-update column of a DB built before it (BILL-17): the
+        # archive cycles' bills files will never change to bring it in.
+        bill_dates_missing = _bill_updated_date_missing(live)
     finally:
         live.close()
 
@@ -6375,14 +6475,17 @@ def _update_database(data_dir: str | Path, db_path: str | Path, *,
     removed = _removed_sessions(processed, prev)
     n_changed = sum(len(v) for v in changed.values())
     if n_changed == 0 and not removed:
-        if not portfolios_stale and not repairs_stale and not norm_stale:
+        if not (portfolios_stale or repairs_stale or norm_stale
+                or bill_dates_missing):
             logger.info("No processed file changed since last load; DB is up to date")
             return False
         logger.info("No processed file changed, but %s did — updating",
                     " and ".join(what for what, stale in (
                         ("the portfolio mapping", portfolios_stale),
                         ("the link derivation", repairs_stale),
-                        ("the word normalization", norm_stale)) if stale))
+                        ("the word normalization", norm_stale),
+                        ("the bills' last-update column", bill_dates_missing))
+                        if stale))
     else:
         logger.info("Incremental update: %d changed file(s), %d removed sitting(s) — %s",
                     n_changed, len(removed),
@@ -6405,6 +6508,7 @@ def _update_database(data_dir: str | Path, db_path: str | Path, *,
             registry = json.loads(p.read_text())
             _load_period_meta(conn, registry.get("meta", {}))
             load_advocates(conn, registry)
+        _ensure_bill_updated_date(conn)
         reloaded_bill_periods: set[int] = set()
         for p in changed["bills-*.json"]:
             registry = json.loads(p.read_text())
@@ -6475,8 +6579,12 @@ def _update_database(data_dir: str | Path, db_path: str | Path, *,
         # non-MP minister becomes a `person` row the day their first speech lands,
         # and this registry is the only thing that dates their office (REP-2). It is
         # a single small file, so re-reading it costs nothing.
-        if changed["officeholders.json"] or loaded_sessions:
-            _load_office_holders_file(conn, data_dir)
+        if changed["officeholders.json"] or loaded_sessions or repairs_stale:
+            # A corrected name can match committee speakers it did not before, and
+            # their minutes may not change again for weeks (a recess) or ever.
+            if _load_office_holders_file(conn, data_dir):
+                for p in sorted(processed.glob("committee-minutes-*.json")):
+                    load_committee_minutes(conn, json.loads(p.read_text()))
 
         # The Aktuális page (NR-3). Reloaded whenever its file changed, and also
         # when the bill registry did: an order paper links to its irományok by
@@ -6491,7 +6599,7 @@ def _update_database(data_dir: str | Path, db_path: str | Path, *,
         # office-holder refresh), and the link is a match against who is there.
         if changed["asset-declarations.json"]:
             _load_asset_declarations_file(conn, data_dir)
-        elif ((loaded_sessions or changed["representatives-*.json"]
+        elif ((loaded_sessions or repairs_stale or changed["representatives-*.json"]
                or changed["advocates-*.json"] or changed["officeholders.json"])
               and _table_exists(conn, "asset_declaration")):
             _link_asset_declarations(conn)

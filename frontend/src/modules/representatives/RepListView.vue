@@ -10,6 +10,7 @@ import { api } from '../../api.js'
 import { store, loadMeta, currentCycleLabel } from '../../store.js'
 import { createSearchClicks } from '../../lib/searchClicks.js'
 import StateBlock from '../../components/StateBlock.vue'
+import ArchiveLinks from '../../components/ArchiveLinks.vue'
 import PersonCard from '../../components/PersonCard.vue'
 import Pagination from '../../components/Pagination.vue'
 import SpeakerSearchModes from './SpeakerSearchModes.vue'
@@ -317,6 +318,7 @@ onUnmounted(() => clearTimeout(searchTimer))
       </ul>
       <Pagination :page="page" :total-pages="totalPages" @goto="gotoPage" />
     </div>
+    <ArchiveLinks />
   </StateBlock>
 </template>
 

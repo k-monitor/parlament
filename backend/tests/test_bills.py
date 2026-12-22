@@ -913,3 +913,97 @@ def test_mp_sponsor_is_never_read_as_a_committee(client, db_path):
     c.commit(); c.close()
     s = client.get("/api/v1/bills/biz-bill").json()["sponsors"][0]
     assert s["person_id"] == "k001" and s["committee"] is None
+
+
+# --- last update (BILL-17) --------------------------------------------------
+
+def _updated(c, bill_id):
+    return c.execute("SELECT updated_date FROM bill WHERE id=?", (bill_id,)).fetchone()[0]
+
+
+def test_updated_date_is_the_latest_dated_entry(conn):
+    # T/100: its committee event (17:01) is later than its last House event
+    # (16:45), its vote and its motions.
+    assert _updated(conn, "bill-uuid-1") == "2026-05-26T17:01:00Z"
+    # Nothing dated after the submission: the submission is the last update.
+    assert _updated(conn, "bill-uuid-2") == "2026-05-12T09:00:00Z"
+    assert _updated(conn, "doc-uuid-3") == "2026-06-01T09:00:00Z"
+
+
+def test_updated_date_reads_every_source_but_deadlines_and_the_future(conn, db_path):
+    def bill(n, detail):
+        return {"billId": f"u-{n}", "billNumber": f"T/{n}", "billNumberSort": n,
+                "title": "X", "mainType": "T", "submittedDate": "2020-01-01T09:00:00Z",
+                "detail": detail}
+
+    later = "2020-03-03T10:00:00Z"
+    c = loader.connect(db_path)
+    loader.load_bills(c, {"meta": {"cycle": 41}, "data": [
+        bill(1, {"events": [{"date": later}]}),
+        bill(2, {"committeeEvents": [{"date": later}]}),
+        bill(3, {"votes": [{"voteId": "x", "date": later}]}),
+        bill(4, {"documents": [{"kind": "justification", "date": later}]}),
+        bill(5, {"motions": [{"billNumber": "5/1", "submittedDate": later}]}),
+        bill(6, {"header": {"promulgationDate": later}}),
+        # A deadline is not an update, and a mistyped year must not win.
+        bill(7, {"deadlines": [{"name": "h", "deadline": later}]}),
+        bill(8, {"events": [{"date": later}],
+                 "committeeEvents": [{"date": "2121-11-26T16:50:00Z"}]}),
+    ]})
+    got = [_updated(c, f"u-{n}") for n in range(1, 9)]
+    c.close()
+    assert got == [later] * 6 + ["2020-01-01T09:00:00Z", later]
+
+
+def test_list_bills_sorted_by_last_update(client):
+    d = client.get("/api/v1/bills", params={"sort": "updated"}).json()
+    assert [(b["bill_number"], b["updated_date"]) for b in d["bills"]] == [
+        ("I/5", "2026-06-01T09:00:00Z"),
+        ("T/100", "2026-05-26T17:01:00Z"),    # submitted before T/101, updated after
+        ("T/101", "2026-05-12T09:00:00Z")]
+    assert client.get("/api/v1/bills/bill-uuid-1").json()["updated_date"] == \
+        "2026-05-26T17:01:00Z"
+
+
+def test_bills_work_on_a_db_without_the_last_update_column(client, db_path):
+    """The API runs on the old DB until the loader's next pass adds the column."""
+    import sqlite3
+    c = sqlite3.connect(db_path)
+    c.execute("ALTER TABLE bill DROP COLUMN updated_date")
+    c.commit(); c.close()
+    d = client.get("/api/v1/bills", params={"sort": "updated"}).json()
+    assert [b["bill_number"] for b in d["bills"]] == ["I/5", "T/101", "T/100"]
+    assert {b["updated_date"] for b in d["bills"]} == {None}
+    assert client.get("/api/v1/bills/bill-uuid-1").json()["updated_date"] is None
+
+
+# --- a text published in several files (BILL-2) -----------------------------
+
+_PARTS = [{"title": "Költségvetés", "url": "https://x/00950.pdf", "caption": "szöveges PDF"},
+          {"title": "I. fejezeti kötet", "url": "https://x/00950KIEGSZ002.pdf",
+           "caption": "szöveges PDF"}]
+
+
+def test_bill_lists_every_file_of_its_text(client, db_path):
+    c = loader.connect(db_path)
+    loader.load_bills(c, {"meta": {"cycle": 41}, "data": [
+        {"billId": "parts", "billNumber": "T/950", "mainType": "T",
+         "textUrl": _PARTS[0]["url"], "texts": _PARTS}]})
+    c.close()
+    d = client.get("/api/v1/bills/parts").json()
+    assert d["text_url"] == "https://x/00950.pdf"
+    assert d["texts"] == _PARTS
+    # The usual document: one file, no parts.
+    assert client.get("/api/v1/bills/bill-uuid-1").json()["texts"] == []
+
+
+def test_the_texts_column_is_added_by_the_next_load(client, db_path):
+    """The API serves a DB from before the column; a bills load adds it."""
+    c = loader.connect(db_path)
+    c.execute("ALTER TABLE bill DROP COLUMN texts_json")
+    c.commit()
+    assert client.get("/api/v1/bills/bill-uuid-1").json()["texts"] == []
+    loader.load_bills(c, {"meta": {"cycle": 41}, "data": [
+        {"billId": "parts", "billNumber": "T/950", "texts": _PARTS}]})
+    c.close()
+    assert client.get("/api/v1/bills/parts").json()["texts"] == _PARTS

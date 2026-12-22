@@ -216,6 +216,25 @@ def test_og_date_agrees_with_the_structured_data(og_client):
         og_client.get("/sessions/43001").text)["article:published_time"]
 
 
+def test_an_iromány_says_when_its_record_last_changed(og_client, conn):
+    """`dateModified` is the same last update the sitemap's `lastmod` gives
+    (BILL-17), and is left out where there is none to state."""
+    def law():
+        return next(b for b in _jsonld(og_client.get("/bills/bill-uuid-1").text)
+                    if b["@type"] == "Legislation")
+
+    assert law()["datePublished"] == "2026-05-10T09:00:00Z"
+    assert law()["dateModified"] == "2026-05-26T17:01:00Z"
+    conn.execute("UPDATE bill SET updated_date = NULL")
+    conn.commit()
+    assert "dateModified" not in law()
+    # A DB from before the column still serves the whole card.
+    conn.execute("ALTER TABLE bill DROP COLUMN updated_date")
+    conn.commit()
+    assert law()["datePublished"] == "2026-05-10T09:00:00Z"
+    assert "dateModified" not in law()
+
+
 def test_a_record_with_no_date_emits_no_date_tag():
     """The tag is omitted rather than emitted empty: `article:published_time`
     with a blank value is a malformed date, not a missing one."""

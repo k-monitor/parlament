@@ -126,6 +126,10 @@ export const api = {
   portfolio: (slug, period) => get(`/portfolios/${slug}`, { period }),
   portfolioTrend: (slug, period) => get(`/portfolios/${slug}/trend`, { period }),
   portfolioSpeeches: (slug, params) => get(`/portfolios/${slug}/speeches`, params),
+  // The complete lists by kind and cycle (SEO-11).
+  archive: () => get('/archive'),
+  archivePage: (kind, cycle, month) => get(
+    '/archive/' + [kind, cycle, month].filter(Boolean).map(encodeURIComponent).join('/')),
   // Bizottságok (§6F). Its own module, but — like Tárcák — its pages live in
   // the Representatives section's tab bar (BIZ-2). The meeting and document
   // lists are paged endpoints of their own rather than part of the sheet: a

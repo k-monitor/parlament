@@ -2,10 +2,10 @@
 (SEO-1…SEO-4, SEO-7).
 
 The site is a client-rendered SPA over ~260 000 content pages (every speech,
-sitting day, MP, iromány and vote). Nothing links to most of them from a
-crawlable index — the browse pages paginate through an API — so **discovery has
-to come from a sitemap**, and the crawl budget has to be spent on content pages
-rather than on the filter permutations of the browse pages.
+sitting day, MP, iromány and vote). The browse pages paginate through an API, so
+**discovery has to come from a sitemap** (and from the archive's complete lists, see
+archive.py), and the crawl budget has to be spent on content pages rather than on the
+filter permutations of the browse pages.
 
 Three routes do that:
 
@@ -37,8 +37,10 @@ from xml.sax.saxutils import escape
 from fastapi import Depends, Request
 from fastapi.responses import PlainTextResponse, Response
 
+from . import archive
 from .config import settings
 from .db import get_db, period_and, period_sql
+from .publication import hu_int as _hu_int
 
 logger = logging.getLogger(__name__)
 
@@ -122,6 +124,8 @@ STATIC_PATHS: tuple[tuple[str, str | tuple[str, ...] | None], ...] = (
     # proceedings but never ran the classification pass serves the page's "not
     # classified" state, exactly as an unbuilt interjection table does.
     ("/analyses/topics", "proceedings"),
+    # Archívum (SEO-11): the way from here to every item there is, cycle by cycle.
+    ("/archive", archive.MODULES),
 )
 
 
@@ -160,8 +164,19 @@ class _Section:
     blurb: str
 
 
-def _sections() -> tuple[_Section, ...]:
+def _has_updated_date(db: sqlite3.Connection) -> bool:
+    """Whether irományok carry their last update (BILL-17) — false on a DB from
+    before the column, until the loader's next pass adds it."""
+    return any(r["name"] == "updated_date"
+               for r in db.execute("PRAGMA table_info(bill)"))
+
+
+def _sections(bill_updates: bool = True) -> tuple[_Section, ...]:
     """The corpus slices, built against the cycles this deployment serves.
+
+    `bill_updates` is whether the DB the queries will run on has
+    `bill.updated_date` (`_has_updated_date`); it matters only to a caller that
+    runs a section's `sql`.
 
     Built per call rather than kept as a constant because that window is config
     (``PARLAMONITOR_SITE_CYCLES``, §4A CYC-7): with none set every query below is
@@ -182,6 +197,10 @@ def _sections() -> tuple[_Section, ...]:
     # Appended to an existing WHERE (the committee sections already filter on
     # `parent_id IS NULL`), so this is an AND rather than a WHERE of its own.
     committees_and = period_and(window, "period_number")
+    # An iromány's page gains something with every event, vote and motion on its
+    # record, so it is dated by the latest of them (BILL-17), not by its filing.
+    bill_lastmod = ("COALESCE(updated_date, submitted_date)" if bill_updates
+                    else "submitted_date")
     return (
       _Section(
         "sessions", "proceedings",
@@ -248,10 +267,13 @@ def _sections() -> tuple[_Section, ...]:
       # split of the *detail* addresses only: the browse pages now number three
       # (törvényjavaslatok, kérdések, all irományok) and overlap by design, so
       # each iromány is still listed here exactly once, under its one canonical.
+      #
+      # Paged by submission although dated by last update: a submission date never
+      # changes, so an update does not move a URL from one child sitemap to another.
       _Section(
         "bills", "bills",
         f"SELECT COUNT(*) FROM bill WHERE main_type='T'{ses}",
-        f"""SELECT '/bills/' || id AS path, submitted_date AS lastmod
+        f"""SELECT '/bills/' || id AS path, {bill_lastmod} AS lastmod
              FROM bill WHERE main_type='T'{ses}
             ORDER BY submitted_date DESC, id
             LIMIT :limit OFFSET :offset""",
@@ -263,7 +285,7 @@ def _sections() -> tuple[_Section, ...]:
         "documents", "bills",
         "SELECT COUNT(*) FROM bill "
         f"WHERE (main_type IS NULL OR main_type<>'T'){ses}",
-        f"""SELECT '/documents/' || id AS path, submitted_date AS lastmod
+        f"""SELECT '/documents/' || id AS path, {bill_lastmod} AS lastmod
              FROM bill WHERE (main_type IS NULL OR main_type<>'T'){ses}
             ORDER BY submitted_date DESC, id
             LIMIT :limit OFFSET :offset""",
@@ -356,8 +378,8 @@ def _people_where(window: tuple[int, ...]) -> str:
             f"AND {period_sql(window, 'period_number')})")
 
 
-def _enabled_sections() -> list[_Section]:
-    return [s for s in _sections() if settings.module_enabled(s.module)]
+def _enabled_sections(bill_updates: bool = True) -> list[_Section]:
+    return [s for s in _sections(bill_updates) if settings.module_enabled(s.module)]
 
 
 def _enabled_static() -> list[str]:
@@ -489,11 +511,6 @@ def _pages(count: int) -> int:
 # the site itself does not show is the one failure mode this file can cause.
 
 
-def _hu_int(n: int) -> str:
-    """A figure the way the site writes it: 2 582, not 2,582."""
-    return f"{n:,}".replace(",", "\u00a0")
-
-
 def _llms_coverage(db: sqlite3.Connection) -> list[str]:
     """What this deployment actually holds, in figures.
 
@@ -571,7 +588,12 @@ def _llms_browse(base: str) -> list[str]:
 def _llms_patterns() -> list[str]:
     """The shape of a detail URL in each mounted section — what a model needs to
     build a link to a specific speech or vote, rather than guessing one."""
-    return [f"- `{s.pattern}` — {s.blurb}" for s in _enabled_sections()]
+    return [f"- `{s.pattern}` — {s.blurb}" for s in _enabled_sections()] + [
+        "- `/archive/{lista}/{ciklus}` — Egy ciklus teljes listája egy oldalon, minden "
+        "tételhez linkkel (complete list for one term). A listák: "
+        + ", ".join(f"`{k.kind}`" for k in archive.KINDS
+                    if settings.module_enabled(k.module))
+        + ". A hosszabbak hónapokra bontva: `/archive/{lista}/{ciklus}/{éééé-hh}`."]
 
 
 def _llms_txt(base: str, db: sqlite3.Connection) -> str:
@@ -752,7 +774,7 @@ def register(app) -> None:
             counts = _section_counts(db)
             out = ['<?xml version="1.0" encoding="UTF-8"?>',
                    '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">']
-            for name in ["core"] + [s.name for s in _enabled_sections()]:
+            for name in ["core", "archive"] + [s.name for s in _enabled_sections()]:
                 for page in range(1, _pages(counts.get(name, 0)) + 1):
                     out.append("<sitemap><loc>"
                                + _loc(base, f"/sitemap-{name}-{page}.xml")
@@ -778,7 +800,14 @@ def register(app) -> None:
             rows = [(p, None) for p in _enabled_static()]
             return _xml(_urlset(base, rows))
 
-        section = next((s for s in _enabled_sections() if s.name == name), None)
+        if name == "archive":
+            if page != 1:
+                return Response(status_code=404)
+            return _xml(_cached(db, f"archive:{base}", lambda: _urlset(
+                base, [(p, None) for p in archive.paths(db)])))
+
+        section = next((s for s in _enabled_sections(_has_updated_date(db))
+                        if s.name == name), None)
         if section is None:
             return Response(status_code=404)
 

@@ -25,6 +25,13 @@ const moved = (name) => (to) => ({
 const routes = [
   { path: '/', name: 'home', component: () => import('./views/HomeView.vue') },
   { path: '/about', name: 'about', component: () => import('./views/AboutView.vue') },
+  // The archive (SEO-11) spans the modules: it lists whichever of them are enabled,
+  // and a list of one that is not answers 404 from the API.
+  { path: '/archive', name: 'archive', component: () => import('./views/ArchiveView.vue') },
+  {
+    path: '/archive/:kind/:cycle(\\d+)/:month?', name: 'archive-list',
+    component: () => import('./views/ArchiveListView.vue'), props: true,
+  },
 
   // --- proceedings module ---
   {

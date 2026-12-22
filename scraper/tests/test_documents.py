@@ -104,6 +104,18 @@ def test_refs_cover_every_link_site_and_dedupe():
     assert all(r["url"] for r in refs)
 
 
+def test_refs_cover_the_parts_of_a_text_published_in_several_files():
+    base = "https://www.parlament.hu/irom43/00950/00950"
+    refs = scrape.document_refs({"data": [{
+        "billId": "b", "billNumber": "T/950", "title": "Költségvetés",
+        "textUrl": f"{base}.pdf",
+        "texts": [{"title": "Költségvetés", "url": f"{base}.pdf"},
+                  {"title": "I. fejezeti kötet", "url": f"{base}KIEGSZ002.pdf"}]}]})
+    assert [(r["url"], r["kind"], r["title"]) for r in refs] == [
+        (f"{base}.pdf", "main", "Költségvetés"),
+        (f"{base}KIEGSZ002.pdf", "part", "I. fejezeti kötet")]
+
+
 def test_document_id_is_readable_stable_and_unique():
     a = scrape.document_id("https://www.parlament.hu/irom43/00477/00477.pdf")
     assert a.startswith("irom43-00477-00477-")

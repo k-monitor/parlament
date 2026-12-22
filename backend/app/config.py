@@ -163,6 +163,14 @@ class Settings:
     enabled_modules: list[str] = field(default_factory=lambda: _enabled_modules())
     frontend_dist: str | None = field(default_factory=lambda:
         os.environ.get("PARLAMONITOR_FRONTEND_DIST") or None)
+    # Where the bundles of every recent build are kept side by side (the
+    # container's entrypoint fills it, on the volume both serving colors mount).
+    # A hashed asset missing from this build's own `dist` is looked up here, so a
+    # page and the scripts it names may come from two different builds — which is
+    # what happens while a deploy has both colors serving, and to every reader
+    # holding a page from before it.
+    assets_archive: str | None = field(default_factory=lambda:
+        os.environ.get("PARLAMONITOR_ASSETS_ARCHIVE") or None)
     # Canonical public base URL (e.g. "https://parlamonitor.k-monitor.hu"), used to build
     # the absolute og:url / og:image links in the server-rendered share cards
     # (og.py). Behind a reverse proxy the request's own scheme/host is often wrong

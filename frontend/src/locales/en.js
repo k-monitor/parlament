@@ -1694,6 +1694,7 @@ export default {
   // copies the server's own titles (backend app/og.py); these are their English.
   pageTitle: {
     routes: {
+      home: 'Speeches, votes and representatives of the Hungarian Parliament',
       about: 'About the project',
       search: 'Search the parliamentary transcripts',
       sessions: 'Sittings',
@@ -1719,6 +1720,11 @@ export default {
       settlements: 'Settlements',
       settlementReps: 'Own constituency',
       notfound: 'Page not found',
+    },
+    role: {
+      mp: 'Member of Parliament',
+      advocate: 'nationality advocate',
+      speaker: 'speaker',
     },
     session: 'Parliamentary sitting day – {date}',
     sessionUndated: 'Parliamentary sitting day',

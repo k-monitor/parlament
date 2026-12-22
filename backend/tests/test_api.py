@@ -807,10 +807,14 @@ def test_cache_control_headers(client):
     assert "s-maxage" in api.headers["cache-control"]
     # Health reflects this origin right now — never cache it.
     assert client.get("/api/v1/health").headers["cache-control"] == "no-store"
-    # Errors are not stamped (a cached 404 would mask later-added data).
+    # An error says so outright: an edge that finds no header applies its own
+    # default, and one cached 404 for a script blanked the site for a day.
     missing = client.get("/api/v1/proceedings/speeches/nope")
     assert missing.status_code == 404
-    assert "cache-control" not in missing.headers
+    assert missing.headers["cache-control"] == "no-store"
+    # Crawlers may fetch the API to draw a page, not list it as a result.
+    assert api.headers["x-robots-tag"] == missing.headers["x-robots-tag"] == "noindex"
+    assert "x-robots-tag" not in client.get("/robots.txt").headers
 
 
 def test_spa_shell_fallback_only_for_client_routes():

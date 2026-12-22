@@ -91,6 +91,30 @@ set -e
 DB="${PARLAMONITOR_DB:-/db/parlamonitor.db}"
 DATA_DIR="${PARLAMONITOR_DATA_DIR:-/data}"
 
+# Keep this build's hashed bundles next to the previous builds' on the shared
+# volume (config.py `assets_archive`). During a deploy both colors serve: a page
+# from the new one asks for a script and the request may land on the old one, which
+# has never heard of it. That 404 was once cached at the edge for a day and blanked
+# the site. Names are content hashes, so a file already there is the same file; it
+# is only touched, and what no build has shipped for 60 days is dropped.
+publish_assets() {
+    src="${PARLAMONITOR_FRONTEND_DIST:-}/assets"
+    dst="${PARLAMONITOR_ASSETS_ARCHIVE:-}"
+    if [ -z "$dst" ] || [ ! -d "$src" ]; then return 0; fi
+    mkdir -p "$dst" || return 1
+    for f in "$src"/*; do
+        [ -f "$f" ] || continue
+        name="$(basename "$f")"
+        if [ -f "$dst/$name" ]; then
+            touch "$dst/$name" || return 1
+        else
+            # Copied aside and renamed: the other color never sees half a file.
+            cp "$f" "$dst/.$name.$$" && mv "$dst/.$name.$$" "$dst/$name" || return 1
+        fi
+    done
+    find "$dst" -maxdepth 1 -type f -mtime +60 -delete
+}
+
 build_db() {
     echo "[entrypoint] building DB: $DATA_DIR -> $DB"
     mkdir -p "$(dirname "$DB")"
@@ -111,6 +135,9 @@ case "${1:-serve}" in
         fi
         ;;
     serve)
+        # Before this color takes any traffic: its bundles, where the other color
+        # can serve them too.
+        publish_assets || echo "[entrypoint] could not archive the frontend bundles (serving anyway)" >&2
         # The init service normally built the DB already; build here only as a
         # safety net if it is somehow still missing (never on REBUILD_DB — that
         # is init's job, so the API never blocks on a multi-minute rebuild).

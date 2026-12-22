@@ -54,7 +54,8 @@ RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/sync-once.sh \
 ENV PARLAMONITOR_DB=/db/parlamonitor.db \
     PARLAMONITOR_DATA_DIR=/data \
     PARLAMONITOR_PHOTOS_DIR=/data/media/photos \
-    PARLAMONITOR_FRONTEND_DIST=/app/frontend/dist
+    PARLAMONITOR_FRONTEND_DIST=/app/frontend/dist \
+    PARLAMONITOR_ASSETS_ARCHIVE=/db/assets
 
 EXPOSE 8000
 

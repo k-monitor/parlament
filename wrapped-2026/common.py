@@ -125,7 +125,8 @@ def get(path: str, params=None, *, ttl: float | None = None):
                 continue
             raise
     CACHE.mkdir(parents=True, exist_ok=True)
-    tmp = f.with_suffix(".tmp")
+    # Own temp file per thread: two workers can fetch the same URL at once.
+    tmp = f.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(json.dumps({"url": url, "body": body}, ensure_ascii=False))
     tmp.replace(f)
     with _stats_lock:

@@ -115,22 +115,37 @@ async function load() {
   loading.value = true; error.value = false; cloud.value = null; newWords.value = null; topSpeakers.value = null
   newWordsAll.value = false
   interjections.value = null; interjectionsOpen.value = false
+  const extras = loadExtras(seq)
   try {
     const res = await api.session(props.id)
+    // The panels above the transcript arrive on their own; shown a moment after
+    // it they shove it down the screen. They are small and asked for at the same
+    // time, so they are nearly always here already — and when one is not, the
+    // transcript waits this long for it and no longer.
+    await Promise.race([extras, new Promise((done) => setTimeout(done, EXTRAS_WAIT_MS))])
     if (seq === loadSeq) data.value = res
   } catch {
     if (seq === loadSeq) error.value = true
   } finally {
     if (seq === loadSeq) loading.value = false
   }
-  api.sessionWordcloud(props.id).then((c) => { if (seq === loadSeq) cloud.value = c }).catch(() => {})
-  api.sessionNewWords(props.id, 400).then((n) => { if (seq === loadSeq) newWords.value = n }).catch(() => {})
-  api.sessionTopSpeakers(props.id).then((t) => { if (seq === loadSeq) topSpeakers.value = t }).catch(() => {})
+}
+// The day's optional panels: each its own request, and none of them able to fail
+// the page. Settles once every one has answered.
+const EXTRAS_WAIT_MS = 800
+function loadExtras(seq) {
+  const into = (target) => (value) => { if (seq === loadSeq) target.value = value }
+  const wanted = [
+    api.sessionWordcloud(props.id).then(into(cloud)),
+    api.sessionNewWords(props.id, 400).then(into(newWords)),
+    api.sessionTopSpeakers(props.id).then(into(topSpeakers)),
+  ]
   // A switched-off module, or a DB without the table (503), simply offers no button.
   if (store.moduleEnabled('interjections')) {
-    api.interjectionGraph(undefined, DAY_INTERJECTION_TOP, undefined, props.id)
-      .then((g) => { if (seq === loadSeq) interjections.value = g }).catch(() => {})
+    wanted.push(api.interjectionGraph(undefined, DAY_INTERJECTION_TOP, undefined, props.id)
+      .then(into(interjections)))
   }
+  return Promise.allSettled(wanted)
 }
 // Agenda table of contents (TOC-1): a sticky right-hand outline shown only when
 // there is horizontal room (wide screens) and there are several items worth

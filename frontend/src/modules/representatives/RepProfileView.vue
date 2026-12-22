@@ -41,7 +41,8 @@ usePageTitle(() => {
   const p = profile.value
   if (!p) return ''
   const faction = p.current_faction?.label
-  return faction ? `${p.label} (${faction})` : p.label
+  const role = t(`pageTitle.role.${p.is_mp ? 'mp' : p.is_advocate ? 'advocate' : 'speaker'}`)
+  return `${faction ? `${p.label} (${faction})` : p.label} – ${role}`
 })
 const stats = ref(null)
 const activity = ref(null)
@@ -546,11 +547,12 @@ watch(() => store.cycles.join(','), load)
       <header class="phead card pad">
         <div class="pmain">
           <div class="pname">
-            <h1>{{ profile.label }}</h1>
+            <h1>{{ profile.label_full || profile.label }}</h1>
             <ShareButton :title="profile.label" />
           </div>
           <div class="pident">
-            <img class="avatar lg" :src="profile.photo_uri || PLACEHOLDER" @error="onImgErr" alt="" />
+            <img class="avatar lg" :src="profile.photo_uri || PLACEHOLDER" @error="onImgErr"
+                 :alt="profile.photo_uri ? profile.label : ''" />
             <div class="pinfo">
               <!-- Government office (tisztség), e.g. "igazságügyi miniszter". Shown
                    for office-holders; it is the primary identity of a non-MP speaker

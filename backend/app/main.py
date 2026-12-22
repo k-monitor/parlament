@@ -416,6 +416,13 @@ class SPAStaticFiles(StaticFiles):
         try:
             return await super().get_response(path, scope)
         except StarletteHTTPException as exc:
+            if (exc.status_code == 404 and path.startswith("assets/")
+                    and settings.assets_archive):
+                # Another build's bundle (see `assets_archive`); a 404 from here
+                # is the real one.
+                archive = StaticFiles(directory=settings.assets_archive,
+                                      check_dir=False)
+                return await archive.get_response(path[len("assets/"):], scope)
             if exc.status_code == 404 and serve_shell:
                 # Fallback: og couldn't render (or a HEAD request) — hand back
                 # the bare shell so the route still resolves to the app.

@@ -4317,7 +4317,9 @@ also states it outright (SEO-7).
   the database (never hand-maintained), split into ≤25 000-URL child sitemaps,
   carries each page's `lastmod`, and lists only sections whose module is
   mounted (EXT-6). Pages too thin to stand on their own (a one-line procedural
-  interjection) are left out rather than offered up to be crawled.
+  interjection) are left out rather than offered up to be crawled, and so are the
+  **chair's turns** running the sitting: they were two in five of all the speeches
+  submitted, near-identical, and crawled at the expense of the rest.
 - **SEO-2 (MUST).** Every page has **exactly one canonical address**, and the app
   must not redirect away from it. Concretely: the **global cycle scope stays
   implicit in the URL while it is the default** (§4A) — appending `?cycle=` to
@@ -4328,7 +4330,11 @@ also states it outright (SEO-7).
   iromány reachable at both `/bills/:id` and `/documents/:id` canonicalises to
   the one its type belongs to.
 - **SEO-3 (MUST).** Every route carries a **distinct `<title>` and description**
-  derived from what is on it. Faceted/parameterised browse URLs are closed off in
+  derived from what is on it: a speech by its speaker, **agenda item** and day (a
+  member speaks several times a day), quoted by its first sentence that says
+  something rather than by its greeting; a profile by name, faction and role, with
+  the name's title ("Dr.") and a figure that carries its cycle. The SPA writes the
+  same titles. Faceted/parameterised browse URLs are closed off in
   `robots.txt` so the crawl budget is spent on content pages.
 - **SEO-4 (MUST).** A URL that resolves to nothing answers **404** (with the app
   shell, so the SPA still renders its own not-found view), and a route the site
@@ -4345,7 +4351,11 @@ also states it outright (SEO-7).
   replaces on boot. This is what a first-pass crawler and a reader without JS
   see, and — since nothing else links to a speech — it is also the site's
   internal link graph. It MUST be the same content the app renders; a
-  crawler-only variant is cloaking.
+  crawler-only variant is cloaking. A browse page carries the **first rows of its
+  list**, a speech links its speaker and its neighbours, and a profile its
+  committees and irományok. The SPA replaces this rendering only once it has the
+  page's code, and **puts it back** when the page's data fails to load: an error
+  message must never take the place of text that was already there.
 - **SEO-7 (SHOULD).** The site serves **`/llms.txt`** (llmstxt.org): the corpus
   described for a language model rather than for a crawler — what it is and is
   not (a third-party mirror; `parlament.hu` governs), the Hungarian vocabulary it
@@ -4357,6 +4367,17 @@ also states it outright (SEO-7).
   caveats from the same constants the API serves them from: a figure or a
   disclaimer that holds on the site but not in the file a model reads is worse
   than none (TRUST-1).
+- **SEO-8 (MUST).** Crawlers MAY **fetch the API** (full-text search excepted).
+  Every page is drawn from it, so with `/api/` closed in `robots.txt` a search
+  engine that runs JavaScript saw one identical error message at every address and
+  filed 104 000 pages as duplicates of each other (December 2026). API responses
+  carry `X-Robots-Tag: noindex` instead: fetchable, but not results.
+- **SEO-9 (MUST).** An **error is never cacheable** (`no-store`), and a bundle of a
+  recent build stays available after the next one is deployed. A 404 for one
+  script, asked for in the middle of a blue-green swap and held at the edge, blanks
+  every page that imports it.
+- **SEO-10 (SHOULD).** Content does not move once shown (**CLS below 0.1** on the
+  home page and every detail page).
 
 ### 8.7 Social announcements (Bluesky)
 

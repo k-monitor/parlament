@@ -24,7 +24,7 @@ export default {
   // `representatives` is the merged Felszólalók page: representatives, nationality
   // advocates and the other speakers in one list, picked apart by category chips
   // (REP-1). `advocates` / `speakers` name two of those chips.
-  nav: { home: 'Home', menu: 'Main menu', submenu: 'submenu', search: 'Search', sessions: 'Sittings', sessionsPlenary: 'Plenary sitting days', sessionsCommittees: 'Committee sittings', representatives: 'Speakers', advocates: 'Nationality advocates', speakers: 'Other speakers', officials: 'Office holders', portfolios: 'Portfolios', committees: 'Committees', factions: 'Factions', bills: 'Bills', documents: 'All documents', questions: 'Questions', votes: 'Votes', analyses: 'Analyses', analysesIndex: 'Overview', cohesion: 'Faction analysis', topics: 'Topics', interjections: 'Interjections', settlements: 'Settlements', settlementReps: 'Own constituency', about: 'About' },
+  nav: { home: 'Home', menu: 'Main menu', submenu: 'submenu', search: 'Search', sessions: 'Sittings', sessionsPlenary: 'Plenary sitting days', sessionsCommittees: 'Committee sittings', representatives: 'Speakers', advocates: 'Nationality advocates', speakers: 'Other speakers', officials: 'Office holders', portfolios: 'Portfolios', committees: 'Committees', factions: 'Factions', bills: 'Bills', documents: 'All documents', questions: 'Questions', votes: 'Votes', analyses: 'Analyses', analysesIndex: 'Overview', cohesion: 'Faction analysis', splits: 'Governing side divided', topics: 'Topics', interjections: 'Interjections', settlements: 'Settlements', settlementReps: 'Own constituency', about: 'About' },
   share: {
     label: 'Share', menu: 'Share options', native: 'Share…',
     facebook: 'Facebook', x: 'X', bluesky: 'Bluesky',
@@ -1280,6 +1280,62 @@ export default {
     kind: { new: 'new', repealed: 'dropped' },
   },
   // The committees' reports on bills (BIZ-36).
+  // Governing side divided (SPL): the mark and the analysis.
+  splits: {
+    flag: 'Governing side divided',
+    title: 'Where the governing side divided',
+    lead: 'When was the governing side not united? Committee decisions against the proposer, '
+      + 'and votes on which governing-party members voted differently.',
+    caveat: 'A different vote is not necessarily an internal dispute. It can be a free vote, an '
+      + 'abstention on an opposition proposal, or a button pressed by mistake. These records '
+      + 'do not contain the reasons.',
+    help1: 'We use three sources: the committees\' reports, the minutes of committee sittings '
+      + 'and the plenary\'s roll-call votes. The governing side is made up of the groups that the '
+      + 'Assembly\'s committee registry marks as governing.',
+    help2: 'The list is not complete. Committee minutes are published weeks after the sitting '
+      + 'and give only the totals, so there we show only the differences that follow with '
+      + 'certainty from the numbers. Quorum checks, housekeeping votes and repeated votes are left out.',
+    noSide: 'We have no data on which groups were on the governing side in this term. '
+      + 'Pick a later term.',
+    none: 'There is no such case in the selected period.',
+    showAll: 'All {n} cases',
+    untitled: 'Vote without an agenda title',
+    inMinutes: 'in the minutes',
+    toVote: 'Go to the vote | Go to the votes ({n})',
+    offLine: '{n} votes ({pct}%) differed from the group\'s most common vote',
+    proof: 'Members present or represented by proxy: {governing} from the governing side, {others} from elsewhere. '
+      + 'The result is only possible if at least {n} governing-party votes differed from the rest.',
+    proofAll: 'All {governing} members present or represented by proxy were from the governing side, '
+      + 'so at least {n} governing-party votes differed from the rest.',
+    reports: {
+      title: 'The committee decided against the proposer',
+      desc: 'Amendment points the committee did not support although the Government, or the '
+        + 'bill\'s governing-side proposer, agreed with them. The reports do not say who voted how.',
+      unread: 'We have not processed the committee reports of the selected period yet.',
+      covered: 'So far we have processed the reports only for this period: {cycles}.',
+    },
+    committee: {
+      title: 'Divided committee votes',
+      desc: 'Votes on which, given the announced result and who was present, at least {heads} '
+        + 'governing-party votes must have differed from the rest. The minutes do not say whose. '
+        + 'Votes on the same agenda item at one sitting count as one case.',
+    },
+    plenary: {
+      title: 'Divided plenary votes',
+      desc: 'Roll-call votes on which at least {share}% of a governing group\'s votes, and at '
+        + 'least {plenaryHeads} of them, differed from the group\'s most common vote.',
+    },
+    hint: {
+      presenter: 'The committee did not support this amendment, although the governing-side proposer agreed with it.',
+      government: 'The committee did not support this amendment, although the Government agreed with it.',
+      report: 'Amendment points the committee did not support although the governing-side proposer or the Government agreed with them: {n}.',
+      committee: '{yes} for, {no} against, {abstain} abstaining: at least {n} governing-party votes differed from the rest.',
+      plenary: '{name}: {yes} for, {no} against, {abstain} abstaining',
+      billReports: 'A committee did not support an amendment that the governing-side proposer or the Government agreed with.',
+      billCommittee: 'Governing-party votes were not united in a committee vote.',
+      billPlenary: 'A governing group did not vote as one in a plenary vote.',
+    },
+  },
   committeeReports: {
     title: 'What did the committees decide?',
     hint: 'What the committees decided on the amendments tabled, point by point. It is read '
@@ -1541,6 +1597,12 @@ export default {
         title: 'Faction analysis',
         desc: 'How closely factions vote together, and how well each holds its own '
           + 'line — agreement matrix, cohesion bars and bloc map.',
+      },
+      splits: {
+        source: 'From committees and votes',
+        title: 'Where the governing side divided',
+        desc: 'When a committee decided against the proposer, and which votes '
+          + 'governing-party members did not cast as one.',
       },
       questions: {
         source: 'From the documents',
@@ -1815,6 +1877,7 @@ export default {
       votes: 'Parliamentary votes',
       analyses: 'Analyses',
       cohesion: 'Faction analysis',
+      splits: 'Where the governing side divided',
       questions: 'Question analysis',
       topics: 'What is Parliament talking about?',
       interjections: 'Interjections',

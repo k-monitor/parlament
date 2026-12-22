@@ -8,6 +8,8 @@
 // Emits `open` when the reader follows the card to the vote (SEA-12).
 import { formatDateTime } from '../format.js'
 import { motionLocation } from '../lib/motionLink.js'
+import SplitFlag from './SplitFlag.vue'
+import { splitHint } from '../lib/splits.js'
 
 defineProps({
   vote: { type: Object, required: true },
@@ -57,6 +59,8 @@ function voteParts(v) {
       <router-link :to="{ name: 'vote', params: { id: vote.id } }" class="vdate" @click="emit('open')">{{ formatDateTime(vote.vote_datetime) }}</router-link>
       <span class="badge" :class="{ ok: vote.result === $t('votes.accepted') }">{{ vote.result }}</span>
       <span v-if="vote.has_per_mp" class="badge rollcall">{{ $t('votes.rollCall') }}</span>
+      <SplitFlag v-if="vote.governing_split?.length" section="plenary" :period="vote.period_number"
+                 :hint="splitHint($t, vote.governing_split)" />
       <!-- How this MP voted (only in the person-scoped list). -->
       <span v-if="personScoped" class="mpvote" :class="VOTE_CLASS[vote.person_value_code] || 'notpresent'">
         {{ vote.person_value_code ? $t('votes.' + vote.person_value_code) : $t('profile.vbNotPresent') }}

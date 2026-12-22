@@ -21,9 +21,10 @@ from ...analytics import search_analytics
 from ...db import get_db, like_contains, period_in_scope, period_key, period_sql
 from ...parlament_links import vote_page_url
 from ...query_cache import cached_aggregate
+from ...splits import PLENARY_HEADS, PLENARY_SHARE, governing_by_period
 from ...vote_stats import (CAST_SUM, CROSSVOTING_SCOPE, DEFECTORS_SUM,
                            FACTION_TOTALS_LIKE, NO_ATTENDANCE, NO_CROSSVOTING,
-                           attendance_for, crossvoting_for)
+                           attendance_for, crossvoting_for, governing_splits)
 
 router = APIRouter(prefix="/votes", tags=["votes"])
 
@@ -263,6 +264,7 @@ def list_votes(
     subjects = _subjects_for(db, [r["id"] for r in rows])
     attendance = attendance_for(db, [r["id"] for r in rows])
     crossvoting = crossvoting_for(db, [r["id"] for r in rows])
+    divided = governing_splits(db, [r["id"] for r in rows])
 
     # When scoped to an MP, resolve their name (for the list's header) and their
     # own cast value per listed vote (for a chip beside each) in one pass — a
@@ -284,7 +286,8 @@ def list_votes(
     def _vote_out(r: sqlite3.Row) -> dict:
         out = {**_vote_brief(r), "subjects": subjects.get(r["id"], []),
                **attendance.get(r["id"], NO_ATTENDANCE),
-               **crossvoting.get(r["id"], NO_CROSSVOTING)}
+               **crossvoting.get(r["id"], NO_CROSSVOTING),
+               "governing_split": divided.get(r["id"], [])}
         if person:
             pv = person_vals.get(r["id"])
             out["person_value"] = pv["value"] if pv else None
@@ -438,6 +441,34 @@ def vote_cohesion(
     return {"vote_count": len(per_vote), "factions": factions, "matrix": matrix}
 
 
+@router.get("/splits")
+def governing_side_splits(
+    period: Optional[List[int]] = Query(
+        None, description="Electoral period number(s); repeat to scope to several cycles"),
+    db: sqlite3.Connection = Depends(get_db),
+):
+    """The roll calls on which a governing group did not vote as one (SPL-3),
+    newest first: at least `share` of its votes, and at least `heads` of them, off
+    the group's most common answer. Quorum checks put no question and are left out.
+    `periods` are the cycles in scope whose governing side is on record."""
+    def _compute():
+        scope = period_sql(period, "cv_v.period_number")
+        divided = governing_splits(db, period_where=scope)
+        ids = list(divided)
+        rows = db.execute(f"SELECT * FROM vote v WHERE v.id IN ({','.join('?' * len(ids))}) "
+                          "ORDER BY v.vote_datetime DESC, v.id", ids).fetchall() if ids else []
+        subjects = _subjects_for(db, ids)
+        return {
+            "share": PLENARY_SHARE, "heads": PLENARY_HEADS,
+            "periods": sorted(p for p in governing_by_period(db)
+                              if period_in_scope(p) and (not period or p in period)),
+            "votes": [{**_vote_brief(r), "remark": r["remark"],
+                       "subjects": subjects.get(r["id"], []),
+                       "governing_split": divided[r["id"]]} for r in rows],
+        }
+    return cached_aggregate("vote-splits", period_key(period), _compute)
+
+
 @router.get("/{vote_id}")
 def get_vote(vote_id: str, db: sqlite3.Connection = Depends(get_db)):
     """A single vote with its subjects (bill links), per-faction breakdown and
@@ -484,6 +515,8 @@ def get_vote(vote_id: str, db: sqlite3.Connection = Depends(get_db)):
         # that ranking shows the number it was ranked on (the per-faction figure
         # it is summed from is in faction_stats.against_faction).
         **crossvoting_for(db, [vote_id]).get(vote_id, NO_CROSSVOTING),
+        # The governing groups that divided on it (SPL-3), if any did.
+        "governing_split": governing_splits(db, [vote_id]).get(vote_id, []),
         "records": records,
         "tally": tally,
     }

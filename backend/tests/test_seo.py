@@ -186,6 +186,8 @@ def test_core_sitemap_holds_the_browse_pages(seo_client):
     # Témák (TOPIC-9) — an analysis that stands as an entry point of its own, so
     # it is advertised like the others in its section.
     assert "https://parlamonitor.k-monitor.hu/analyses/topics" in locs
+    # And the governing side's divided votes (SPL-1), which hang on the committees.
+    assert "https://parlamonitor.k-monitor.hu/analyses/government-splits" in locs
 
 
 def test_speech_sitemap_carries_content_pages_with_their_date(

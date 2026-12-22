@@ -301,6 +301,14 @@ def test_topics_page_has_its_own_card(spa_client):
     assert m["og:url"] == "https://parlamonitor.k-monitor.hu/analyses/topics"
 
 
+def test_government_splits_page_has_its_own_card(spa_client):
+    r = spa_client.get("/analyses/government-splits")
+    assert r.status_code == 200
+    m = _meta(r.text)
+    assert m["og:title"] == "Megosztott kormányoldal · Parlamonitor"
+    assert m["og:url"] == "https://parlamonitor.k-monitor.hu/analyses/government-splits"
+
+
 def test_analyses_index_has_its_own_card(spa_client):
     r = spa_client.get("/analyses")
     assert r.status_code == 200

@@ -54,6 +54,7 @@ export default {
     analyses: 'Elemzések',
     analysesIndex: 'Áttekintés',
     cohesion: 'Frakcióelemzés',
+    splits: 'Megosztott kormányoldal',
     // Témák (TOPIC-9): a szakpolitikai témák megoszlása. A fül rövid neve áll
     // itt; az oldal saját címe ennél beszédesebb.
     topics: 'Témák',
@@ -1425,6 +1426,66 @@ export default {
     kind: { new: 'új', repealed: 'kimaradt' },
   },
   // A bizottságok jelentései a törvényjavaslatokról (BIZ-36).
+  // Megosztott kormányoldal (SPL): a jelölés és az elemzés szövegei.
+  splits: {
+    flag: 'Megosztott kormányoldal',
+    title: 'Megosztott kormányoldal',
+    lead: 'Mikor nem volt egységes a kormányoldal? Bizottsági döntések az előterjesztő '
+      + 'ellenében, és szavazások, amelyeken a kormánypárti képviselők eltérően szavaztak.',
+    caveat: 'Az eltérő szavazat nem feltétlenül belső vita. Lehet lelkiismereti szavazás, '
+      + 'tartózkodás egy ellenzéki javaslatról vagy tévesen megnyomott gomb is. Az okokat '
+      + 'ezek az adatok nem tartalmazzák.',
+    help1: 'Három forrásból dolgozunk: a bizottságok jelentéseiből, a bizottsági ülések '
+      + 'jegyzőkönyveiből és a plenáris ülés név szerinti szavazásaiból. A kormányoldalhoz azokat '
+      + 'a frakciókat soroljuk, amelyeket az Országgyűlés bizottsági nyilvántartása '
+      + 'kormánypártiként jelöl.',
+    help2: 'A lista nem teljes. A bizottsági jegyzőkönyvek hetekkel az ülés után jelennek meg, '
+      + 'és csak az összesített eredményt közlik, ezért ott csak azt az eltérést látjuk, amely '
+      + 'a számokból biztosan következik. A határozatképességi, ügyrendi és megismételt '
+      + 'szavazásokat kihagyjuk.',
+    noSide: 'Ehhez a ciklushoz nincs adatunk arról, mely frakciók tartoztak a kormányoldalhoz. '
+      + 'Válassz egy későbbi ciklust.',
+    none: 'A kiválasztott időszakban nincs ilyen eset.',
+    showAll: 'Mind a(z) {n} eset',
+    untitled: 'Szavazás napirendi cím nélkül',
+    inMinutes: 'a jegyzőkönyvben',
+    toVote: 'Ugrás a szavazáshoz | Ugrás a szavazásokhoz ({n})',
+    offLine: '{n} szavazat ({pct}%) eltért a frakció leggyakoribb szavazatától',
+    proof: 'Jelenlévők és helyettesítettek: {governing} kormánypárti és {others} más tag. '
+      + 'Az eredmény így csak úgy jöhetett ki, hogy legalább {n} kormánypárti szavazat eltért a többitől.',
+    proofAll: 'Mind a(z) {governing} jelen lévő vagy helyettesített tag kormánypárti volt, '
+      + 'így legalább {n} kormánypárti szavazat eltért a többitől.',
+    reports: {
+      title: 'A bizottság az előterjesztő ellenében döntött',
+      desc: 'Módosítópontok, amelyeket a bizottság nem támogatott, pedig a Kormány vagy a '
+        + 'törvényjavaslat kormányoldali előterjesztője egyetértett velük. A jelentések nem '
+        + 'közlik, ki hogyan szavazott.',
+      unread: 'A kiválasztott időszak bizottsági jelentéseit még nem dolgoztuk fel.',
+      covered: 'A jelentéseket eddig csak ehhez az időszakhoz dolgoztuk fel: {cycles}.',
+    },
+    committee: {
+      title: 'Megosztott bizottsági szavazások',
+      desc: 'Szavazások, amelyeken a kihirdetett eredmény és a jelenléti adatok alapján '
+        + 'legalább {heads} kormánypárti szavazat biztosan eltért a többitől. A jegyzőkönyv nem '
+        + 'nevezi meg, kié. Az egy ülésen, ugyanarról a napirendi pontról tartott szavazások egy '
+        + 'esetnek számítanak.',
+    },
+    plenary: {
+      title: 'Megosztott plenáris szavazások',
+      desc: 'Név szerinti szavazások, amelyeken egy kormánypárti frakció leadott szavazatainak '
+        + 'legalább {share}%-a, de legalább {plenaryHeads} szavazat eltért a frakció leggyakoribb szavazatától.',
+    },
+    hint: {
+      presenter: 'A bizottság nem támogatta ezt a módosítást, pedig a kormányoldali előterjesztő egyetértett vele.',
+      government: 'A bizottság nem támogatta ezt a módosítást, pedig a Kormány egyetértett vele.',
+      report: 'A bizottság {n} olyan módosítópontot nem támogatott, amellyel a kormányoldali előterjesztő vagy a Kormány egyetértett.',
+      committee: '{yes} igen, {no} nem, {abstain} tartózkodás: legalább {n} kormánypárti szavazat eltért a többitől.',
+      plenary: '{name}: {yes} igen, {no} nem, {abstain} tartózkodás',
+      billReports: 'Egy bizottság nem támogatott olyan módosítást, amellyel a kormányoldali előterjesztő vagy a Kormány egyetértett.',
+      billCommittee: 'Egy bizottsági szavazáson a kormánypárti szavazatok nem voltak egységesek.',
+      billPlenary: 'Egy plenáris szavazáson egy kormánypárti frakció nem szavazott egységesen.',
+    },
+  },
   committeeReports: {
     title: 'Mit döntöttek a bizottságok?',
     hint: 'A bizottságok döntései a benyújtott módosító javaslatokról, pontonként. '
@@ -1693,6 +1754,12 @@ export default {
         title: 'Frakcióelemzés',
         desc: 'Mennyire szavaznak együtt a frakciók, és mennyire tartják magukat '
           + 'a saját soraikhoz — egyezési mátrix, frakciófegyelem és blokktérkép.',
+      },
+      splits: {
+        source: 'Bizottságok és szavazások alapján',
+        title: 'Megosztott kormányoldal',
+        desc: 'Mikor döntött egy bizottság az előterjesztő ellenében, és mely '
+          + 'szavazásokon nem voltak egységesek a kormánypárti képviselők.',
       },
       questions: {
         source: 'Irományok alapján',
@@ -1984,6 +2051,7 @@ export default {
       votes: 'Parlamenti szavazások',
       analyses: 'Elemzések',
       cohesion: 'Frakcióelemzés',
+      splits: 'Megosztott kormányoldal',
       questions: 'Kérdések elemzése',
       topics: 'Miről szól a Parlament?',
       interjections: 'Közbeszólások',

@@ -78,7 +78,7 @@ ROBOTS_CACHE_CONTROL = "public, max-age=3600, s-maxage=86400"
 # half of `frontend/src/modules/analyses/registry.js`. The section's landing page
 # is there as long as any one of them is mounted.
 ANALYSIS_MODULES = ("votes", "bills", "settlements", "interjections",
-                    "proceedings")
+                    "proceedings", "committees")
 
 # Static routes, with the module each belongs to (None = always present; a tuple
 # = present while any one of them is). These are the entry points a crawler can
@@ -115,6 +115,7 @@ STATIC_PATHS: tuple[tuple[str, str | tuple[str, ...] | None], ...] = (
     # `_ROUTE_CARDS` in og.py).
     ("/analyses", ANALYSIS_MODULES),
     ("/analyses/faction-cohesion", "votes"),
+    ("/analyses/government-splits", "committees"),
     ("/analyses/questions", "bills"),
     ("/analyses/interjections", "interjections"),
     # Témák (TOPIC-9) — the CAP topic mix of the floor and of the irományok. Its

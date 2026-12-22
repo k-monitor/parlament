@@ -368,6 +368,10 @@ _ROUTE_CARDS: dict[str, tuple[str, str]] = {
         "Frakcióelemzés",
         "Mennyire szavaznak együtt a frakciók: együttszavazási arányok és "
         "frakciófegyelem cikluson belül."),
+    "/analyses/government-splits": (
+        "Megosztott kormányoldal",
+        "Mikor nem volt egységes a kormányoldal: bizottsági döntések az előterjesztő "
+        "ellenében, és szavazások, amelyeken a kormánypárti képviselők eltérően szavaztak."),
     "/analyses/interjections": (
         "Közbeszólások",
         "Ki szól közbe kinek a felszólalása alatt: a bekiabálások irányított "

@@ -736,6 +736,51 @@ section — **Elemzések** — with its own entry in the top bar.
 > entry — checked by `analysisEnabled` for the card and the tab, and by the
 > router for the address — rather than a second list of routes somewhere.
 
+### Megosztott kormányoldal (SPL)
+
+An analysis of the section, and a mark on the pages its cases come from: where the
+governing side did not act as one. Three records show it, each in its own way.
+
+- **SPL-1 (MUST).** A page (`/analyses/government-splits`) lists the cases, **one
+  list per record**, because they do not show the same thing: committees turning
+  down an amendment the bill's own side backed (SPL-2), roll calls that divided a
+  governing group (SPL-3), and committee votes whose totals prove a division
+  (SPL-4). The governing side is the groups the committee registry marks as
+  governing; in a cycle it does not cover the page **says it does not know**
+  instead of showing empty lists. Likewise for the cycles whose reports are not
+  loaded: "no such case" is claimed only of what was read.
+- **SPL-2.** From the reports (BIZ-36): an amendment point the committee
+  **rejected although the Government agreed to it**, or although the bill's
+  submitter did and the bill is the governing side's own. On an opposition bill the
+  submitter's word says nothing about the governing side and does not count.
+- **SPL-3.** From the roll calls: a governing group of which **at least a tenth of
+  the votes, and at least five**, went off its most common answer. Unlike the
+  cross-voting figure of VOTE-9 this asks whether the group divided, not whether
+  its members obeyed, so a free vote counts. Quorum checks do not.
+- **SPL-4 (MUST).** From the committee minutes, which give a vote's three totals and
+  the attendance but never who voted how: a vote is listed only when the numbers
+  **force** it — more votes outside the winning answer than there were people in the
+  room who are not of the governing side — and for at least two votes, one being
+  within a clerk's error. Every doubt counts for the governing side being united:
+  a member of unknown group is one of the others, an opposition member who may have
+  stayed out is taken to have voted. A result that a ballot in the same speech does
+  not back, a corrected or repeated ballot, a total above the attendance, and the
+  committee's housekeeping (its rapporteur, stand-ins, order of the day) are left out.
+- **SPL-5 (MUST).** The same cases are **marked where they happened**: the bill and
+  its vote rows, the vote and its card in the list, the report and the point, the
+  sitting and the speech that announced the result. The mark links to the list, and
+  its words are the same everywhere.
+- **SPL-6 (MUST).** The page **names no member and gives no reason**, and says so. A
+  different vote can be a free vote, an abstention on an opposition proposal or a
+  wrong button; the committees' records do not even hold who cast it.
+
+> **Built 2026-12-23**, computed when asked for (no tables, no reload): the
+> arithmetic is `app/splits.py`, the lists `GET /committees/splits` and
+> `GET /votes/splits`. On the data of that day cycle 43 has one report (the budget's,
+> T/950, two points), 8 committee votes in 4 sittings and 9 roll calls; cycles
+> 40, 41 and 42 have 52, 39 and 72 committee votes. The reports' list covers only
+> cycles whose reports are loaded, 43 for now (BIZ-36).
+
 ---
 
 ## 4F. Cross-cutting: The Home Page

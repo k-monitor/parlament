@@ -16,6 +16,8 @@ import SpeakerLink from '../../components/SpeakerLink.vue'
 import HlsPlayer from '../../components/HlsPlayer.vue'
 import ShareButton from '../../components/ShareButton.vue'
 import TopicBadge from '../../components/TopicBadge.vue'
+import SplitFlag from '../../components/SplitFlag.vue'
+import { splitHint } from '../../lib/splits.js'
 import HelpTip from '../../components/HelpTip.vue'
 import LawChanges from './LawChanges.vue'
 import BillEvolution from './BillEvolution.vue'
@@ -87,6 +89,18 @@ const hasLawChanges = computed(() => {
 const reports = ref(null)
 const reportsExpanded = ref(false)
 const reportToOpen = ref(null)
+// Whether the governing side divided over the bill (SPL): in committee, by a request
+// of its own like the reports, or on one of its roll calls.
+const splits = ref(null)
+const splitMark = computed(() => {
+  const s = splits.value
+  if (s?.reports.length) return { section: 'reports', hint: t('splits.hint.billReports') }
+  if (s?.votes.length) return { section: 'committee', hint: t('splits.hint.billCommittee') }
+  if (bill.value?.votes?.some((v) => v.governing_split?.length)) {
+    return { section: 'plenary', hint: t('splits.hint.billPlenary') }
+  }
+  return null
+})
 const outcomes = (m) => reports.value?.motions[m.bill_number] || []
 // One decision on every point reads as that decision; a split one as its counts.
 function outcomeParts(o) {
@@ -194,6 +208,7 @@ async function load() {
   const seq = ++loadSeq
   loading.value = true; error.value = false; bill.value = null; docsOpen.value.clear()
   changes.value = null
+  splits.value = null
   reports.value = null; reportsExpanded.value = false; reportToOpen.value = null
   Object.keys(motionOpen).forEach((k) => delete motionOpen[k])
   Object.keys(amendOpen).forEach((k) => delete amendOpen[k])
@@ -212,6 +227,12 @@ async function load() {
     api.committeeReports({ bill_id: props.id, limit: 200 })
       .then((res) => { if (seq === loadSeq) reports.value = res })
       .catch(() => { /* the section stays away; the page is complete without it */ })
+  }
+  if (seq === loadSeq && showCommittees.value
+      && (bill.value?.motions?.length || bill.value?.committee_events?.length)) {
+    api.committeeSplits({ bill_id: props.id })
+      .then((res) => { if (seq === loadSeq) splits.value = res })
+      .catch(() => { /* no mark, nothing else */ })
   }
   if (seq === loadSeq && bill.value?.law_changes) await loadMeta().catch(() => {})
   if (seq === loadSeq && bill.value?.law_changes && showChanges.value) {
@@ -264,6 +285,7 @@ watch(() => route.hash, () => revealMotion(true))
           <!-- No `compact`: one chip with a header to itself, so the topic name
                stays legible at every width (cf. the list, which is dense). -->
           <TopicBadge :topic="bill.topic" kind="bill" />
+          <SplitFlag v-if="splitMark" v-bind="splitMark" :period="bill.period_number" />
           <ShareButton :title="bill.title" align="right" style="margin-left:auto" />
         </div>
         <h1 :class="{ withdrawn: isWithdrawn(bill.status) }">{{ bill.title }}</h1>
@@ -361,6 +383,8 @@ watch(() => route.hash, () => revealMotion(true))
               <router-link v-if="v.vote_ref" :to="{ name: 'vote', params: { id: v.vote_ref } }" class="vsubject link">{{ v.subject }}</router-link>
               <span v-else class="vsubject">{{ v.subject }}</span>
               <span class="badge" :class="{ ok: v.result === 'Elfogadva' }">{{ v.result }}</span>
+              <SplitFlag v-if="v.governing_split?.length" section="plenary" :period="bill.period_number"
+                         :hint="splitHint(t, v.governing_split)" />
               <router-link v-if="v.vote_ref" :to="{ name: 'vote', params: { id: v.vote_ref } }" class="echip link rollcall">{{ $t('bills.viewRollCall') }}</router-link>
             </div>
             <p class="muted small vdate" v-if="v.vote_date || v.motions?.length">

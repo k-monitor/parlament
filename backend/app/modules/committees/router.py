@@ -33,11 +33,12 @@ from ...db import (QueryBudgetExceeded, get_db, like_contains, period_in_scope,
 from ...parlament_links import committee_page_url
 from ...query_cache import cached_aggregate
 from ...search import build_match, mark_html
-from . import reports
+from . import reports, splits
 
 router = APIRouter(prefix="/committees", tags=["committees"])
 # Before `/{committee_id}`, like every other static segment of the module.
 router.include_router(reports.router)
+router.include_router(splits.router)
 
 # Seniority order for a roster. Spliced into ORDER BY from this map only, never
 # from request input. `other` sorts last so an unrecognised upstream title still
@@ -523,6 +524,10 @@ def meeting_minutes(
     # What the committee decided that day on the bills' amendments (BIZ-36).
     out["reports"] = reports.sitting_reports(db, meeting_id)
 
+    # The votes the governing side was not one on (SPL-3), each by the speech its
+    # result was read out in.
+    out["splits"] = splits.sitting_splits(db, meeting_id)
+
     out["videos"] = []
     if _table_exists(db, "committee_video"):
         out["videos"] = [_video_row(v) for v in db.execute(
@@ -758,6 +763,7 @@ def _recording_only_sitting(db: sqlite3.Connection,
                          "staff": [], "guest": []},
         "videos": videos,
         "reports": filed,
+        "splits": [],
         "neighbours": {
             "prev": _adjacent(db, m["committee_id"], m["held_at"], "<", "DESC"),
             "next": _adjacent(db, m["committee_id"], m["held_at"], ">", "ASC"),

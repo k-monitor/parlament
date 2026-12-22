@@ -12,6 +12,7 @@ import { api } from '../api.js'
 import { formatDate } from '../format.js'
 import HelpTip from './HelpTip.vue'
 import ReportPoint from './ReportPoint.vue'
+import SplitFlag from './SplitFlag.vue'
 
 const props = defineProps({
   report: { type: Object, required: true },
@@ -127,6 +128,8 @@ function filter(v) { only.value = only.value === v ? '' : v; all.value = false }
         <span v-if="report.undecided" class="verdict unknown">
           <b>{{ report.undecided }}</b> {{ $t('committeeReports.counts.unknown') }}
         </span>
+        <SplitFlag v-if="report.split" section="reports" :period="report.period"
+                   :hint="$t('splits.hint.report', { n: report.split })" />
       </p>
       <p v-else-if="report.unread" class="small muted rnote">
         {{ $t('committeeReports.unread', { n: report.unread }) }}
@@ -186,7 +189,8 @@ function filter(v) { only.value = only.value === v ? '' : v; all.value = false }
             </div>
           </div>
           <ol class="points">
-            <ReportPoint v-for="p in shown" :key="p.ord" :point="p" :scan="report.scan" />
+            <ReportPoint v-for="p in shown" :key="p.ord" :point="p" :scan="report.scan"
+                         :period="report.period" />
           </ol>
           <button v-if="points.length > SHOWN" type="button" class="btn secondary small more"
                   :aria-expanded="all" @click="all = !all">

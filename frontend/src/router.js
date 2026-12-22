@@ -249,6 +249,12 @@ const routes = [
     component: () => import('./modules/votes/CohesionView.vue'),
   },
   {
+    // Megosztott kormányoldal (SPL) — where the governing side was not one, in
+    // committee and in the plenary.
+    path: '/analyses/government-splits', name: 'splits', meta: { module: 'committees' },
+    component: () => import('./modules/analyses/SplitsView.vue'),
+  },
+  {
     // Kérdések — Sankey of who asked a question and who answered (BILL-11).
     path: '/analyses/questions', name: 'questions', meta: { module: 'bills' },
     component: () => import('./modules/bills/QuestionsView.vue'),

@@ -165,6 +165,9 @@ export const api = {
   // committee, and one report with every amendment point it decided.
   committeeReports: (params) => get('/committees/reports', params),
   committeeReport: (id) => get(`/committees/reports/${id}`),
+  // Where the governing side divided (SPL): in committee, and in the plenary.
+  committeeSplits: (params) => get('/committees/splits', params),
+  voteSplits: (params) => get('/votes/splits', params),
   // One person's seats, for the block on their profile (BIZ-7).
   repCommittees: (id, period) => get(`/committees/representative/${id}`, { period }),
   // The committee sittings they spoke at (BIZ-35), and — on expand — what they

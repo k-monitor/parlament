@@ -6,17 +6,22 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import DiffText from './DiffText.vue'
 import FactionBadge from './FactionBadge.vue'
+import SplitFlag from './SplitFlag.vue'
 
 const props = defineProps({
   point: { type: Object, required: true },
   scan: { type: Boolean, default: false },
+  open: { type: Boolean, default: false },
+  // On the analysis that lists these points the flag would mark every one.
+  unflagged: { type: Boolean, default: false },
+  period: { type: Number, default: null },
 })
 const { t } = useI18n()
 
 const NAMES_SHOWN = 3
 const VERDICTS = ['supported', 'modified', 'rejected', 'inadmissible']
 
-const opened = ref(false)
+const opened = ref(props.open)
 const everyone = ref(false)
 
 const verdict = computed(() => (VERDICTS.includes(props.point.committee)
@@ -51,6 +56,8 @@ const body = computed(() => !!(props.point.segments?.length || props.point.notes
         {{ point.target || $t('committeeReports.noTarget') }}
         <span v-if="point.kind" class="small muted"> · {{ point.kind }}</span>
       </span>
+      <SplitFlag v-if="point.split && !unflagged" section="reports" :period="period"
+                 :hint="$t(point.government === 'agrees' ? 'splits.hint.government' : 'splits.hint.presenter')" />
     </div>
     <p class="psub small">
       <!-- The comma sits inside each name's own box: this row is a flex line,

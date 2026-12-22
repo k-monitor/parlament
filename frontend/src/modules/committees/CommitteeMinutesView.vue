@@ -36,6 +36,7 @@ import FactionBadge from '../../components/FactionBadge.vue'
 import SpeakerLink from '../../components/SpeakerLink.vue'
 import ShareButton from '../../components/ShareButton.vue'
 import HelpTip from '../../components/HelpTip.vue'
+import SplitFlag from '../../components/SplitFlag.vue'
 import CommitteeReport from '../../components/CommitteeReport.vue'
 import { clipTitle, titleDate, usePageTitle } from '../../lib/pageTitle.js'
 
@@ -163,6 +164,21 @@ const sections = computed(() => {
   }
   return out
 })
+
+// The votes read out in this sitting that the governing side was not one on (SPL-3),
+// by the speech their result is in.
+const splitsBySpeech = computed(() => {
+  const out = new Map()
+  for (const v of data.value?.splits || []) {
+    if (!out.has(v.ord)) out.set(v.ord, [])
+    out.get(v.ord).push(v)
+  }
+  return out
+})
+function splitText(v) {
+  return t('splits.hint.committee',
+    { yes: v.yes, no: v.no, abstain: v.abstain, n: v.dissent })
+}
 
 // Paragraphs are stored as blank-line-separated text, which is what the PDF's
 // own indentation meant; splitting here keeps the markup out of the database.
@@ -532,6 +548,12 @@ watch(() => props.meetingId, () => {
           ↗ {{ $t('committees.minutesSource') }}
         </a>
       </p>
+      <p v-if="data.splits?.length" class="small splitnote">
+        <SplitFlag section="committee" :period="data.period" />
+        <RouterLink v-for="[ord, votes] in splitsBySpeech" :key="ord" :to="{ hash: '#sp-' + ord, query: route.query }">
+          {{ $t('splits.toVote', { n: votes.length }, votes.length) }}
+        </RouterLink>
+      </p>
 
       <!-- A partly closed sitting publishes only its open points, so a reader
            counting speeches has to know they are not counting the meeting. -->
@@ -746,6 +768,10 @@ watch(() => props.meetingId, () => {
                     <ShareButton :title="speechShareTitle(s)" :url="speechUrl(s)"
                                  align="right" compact />
                   </div>
+                </div>
+                <div v-if="splitsBySpeech.has(s.ord)" class="splitnote small">
+                  <SplitFlag section="committee" :period="data.period" />
+                  <span v-for="(v, i) in splitsBySpeech.get(s.ord)" :key="i">{{ splitText(v) }}</span>
                 </div>
                 <!-- The speech's lines (see plainLines): spoken text, and the
                      stage directions and heckles lifted out of it in italics — a
@@ -1085,4 +1111,8 @@ watch(() => props.meetingId, () => {
 .day-nav-date { font-size: .92rem; color: var(--ink); }
 .methodology { margin-top: 1.5rem; }
 .methodology summary { cursor: pointer; font-weight: 600; color: var(--ink-soft); font-size: .85rem; }
+.splitnote { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .7rem; margin: .4rem 0; }
+/* At the speech itself: in line with its text. */
+.speech .splitnote { margin: 0; padding: .5rem 1rem .4rem calc(.7rem + 48px + .6rem); }
+@media (max-width: 560px) { .speech .splitnote { padding-left: .75rem; } }
 </style>

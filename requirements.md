@@ -2335,12 +2335,21 @@ to decide and the coming sitting).
     stays as filed.)
   - **Dated by finalisation**, not by the declared assets' date, and the entry
     says which date it shows. (The CSV had no assets' date. The XML does,
-    `vagyoniAllapotNapja`: it is kept in the registry as `assetsAsOf` but not
-    loaded or shown yet.)
+    `vagyoniAllapotNapja`: it decides which of somebody's declarations is the
+    current one, REP-19, but is not shown yet.)
   - **Matching a declaration to a person.** The snapshot names the filer and
-    their post but carries **no person id**, so this is the one place a person is
+    their post but carries **no person id**. For MPs and advocates the adatlap
+    does the join: it links each declaration by its page in the system, whose
+    address holds the declaration's id, so a declaration on somebody's adatlap is
+    theirs **whatever name it was filed under** (the system uses the full legal
+    name, "KARDOSNÉ GYURKÓ KATALIN" for Kardosné Gyurkó Kata). It is then listed
+    once, not once per source. An MP who came from the **European Parliament**, or
+    left for it, files there too, and no adatlap lists that one: it goes to the
+    person whose own declaration, joined by id, was filed under the same full
+    name. Everyone else, non-MP officials above all, has no
+    adatlap, so this is the one place a person is
     joined by name (cf. EXT-2), and a wrong match would attribute one person's
-    assets to another. A declaration is linked only when **exactly one** person
+    assets to another. Such a declaration is linked only when **exactly one** person
     fits by name (case and academic titles aside; *ifj.* is part of the name), by
     the kind of role the post names (an MP's seat; an advocate's seat; for an
     official "without an MP mandate", a government office and no seat on the
@@ -2380,7 +2389,9 @@ to decide and the coming sitting).
   - **The mandate is not counted twice.** An MP who lists the parliamentary
     mandate among their activities sees it marked as such, with a pointer to the
     official published fee above it.
-  - Only the **newest** declaration is read. An unpaid post with no amount is a
+  - Only the **newest** declaration is read, by the date of its assets: someone
+    changing posts files a closing and an opening one together, and which was
+    finalised last says nothing. An unpaid post with no amount is a
     membership, not an income: it is counted ("2 unpaid posts not listed"), not
     listed. A declaration whose public part lists no income says so.
   - It is declaration content, so it follows `ASSET_DECLARATION_DETAILS_ENABLED`.

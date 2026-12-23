@@ -52,7 +52,7 @@ except ImportError:                     # pragma: no cover - non-POSIX
 from . import (interjections, kmonitor, lemma_cache, morph, nlp, nlp_modal, parlacap,
                portfolios, readability, settlements, valasztas, wikidata)
 from .config import settings
-from .parlament_links import bill_page_url
+from .parlament_links import bill_page_url, evnyr_declaration_id
 from .wordfreq import STOPWORDS, count_words
 
 logger = logging.getLogger("parlamonitor.loader")
@@ -5903,11 +5903,15 @@ def _ensure_asset_declaration_table(conn: sqlite3.Connection) -> None:
             url              TEXT NOT NULL,
             pdf_url          TEXT,
             content_json     TEXT,
-            snapshot_at      TEXT
+            snapshot_at      TEXT,
+            assets_as_of     TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_asset_declaration_person
             ON asset_declaration(person_id);
     """)
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(asset_declaration)")]
+    if "assets_as_of" not in cols:
+        conn.execute("ALTER TABLE asset_declaration ADD COLUMN assets_as_of TEXT")
 
 
 # Academic titles a declarant may or may not write in front of their name. They
@@ -5950,11 +5954,45 @@ def _declarant_role(office: str | None) -> str | None:
     return None
 
 
+def _filed_as_mep(office: str | None) -> bool:
+    """Whether the declaration was filed as a Member of the European Parliament
+    ("Európai Parlament magyarországi képviselője")."""
+    return "európai parlament" in (office or "").casefold()
+
+
+def _declarations_on_adatlap(conn: sqlite3.Connection) -> dict[str, set[str]]:
+    """EVNYR declaration id -> the people whose parlament.hu adatlap lists it.
+
+    The adatlap links an MP's (or advocate's) declaration by its page address,
+    which ends in the declaration's id, so for them the House itself says whose
+    it is (EXT-2)."""
+    _ensure_person_document_columns(conn)
+    out: dict[str, set[str]] = {}
+    for pid, blob in conn.execute(
+            "SELECT person_id, asset_declarations_json FROM person "
+            "WHERE asset_declarations_json LIKE '%vagyonnyilatkozat-pub%'"):
+        for d in json.loads(blob):
+            if (did := evnyr_declaration_id(d.get("url"))):
+                out.setdefault(did, set()).add(pid)
+    return out
+
+
 def _link_asset_declarations(conn: sqlite3.Connection) -> int:
     """Set ``asset_declaration.person_id`` where the declarant is unambiguous.
 
-    The snapshot names the declarant and the post they filed for, and carries no
-    id we could join on (EXT-2). So this is a name match, kept deliberately
+    A declaration listed on somebody's adatlap is theirs, by its id
+    (:func:`_declarations_on_adatlap`), whatever name it was filed under: the
+    system uses the full legal name ("KARDOSNÉ GYURKÓ KATALIN", "SZEKERES LEVENTE
+    PÁL"), the House the one the MP goes by ("Kardosné Gyurkó Kata", "Szekeres
+    Pál").
+
+    An MP who came from the European Parliament, or left for it, files there too,
+    and no adatlap lists that one. It goes to the person whose own declaration,
+    linked by its id, was filed under the same full name.
+
+    The rest, which is every non-MP official's and any MP's the roster has not
+    been refreshed for, have only what the snapshot says: the declarant's name
+    and the post they filed for. That is a name match, kept deliberately
     narrow, because a wrong match would attribute one person's assets to
     another, which is far worse than a declaration listed without a profile
     link. A person is a candidate only if:
@@ -6023,8 +6061,28 @@ def _link_asset_declarations(conn: sqlite3.Connection) -> int:
                     and not held(pid, {"seat"}, on, on))
         return held(pid, None, on, since)
 
+    on_adatlap = _declarations_on_adatlap(conn)
+    # The full name each of those was filed under -> whose it is.
+    filed_as: dict[str, set[str]] = {}
+    for r in rows:
+        filed_as.setdefault(_declarant_key(r["name"]), set()).update(
+            on_adatlap.get(r["declaration_id"], ()))
     linked = 0
     for r in rows:
+        owners = on_adatlap.get(r["declaration_id"])
+        if not owners and _filed_as_mep(r["office"]):
+            owners = filed_as[_declarant_key(r["name"])]
+        if owners:
+            if len(owners) == 1:
+                conn.execute("UPDATE asset_declaration SET person_id = ? "
+                             "WHERE declaration_id = ?",
+                             (*owners, r["declaration_id"]))
+                linked += 1
+            else:
+                logger.warning("Asset declaration %s (%s): the adatlaps name %d "
+                               "people, left unlinked", r["declaration_id"],
+                               r["name"], len(owners))
+            continue
         on = (r["finalized_at"] or r["snapshot_at"] or "")[:10]
         if not on:
             continue
@@ -6088,13 +6146,13 @@ def load_asset_declarations(conn: sqlite3.Connection, registry: dict) -> int:
                 """INSERT OR REPLACE INTO asset_declaration(declaration_id, name,
                        organisation, office, declaration_type, finalized_at,
                        modified_at, schema_version, url, pdf_url, content_json,
-                       snapshot_at)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       snapshot_at, assets_as_of)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (did, name, d.get("organisation"), d.get("office"), d.get("type"),
                  d.get("finalizedAt"), d.get("modifiedAt"), d.get("schemaVersion"),
                  url, d.get("pdfUrl"),
                  json.dumps(d.get("content") or {}, ensure_ascii=False),
-                 snapshot))
+                 snapshot, d.get("assetsAsOf")))
             n += 1
         linked = _link_asset_declarations(conn)
         conn.commit()
@@ -6116,8 +6174,11 @@ def load_asset_declarations(conn: sqlite3.Connection, registry: dict) -> int:
 # `--update` then runs the pass once, even when no processed file moved.
 # v2: non-MP names follow the office-holder registry (`_correct_registry_name`);
 # that step is the registry reload `update_database` does when this is stale.
+# v3: an EVNYR declaration goes to the person whose adatlap lists its id
+# (`_declarations_on_adatlap`), and carries its assets' date; that step is the
+# snapshot reload `update_database` does.
 _LINK_REPAIRS_KEY = "link_repairs"
-_LINK_REPAIRS_VERSION = "2"
+_LINK_REPAIRS_VERSION = "3"
 
 
 def _link_repairs_stale(conn: sqlite3.Connection) -> bool:
@@ -6266,7 +6327,7 @@ def _build_database(data_dir: str | Path, db_path: str | Path, *,
         _load_office_holders_file(conn, data_dir)
         _load_aktualis_file(conn, data_dir)
         # After every person registry and sitting: the declarations are linked to
-        # their filers by name against the people loaded above (REP-18).
+        # their filers against the people loaded above (REP-18).
         _load_asset_declarations_file(conn, data_dir)
 
         # Lemmatize / entity-extract each sitting's text into session_word_count
@@ -6695,9 +6756,9 @@ def _update_database(data_dir: str | Path, db_path: str | Path, *,
         # re-linked when only the people did. A declarant can enter the corpus
         # after their declaration (a new state secretary's first speech, the next
         # office-holder refresh), and the link is a match against who is there.
-        if changed["asset-declarations.json"]:
+        if changed["asset-declarations.json"] or repairs_stale:
             _load_asset_declarations_file(conn, data_dir)
-        elif ((loaded_sessions or repairs_stale or changed["representatives-*.json"]
+        elif ((loaded_sessions or changed["representatives-*.json"]
                or changed["advocates-*.json"] or changed["officeholders.json"])
               and _table_exists(conn, "asset_declaration")):
             _link_asset_declarations(conn)

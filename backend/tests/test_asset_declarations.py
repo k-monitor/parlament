@@ -1,7 +1,8 @@
 """EVNYR asset declarations (REP-18): loading, linking each to its filer, serving.
 
-The link is the part that can go wrong in a way that matters. The snapshot names
-the declarant and carries no id, so the loader matches names, and a match made
+The link is the part that can go wrong in a way that matters. An MP's adatlap
+lists the declaration by its id, which settles whose it is. For everyone else the
+snapshot only names the declarant, so the loader matches names, and a match made
 too eagerly attributes one person's assets to another. Most of what follows is
 therefore about the matches that must NOT be made: a namesake, an MP filing as
 someone without a seat, a son and his father, two equally good candidates.
@@ -22,6 +23,7 @@ except ImportError:  # when pytest imports conftest as a top-level module
     from conftest import _asset_declarations_registry, _officeholders_registry
 
 MP_OFFICE = "Országgyűlési képviselő"
+MEP_OFFICE = "Európai Parlament magyarországi képviselője"
 OFFICIAL_OFFICE = ("Országgyűlési képviselői megbízással nem rendelkező "
                    "politikai felsővezető")
 
@@ -61,15 +63,21 @@ def test_listing_keeps_the_declarations_nobody_could_be_matched_to(client):
 
 
 def test_an_adatlap_entry_for_the_same_pdf_is_not_listed_twice(client, conn):
-    """Should the adatlap ever report a filing the EVNYR system holds, the two
-    are one declaration, kept once."""
+    """The adatlap lists the filings the EVNYR system holds too, by their page.
+    The two are one declaration, kept once: whether the address is right, as a
+    registry scraped before 2026-12-23 has it (behind a stray prefix), or the
+    PDF's. One the snapshot does not hold yet is not a repeat, and stays."""
     from app.modules.representatives.router import _asset_declarations
-    pdf = conn.execute("SELECT pdf_url FROM asset_declaration "
-                       "WHERE person_id='k001'").fetchone()[0]
-    out = _asset_declarations(conn, "k001", [
-        {"title": "Vagyonnyilatkozat 2026", "assetDate": "2026-06-01", "url": pdf},
-        {"title": "Vagyonnyilatkozat 2025", "assetDate": "2025-12-31", "url": None}])
-    assert [d.get("source") or d["assetDate"] for d in out] == ["evnyr", "2025-12-31"]
+    page, pdf = conn.execute("SELECT url, pdf_url FROM asset_declaration "
+                             "WHERE person_id='k001'").fetchone()
+    newer = page.replace("1111aaaa", "3333cccc")
+    for url in (page, "https://www.parlament.hu/vagynyil" + page, pdf):
+        out = _asset_declarations(conn, "k001", [
+            {"title": "Vagyonnyilatkozat 2026", "assetDate": "2026-12-01", "url": newer},
+            {"title": "Vagyonnyilatkozat 2026", "assetDate": "2026-06-01", "url": url},
+            {"title": "Vagyonnyilatkozat 2025", "assetDate": "2025-12-31", "url": None}])
+        assert [d.get("source") or d["assetDate"] for d in out] \
+            == ["2026-12-01", "evnyr", "2025-12-31"]
 
 
 def test_a_db_without_the_table_serves_the_adatlap_list_alone(client, db_path):
@@ -187,6 +195,52 @@ def test_a_name_the_registry_corrected_brings_the_links_back(
     assert loader.update_database(data_dir, db) is False
 
 
+def test_a_declaration_the_adatlap_lists_is_linked_on_a_db_already_built(
+        data_dir, tmp_path):
+    """The MP's record and the snapshot were both loaded before the loader read
+    the id, so no file will change to bring the link in: the one-off repair does,
+    with the assets' date the table had no column for. Until then the DB serves."""
+    processed = data_dir / "processed"
+    declarations = _asset_declarations_registry()
+    declarations["data"][0].update(name="KOVÁCS BÉLA ÁRPÁD", assetsAsOf="2026-05-20")
+    (processed / "asset-declarations.json").write_text(
+        json.dumps(declarations, ensure_ascii=False))
+    reps_file = next(processed.glob("representatives-43.json"))
+    reps = json.loads(reps_file.read_text())
+    next(r for r in reps["data"] if r["personID"] == "k001")["assetDeclarations"].insert(
+        0, {"title": "Vagyonnyilatkozat 2026", "assetDate": "2026-05-20",
+            "url": "https://www.parlament.hu/vagynyil" + declarations["data"][0]["url"]})
+    reps_file.write_text(json.dumps(reps, ensure_ascii=False))
+    db = tmp_path / "by-id.db"
+    loader.build_database(data_dir, db)
+
+    def run(sql):
+        c = sqlite3.connect(db)
+        try:
+            rows = c.execute(sql).fetchall()
+            c.commit()
+            return rows
+        finally:
+            c.close()
+
+    linked = ("SELECT person_id, assets_as_of FROM asset_declaration "
+              "WHERE name = 'KOVÁCS BÉLA ÁRPÁD'")
+    assert run(linked) == [("k001", "2026-05-20")]
+    run("ALTER TABLE asset_declaration DROP COLUMN assets_as_of")
+
+    from app.modules.representatives.router import _evnyr_declarations
+    c = sqlite3.connect(db)
+    c.row_factory = sqlite3.Row
+    assert [d["assetsAsOf"] for d in _evnyr_declarations(c, "k001")] == [None]
+    c.close()
+
+    run("UPDATE asset_declaration SET person_id = NULL")
+    run("UPDATE build_meta SET value = '2' WHERE key = 'link_repairs'")
+    assert loader.update_database(data_dir, db) is True
+    assert run(linked) == [("k001", "2026-05-20")]
+    assert loader.update_database(data_dir, db) is False
+
+
 # --- linking ------------------------------------------------------------------
 
 @pytest.fixture
@@ -239,6 +293,62 @@ def _link(conn, *declarations) -> list[str | None]:
     loader.load_asset_declarations(conn, reg)
     return [r[0] for r in conn.execute(
         "SELECT person_id FROM asset_declaration ORDER BY declaration_id")]
+
+
+def _on_adatlap(conn, person_id, i, prefix=""):
+    """Put the ``i``-th declaration `_link` loads on this person's adatlap."""
+    url = f"{prefix}https://vagyonnyilatkozat-pub.parlament.hu/nyilatkozat/dddddddd-{i:04d}"
+    conn.execute("UPDATE person SET asset_declarations_json = ? WHERE person_id = ?",
+                 (json.dumps([{"title": "Vagyonnyilatkozat 2025", "url": None},
+                              {"title": "Vagyonnyilatkozat 2026", "url": url}]),
+                  person_id))
+
+
+@pytest.mark.parametrize("prefix", ["", "https://www.parlament.hu/vagynyil"])
+def test_the_adatlap_says_whose_a_declaration_is_whatever_its_name(people, prefix):
+    """The system files an MP under their full legal name (KARDOSNÉ GYURKÓ KATALIN,
+    on the House's own list Kardosné Gyurkó Kata), which no name rule matches. The
+    id in the adatlap's link does, also behind the prefix older scrapes left."""
+    _on_adatlap(people, "m1", 0, prefix)
+    assert _link(people, ("DR. SZABÓ ANNAMÁRIA RÓZA", MP_OFFICE, "2026-06-01T09:00:00"),
+                 ("DR. SZABÓ ANNAMÁRIA RÓZA", MP_OFFICE, "2026-06-02T09:00:00")) \
+        == ["m1", None]
+
+
+def test_the_adatlap_outranks_the_name(people):
+    """It tells two MPs of one name apart, and overrules a name that fits
+    somebody else."""
+    _on_adatlap(people, "m3", 0)
+    _on_adatlap(people, "m2", 1)
+    assert _link(people, ("KISS ÉVA", MP_OFFICE, "2026-06-01T09:00:00"),
+                 ("SZABÓ ANNA", MP_OFFICE, "2026-06-01T09:00:00")) == ["m3", "m2"]
+
+
+def test_a_declaration_on_two_adatlaps_is_nobodys(people):
+    """Contradictory, so not settled by the name either."""
+    _on_adatlap(people, "m1", 0)
+    _on_adatlap(people, "m4", 0)
+    assert _link(people, ("SZABÓ ANNA", MP_OFFICE, "2026-06-01T09:00:00")) == [None]
+
+
+def test_an_mep_filing_goes_to_the_mp_who_filed_under_the_same_full_name(people):
+    """Szekeres Pál closed his European Parliament seat and opened his seat here in
+    one sitting, both as SZEKERES LEVENTE PÁL. The adatlap lists only the second.
+    A shorter name is somebody else's, and so is any other post."""
+    _on_adatlap(people, "m1", 1)
+    assert _link(people, ("DR. SZABÓ ANNA RÓZA", MEP_OFFICE, "2026-06-01T09:00:19"),
+                 ("SZABÓ ANNA RÓZA", MP_OFFICE, "2026-06-01T09:00:00"),
+                 ("SZABÓ RÓZA", MEP_OFFICE, "2026-06-01T09:00:00"),
+                 ("SZABÓ ANNA RÓZA", "Alkotmánybíróság tagja", "2026-06-01T09:00:00")) \
+        == ["m1", "m1", None, None]
+
+
+def test_an_mep_filing_two_mps_filed_the_name_of_is_nobodys(people):
+    _on_adatlap(people, "m2", 0)
+    _on_adatlap(people, "m3", 1)
+    assert _link(people, ("KISS ÉVA", MP_OFFICE, "2026-06-01T09:00:00"),
+                 ("KISS ÉVA", MP_OFFICE, "2026-06-02T09:00:00"),
+                 ("KISS ÉVA", MEP_OFFICE, "2026-06-03T09:00:00")) == ["m2", "m3", None]
 
 
 def test_an_mp_is_matched_whatever_the_case_and_titles(people):

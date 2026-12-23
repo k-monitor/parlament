@@ -433,14 +433,20 @@ def for_person(declarations: list) -> Optional[dict]:
     Takes the profile's ``asset_declarations`` list, which already carries each
     EVNYR declaration's contents. Only the newest one is read: it is the
     declarant's current statement, and the older ones stay listed (and openable)
-    in the declarations panel. A declaration whose public part lists no income
+    in the declarations panel. Newest by the day its assets are stated as of, not
+    by when it was finalised: someone who changes posts files a closing and an
+    opening declaration together, in either order (Szekeres Pál finalised the one
+    closing his European Parliament seat 19 seconds after the one opening his seat
+    here). A declaration whose public part lists no income
     still returns the block, with no groups, since "the declaration lists no
     other income" is itself what the card has to say."""
     evnyr = [d for d in declarations or []
              if d.get("source") == "evnyr" and isinstance(d.get("content"), dict)]
     if not evnyr:
         return None
-    d = max(evnyr, key=lambda d: (d.get("finalizedAt") or "", d.get("id") or ""))
+    d = max(evnyr, key=lambda d: (
+        (d.get("assetsAsOf") or d.get("finalizedAt") or "")[:10],
+        d.get("finalizedAt") or "", d.get("id") or ""))
     groups, unpaid = income_entries(d["content"])
     entries = [i for g in groups for i in g["items"]]
     return {

@@ -92,9 +92,16 @@ lands in `asset_declaration`, one row per declaration with its contents as JSON.
 A load **replaces the whole set**: the snapshot is the House's complete list of
 public declarations, so one withdrawn upstream disappears here too.
 
-The snapshot names the filer and carries no person id, so `person_id` is a
+The snapshot names the filer and carries no person id. An MP's (or advocate's)
+parlament.hu adatlap does: it links the declaration's page, whose address ends in
+the declaration's id, so `_link_asset_declarations` first gives each declaration
+to the person whose `asset_declarations_json` lists it. That holds whatever the
+name (the system files under the full legal name, the roster often has a shorter
+one). A declaration filed as a Member of the European Parliament is on no
+adatlap; it goes to the person whose id-linked declaration carries the same full
+name. For the rest `person_id` is a
 **name match**, and it is deliberately narrow, because a wrong match puts one
-person's assets on another's profile (`_link_asset_declarations`). A person is a
+person's assets on another's profile. A person is a
 candidate only if the name matches (case and academic titles aside, *ifj.* kept),
 they held the kind of role the filed post names (a seat for an MP's declaration,
 an advocate's seat for an advocate's, a government office term and **no seat on
@@ -107,12 +114,13 @@ change (a registry or a sitting), because a declarant can enter the corpus
 after their declaration does.
 
 The profile serves these declarations in `asset_declarations` beside the
-adatlap's, tagged `source: "evnyr"` and carrying `content`.
+adatlap's, tagged `source: "evnyr"` and carrying `content`. The adatlap's own
+entry for the same declaration is dropped.
 
 ### Declared income (REP-19)
 
 The profile's `declared_income` is the income listed in the person's newest
-EVNYR declaration, read at request time from that `content`
+EVNYR declaration (by its assets' date, `assets_as_of`), read at request time from that `content`
 (`app/declared_income.py`), so a better reading needs no reload. Four lists carry
 a free-text *havi átlagos jövedelem* (current activities, posts in organisations,
 company interests, the three years before), and `parse_amount` reads each text

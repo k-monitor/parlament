@@ -23,7 +23,7 @@ from ...analytics import search_analytics
 from ...config import settings
 from ...db import (fold_text, get_db, like_contains, local_instant, period_and,
                    period_bounds, period_list, period_sql)
-from ...parlament_links import person_page_url
+from ...parlament_links import evnyr_declaration_id, person_page_url
 from ...query_cache import cached_aggregate
 
 router = APIRouter(prefix="/representatives", tags=["representatives"])
@@ -684,6 +684,8 @@ def _evnyr_declaration_out(r: sqlite3.Row, *, content: bool) -> dict:
         "pdfUrl": r["pdf_url"],
         "finalizedAt": r["finalized_at"],
         "modifiedAt": r["modified_at"],
+        # Absent on a DB the loader has not updated since the column came.
+        "assetsAsOf": r["assets_as_of"] if "assets_as_of" in r.keys() else None,
         "office": r["office"],
         "organisation": r["organisation"],
         "snapshotAt": r["snapshot_at"],
@@ -714,11 +716,15 @@ def _asset_declarations(db: sqlite3.Connection, person_id: str,
     The adatlap's entries are dated by the declared assets' date and the EVNYR
     ones by their finalisation; both are "when the filing is about", and the two
     regimes do not overlap in time, so one sort serves. An adatlap entry that
-    links the very PDF an EVNYR one does is the same filing reported twice and
-    is dropped."""
+    links an EVNYR declaration's page (as the adatlap does) or its PDF is the
+    same filing reported twice and is dropped. One the snapshot does not hold yet
+    stays, as a plain link."""
     evnyr = _evnyr_declarations(db, person_id)
+    ids = {d["id"] for d in evnyr}
     pdfs = {d["pdfUrl"] for d in evnyr if d.get("pdfUrl")}
-    merged = evnyr + [d for d in adatlap or [] if not (d.get("url") and d["url"] in pdfs)]
+    merged = evnyr + [d for d in adatlap or []
+                      if d.get("url") not in pdfs
+                      and evnyr_declaration_id(d.get("url")) not in ids]
 
     def when(d: dict) -> str:
         return ((d.get("finalizedAt") if d.get("source") == "evnyr"
@@ -731,9 +737,9 @@ def list_asset_declarations(db: sqlite3.Connection = Depends(get_db)):
     """Every declaration in the EVNYR system's current snapshot (REP-18), newest
     first, each with the profile it belongs to when the filer could be matched.
 
-    The snapshot names the declarant but carries no id, so ``person`` is a name
-    match made only when exactly one person in the corpus fits (see
-    ``loader._link_asset_declarations``), and is null otherwise. The unmatched
+    ``person`` is whoever's parlament.hu adatlap lists the declaration, or
+    failing that a name match made only when exactly one person in the corpus
+    fits (see ``loader._link_asset_declarations``), and null otherwise. The unmatched
     rows are still listed: they are declarations the House published, and a
     filer the corpus does not know (a newly appointed state secretary who has
     not spoken yet) is not a reason to hide one. Contents are left out here; a

@@ -1738,10 +1738,11 @@ CREATE TABLE agenda_meta (
 -- declarations, so the loader replaces the whole set on every load and a
 -- declaration withdrawn upstream leaves the site with it.
 --
--- The snapshot names the declarant but carries no person id, so `person_id`
--- is a name match against the people sitting in the latest cycle, made only
--- when exactly one of them fits (see loader._link_asset_declarations). NULL
--- means unmatched, and the row is still kept and listed.
+-- The snapshot names the declarant but carries no person id. `person_id` is
+-- whoever's parlament.hu adatlap lists the declaration, or failing that a name
+-- match, made only when exactly one person fits (see
+-- loader._link_asset_declarations). NULL means unmatched, and the row is still
+-- kept and listed.
 CREATE TABLE asset_declaration (
     declaration_id   TEXT PRIMARY KEY,     -- the system's UUID
     person_id        TEXT REFERENCES person(person_id),
@@ -1755,6 +1756,7 @@ CREATE TABLE asset_declaration (
     url              TEXT NOT NULL,        -- the declaration's public page
     pdf_url          TEXT,                 -- NULL until its page has been read
     content_json     TEXT,                 -- {path: [entries] | text}, upstream's paths
-    snapshot_at      TEXT                  -- the snapshot it was read from
+    snapshot_at      TEXT,                 -- the snapshot it was read from
+    assets_as_of     TEXT                  -- the day the declared assets are stated as of
 );
 CREATE INDEX idx_asset_declaration_person ON asset_declaration(person_id);

@@ -33,8 +33,12 @@ from ...db import (QueryBudgetExceeded, get_db, like_contains, period_in_scope,
 from ...parlament_links import committee_page_url
 from ...query_cache import cached_aggregate
 from ...search import build_match, mark_html
+from . import reports, splits
 
 router = APIRouter(prefix="/committees", tags=["committees"])
+# Before `/{committee_id}`, like every other static segment of the module.
+router.include_router(reports.router)
+router.include_router(splits.router)
 
 # Seniority order for a roster. Spliced into ORDER BY from this map only, never
 # from request input. `other` sorts last so an unrecognised upstream title still
@@ -302,7 +306,7 @@ def list_meetings(
 
     `available` is the wider cut the sittings page offers as a toggle: a
     sitting that left *anything* behind — a published jegyzőkönyv, read or
-    not, or a recording. It is exactly the set of cards that link somewhere;
+    not, a recording, or a report on a bill. It is exactly the set of cards that link somewhere;
     what it hides are the inert ones, the sittings that left nothing.
     """
     if not _tables_present(db):
@@ -331,6 +335,8 @@ def list_meetings(
         if _table_exists(db, "committee_video"):
             any_of.append("EXISTS (SELECT 1 FROM committee_video v"
                           " WHERE v.meeting_id = m.id)")
+        if reports.tables_present(db):
+            any_of.append(reports.HAS_REPORT_SQL)
         where.append(f"({' OR '.join(any_of)})")
     cond = " AND ".join(where)
     join = (" LEFT JOIN committee_minutes cm ON cm.meeting_id = m.id"
@@ -369,6 +375,7 @@ def list_meetings(
                      ORDER BY continued, published_at""",
                 tuple(r["id"] for r in rows)):
             videos.setdefault(v["meeting_id"], []).append(_video_row(v))
+    n_reports = reports.report_counts(db, [r["id"] for r in rows])
 
     return {
         "total": total, "limit": limit, "offset": offset, "tablesReady": True,
@@ -381,6 +388,7 @@ def list_meetings(
             "durationS": r["duration_s"], "minutesUrl": r["minutes_url"],
             "speeches": (r["n_speeches"] if has_minutes else None),
             "videos": videos.get(r["id"], []),
+            "reports": n_reports.get(r["id"], 0),
         } for r in rows],
     }
 
@@ -404,7 +412,8 @@ def meeting_minutes(
 
     A sitting we hold **no record of but a recording of** is served too, from
     the meeting row alone (BIZ-27): same shape, every collection empty,
-    `hasMinutes` false. The recording is up the same day and the jegyzőkönyv
+    `hasMinutes` false. So is one whose **reports on bills** are all it has left
+    so far (BIZ-36). The recording is up the same day and the jegyzőkönyv
     follows weeks later (BIZ-22), so on the sittings a reader is most likely to
     open it is the only thing there is — and there is no second page to put it
     on, the sitting being one object with two records.
@@ -511,6 +520,13 @@ def meeting_minutes(
           -- NOCASE: the clerks type "FIDESZ" as often as "Fidesz" (21 rows).
           LEFT JOIN faction f ON f.label = cs.faction_name COLLATE NOCASE
          WHERE cs.meeting_id = ? ORDER BY cs.ord""", (meeting_id,))]
+
+    # What the committee decided that day on the bills' amendments (BIZ-36).
+    out["reports"] = reports.sitting_reports(db, meeting_id)
+
+    # The votes the governing side was not one on (SPL-3), each by the speech its
+    # result was read out in.
+    out["splits"] = splits.sitting_splits(db, meeting_id)
 
     out["videos"] = []
     if _table_exists(db, "committee_video"):
@@ -692,22 +708,22 @@ def _attach_timing(db: sqlite3.Connection, meeting_id: str,
 
 def _recording_only_sitting(db: sqlite3.Connection,
                             meeting_id: str) -> dict | None:
-    """One sitting served for its **recording** alone (BIZ-27), or None.
+    """One sitting served for its **recording** or its reports on bills alone
+    (BIZ-27, BIZ-36), or None.
 
     A meeting whose jegyzőkönyv we have not read — usually because the House has
-    not published it yet — but which was streamed. The payload is the minutes
+    not published it yet — but which was streamed, or on which the committee
+    reported on a bill: the report is filed the same day. The payload is the minutes
     payload with every record-derived collection empty, so the viewer renders it
     without a second code path: what it has is the cover the meeting row already
     carries (which body, when, how long, and the PDF link if one is published)
     and the videos.
 
     None means there is nothing to open: no such meeting, out of the cycle
-    scope, or a sitting with neither a record nor a recording. The caller then
+    scope, or a sitting with no record, recording or report. The caller then
     404s exactly as before — this widens what the endpoint serves, never what it
     claims to have.
     """
-    if not _table_exists(db, "committee_video"):
-        return None
     m = db.execute("""
         SELECT m.*, c.name AS committee_name
           FROM committee_meeting m
@@ -717,8 +733,10 @@ def _recording_only_sitting(db: sqlite3.Connection,
         return None
     videos = [_video_row(v) for v in db.execute(
         "SELECT * FROM committee_video WHERE meeting_id = ? "
-        "ORDER BY continued, published_at", (meeting_id,))]
-    if not videos:
+        "ORDER BY continued, published_at", (meeting_id,))] \
+        if _table_exists(db, "committee_video") else []
+    filed = reports.sitting_reports(db, meeting_id)
+    if not videos and not filed:
         return None
     return {
         "meetingId": m["id"],
@@ -744,6 +762,8 @@ def _recording_only_sitting(db: sqlite3.Connection,
         "participants": {"chair": [], "present": [], "proxy": [],
                          "staff": [], "guest": []},
         "videos": videos,
+        "reports": filed,
+        "splits": [],
         "neighbours": {
             "prev": _adjacent(db, m["committee_id"], m["held_at"], "<", "DESC"),
             "next": _adjacent(db, m["committee_id"], m["held_at"], ">", "ASC"),
@@ -1067,6 +1087,9 @@ def get_committee(
                  WHERE committee_id = :c AND role IN ('own','motion')) AS tabled
     """, {"c": committee_id}).fetchone()
     out["counts"] = dict(counts)
+    out["counts"]["reports"] = db.execute(
+        "SELECT COUNT(*) FROM committee_report WHERE committee_id = ?",
+        (committee_id,)).fetchone()[0] if reports.tables_present(db) else 0
     return out
 
 
@@ -1151,6 +1174,7 @@ def committee_meetings(
                      ORDER BY continued, published_at""",
                 tuple(r["id"] for r in rows)):
             videos.setdefault(v["meeting_id"], []).append(_video_row(v))
+    n_reports = reports.report_counts(db, [r["id"] for r in rows])
 
     return {"total": total, "items": [{
         "id": r["id"], "number": r["number"], "numberInYear": r["number_in_year"],
@@ -1159,6 +1183,7 @@ def committee_meetings(
         "speeches": (r["n_speeches"] if has_minutes else None),
         "minutesError": (r["minutes_error"] if has_minutes else None),
         "videos": videos.get(r["id"], []),
+        "reports": n_reports.get(r["id"], 0),
     } for r in rows]}
 
 

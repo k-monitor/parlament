@@ -106,3 +106,17 @@ def speech_page_url(speech_uuid) -> str | None:
     """Deep link to one plenary speech's adatlap on parlament.hu: speaker, text
     and its video clip, with links to the neighbouring speeches."""
     return _adatlap_url(SPEECH_PAGE, speech_uuid, _RECORD_ID_RE)
+
+
+# Searched for anywhere in the text, not matched from its start: registries
+# scraped before 2026-12-23 hold these addresses behind a stray PDF-server
+# prefix ("https://www.parlament.hu/vagynyilhttps://vagyonnyilatkozat-pub…").
+_EVNYR_PAGE_RE = re.compile(
+    r"//vagyonnyilatkozat-pub\.parlament\.hu/nyilatkozat/([0-9A-Za-z][0-9A-Za-z\-]{7,63})")
+
+
+def evnyr_declaration_id(url: str | None) -> str | None:
+    """The id of the declaration whose page in the electronic declaration system
+    (EVNYR, REP-18) ``url`` is, or ``None`` for any other link."""
+    m = _EVNYR_PAGE_RE.search(url or "")
+    return m.group(1) if m else None

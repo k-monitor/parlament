@@ -384,16 +384,10 @@ Unlike the document mirror it is **on by default**, and it needs no setting:
 ```ini
 # PARLAMONITOR_LAW_CHANGES=off            # keep the last output, fetch nothing
 # PARLAMONITOR_LAW_CHANGES_PER_SYNC=80    # requests one pass may spend (0 = no cap)
-# PARLAMONITOR_LAW_CHANGES_UI=1           # show it on the site (off by default)
 ```
 
-**The site does not show it yet unless asked to.** The feature is still under
-development, so the bill page's law diff, evolution, amendment diffs and full-law
-dialog stay hidden until `PARLAMONITOR_LAW_CHANGES_UI=1` is set in `.env` (read by
-the serving color, so the next `./deploy.sh` swap applies it — no rebuild, no
-re-scrape). The pass above keeps collecting either way and the
-`/api/v1/bills/{id}/changes` endpoints keep answering; the switch only tells the
-SPA (through `/meta`'s `features.law_changes`) whether to offer it.
+The bill pages show it as soon as the pass has produced anything. (The former
+`PARLAMONITOR_LAW_CHANGES_UI` switch is gone; a line left in `.env` does nothing.)
 
 It reads the iromány PDFs (with PyMuPDF, a `scraper/requirements.txt`
 dependency) and the amended laws' time states from **njt.hu** — a second host,
@@ -412,6 +406,23 @@ The sync log's `lawChanges` entry reports `pending` counting down to 0. Nothing
 reaches the site until the loader's `--update` picks up
 `processed/law-changes-<cycle>.json`, which it does on its own (the file is a new
 processed glob; the tables are created in place).
+
+#### What the committees decided (`committee-reports`)
+
+The committees' decisions on each amendment (BIZ-36) come from the PDF reports
+they file with a bill. The sync reads the **latest cycle's** on its own, right
+after the irományok, at most 400 new ones per pass, so the first pass reads all of
+cycle 43 (289 reports in December 2026, some four minutes). There is no setting, and the
+next `--update` creates the tables in place. The extracted text is cached in
+`data/committees/reports/` (about 1 MB for cycle 43); the PDFs are not kept.
+
+Earlier cycles are not fetched unless asked, one run each:
+
+```bash
+podman-compose run --rm --no-deps sync committee-reports --cycle 42   # ~940 PDFs
+```
+
+A stopped run picks up where it was, and `--limit 200` does it in parts.
 
 #### Classifying irományok
 
@@ -1161,7 +1172,7 @@ PARLAMONITOR_SYNC_INTERVAL=1800       # continuous-sync poll interval (seconds)
 | `PARLAMONITOR_PARLACAP_DEVICE` | _(auto)_ | `cuda`/`cpu`/`cuda:1`; blank picks CUDA when present |
 | `PARLAMONITOR_PARLACAP_FP16` | `1` | half precision on CUDA — halves time and memory; the softmax stays fp32 |
 | `PARLAMONITOR_BILL_TOPICS` | `1` | also classify **irományok** from their document text (TOPIC-8); `0` leaves speech topics untouched and hides the chip on bill pages |
-| `PARLAMONITOR_LAW_CHANGES_UI` | `0` | show what a bill changes (BILL-14..16: law diff, evolution, amendment diffs, full-law dialog) on the bill page. **Off while the feature is under development**; serving-time only — the sync's `PARLAMONITOR_LAW_CHANGES` pass and the API work either way ([details](#what-a-bill-changes-parlamonitor_law_changes)) |
+| `PARLAMONITOR_SPLITS_UI` | `1` | `0` takes the *Megosztott kormányoldal* analysis (§4E SPL) off the site: its page, card, tab and sitemap entry, and its marks on bills, votes, committee reports and sittings. Serving-time only, so the next `./deploy.sh` swap applies it; the API keeps answering |
 | `PARLAMONITOR_DOCUMENTS_DIR` | _(data dir)_ | where the scraper's mirrored document text lives; unset → `documents/` under the loader's data directory. A server that has no mirror needs nothing here — it replays the cache |
 | **Bluesky announcements** (§8.7) | | posted by the `sync` pass; see [Announcing on Bluesky](#announcing-on-bluesky) |
 | `PARLAMONITOR_BLUESKY_AUTH` | — | `handle:app-password` — the credential **and** the on switch; unset = the bot never runs. Use an [app password](https://bsky.app/settings/app-passwords), never the account password |

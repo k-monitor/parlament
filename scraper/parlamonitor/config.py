@@ -11,6 +11,7 @@ reference pipeline so its outputs stay comparable:
         representatives-<cycle>.json              # the MP registry for a cycle
         advocates-<cycle>.json                    # the nationality-advocate registry
         committees-<cycle>.json                   # the committee registry for a cycle
+        committee-reports-<cycle>.json            # the committees' reports on bills (BIZ-36)
         law-changes-<cycle>.json                  # what each bill changes (BILL-14..16)
         law-texts-<cycle>.jsonl.gz                # the laws those changes were read against
       documents/
@@ -18,6 +19,8 @@ reference pipeline so its outputs stay comparable:
           text/<docid>.txt.xz                     # extracted document text (DOC-1)
           pdf/<docid>.pdf                         # the source PDF, when retained
           index.json                              # per-document manifest
+      committees/
+        reports/<cycle>/<docid>.json.xz           # report PDF extractions (BIZ-36)
       lawdiff/
         <cycle>/docs/<docid>.<kind>.json.xz       # iromány PDF extractions (BILL-14)
         njt/<law>/v<version>.*.xz                 # njt.hu time states read
@@ -514,6 +517,16 @@ class Paths:
 
     def committee_minutes_pdf_dir(self, cycle: int) -> Path:
         return self.committee_minutes_dir(cycle) / "pdf"
+
+    # --- committee reports on bills (BIZ-36) ---------------------------------
+
+    def committee_reports_file(self, cycle: int) -> Path:
+        return self.processed / f"committee-reports-{int(cycle)}.json"
+
+    def committee_reports_dir(self, cycle: int) -> Path:
+        """The reports' extractions, one per PDF: the stage's cache (SCR-2). The
+        PDFs themselves are not kept."""
+        return self.data / "committees" / "reports" / str(int(cycle))
 
     # --- committee recordings (YouTube, BIZ-16) -----------------------------
     # One cycle-less file: the channel is a single stream of videos covering

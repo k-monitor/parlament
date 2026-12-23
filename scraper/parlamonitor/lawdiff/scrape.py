@@ -81,6 +81,10 @@ _TEXT_LIMIT = 900
 # 6: a provision rebuilt from the bill's wording is laid out unit by unit from
 #    its quote's labels (`afterUnits`), flat only where they cannot be read.
 RECORD_VERSION = 6
+# The same for the amendments alone, which come off their own cached PDFs: a
+# change here re-reads those and leaves the law diffs, and njt, be.
+# 2: each point says which page of the PDF it starts on (`page`).
+AMENDMENTS_VERSION = 2
 # How long after promulgation an act njt does not cite yet is taken to be on
 # its way there (njt has three working days): past that, an act it still does
 # not cite is one it did not carry out, not one it has yet to.
@@ -583,6 +587,34 @@ def _evolution(main: dict, egys: dict, rec: dict, egys_motion: dict) -> dict | N
             "provisions": changed, "unchanged": unchanged}
 
 
+def _read_amendments(amends: list[dict], docs: DocCache) -> list[dict]:
+    """Each amendment of a bill, point by point (BILL-16)."""
+    out = []
+    for m in amends:
+        got = docs.get(m["textUrl"], "marked")
+        entry = {"number": m.get("billNumber"), "type": m.get("type"), "url": m["textUrl"],
+                 "scan": bool(got.get("scan")), "error": got.get("error"), "points": []}
+        if not got.get("scan") and not got.get("error"):
+            res = motion_parser.parse(got["lines"])
+            entry["points"] = res["points"]
+            entry["marked"] = res["marked"]
+        out.append(entry)
+    return out
+
+
+def _with_amendments(previous: dict, amends: list[dict], docs: DocCache) -> dict:
+    """A record that still stands, its amendments read again if the reading of
+    those has changed since (:data:`AMENDMENTS_VERSION`). One that cannot be had
+    this time leaves the record as it was, for a later pass to try."""
+    if previous.get("amendmentsVersion") == AMENDMENTS_VERSION:
+        return previous
+    again = _read_amendments(amends, docs)
+    had = {a["number"] for a in previous.get("amendments") or [] if not a.get("error")}
+    if any(a["error"] and a["number"] in had for a in again):
+        return previous
+    return {**previous, "amendments": again, "amendmentsVersion": AMENDMENTS_VERSION}
+
+
 def build_record(rec: dict, docs: DocCache, store: njt.NjtStore, previous: dict | None,
                  *, force: bool = False, passed: PassedBills | None = None) -> dict:
     """Everything this stage says about one bill. Raises :class:`njt.BudgetExhausted`
@@ -600,7 +632,7 @@ def build_record(rec: dict, docs: DocCache, store: njt.NjtStore, previous: dict 
     # An adopted bill read off njt is final: same documents, same code → reuse.
     if not force and previous and previous.get("final") \
             and previous.get("docKey") == _fingerprint(doc_key, versions):
-        return previous
+        return _with_amendments(previous, amends, docs)
 
     src_doc, src_meta, main, egys = _source(rec, docs)
     # "No diff because the text is a scan" — not "some document was a scan":
@@ -617,7 +649,7 @@ def build_record(rec: dict, docs: DocCache, store: njt.NjtStore, previous: dict 
             for p in plan]
     fingerprint = _fingerprint(doc_key, versions, used)
     if not force and previous and previous.get("fingerprint") == fingerprint:
-        return previous
+        return _with_amendments(previous, amends, docs)
     laws, unresolved = _law_changes(store, parsed, act, plan, prior) if parsed else ([], [])
 
     evolution = None
@@ -625,16 +657,7 @@ def build_record(rec: dict, docs: DocCache, store: njt.NjtStore, previous: dict 
             and not main.get("error") and not egys.get("error"):
         evolution = _evolution(main, egys, rec, egys_m)
 
-    amendments = []
-    for m in amends:
-        got = docs.get(m["textUrl"], "marked")
-        entry = {"number": m.get("billNumber"), "type": m.get("type"), "url": m["textUrl"],
-                 "scan": bool(got.get("scan")), "error": got.get("error"), "points": []}
-        if not got.get("scan") and not got.get("error"):
-            res = motion_parser.parse(got["lines"])
-            entry["points"] = res["points"]
-            entry["marked"] = res["marked"]
-        amendments.append(entry)
+    amendments = _read_amendments(amends, docs)
 
     final = bool(act) and bool(laws) and all(l["method"] == "njt" for l in laws)
     stats = {}
@@ -652,7 +675,8 @@ def build_record(rec: dict, docs: DocCache, store: njt.NjtStore, previous: dict 
         "final": final,
         "source": src_meta, "scan": scan,
         "act": act, "laws": laws, "unresolved": unresolved,
-        "evolution": evolution, "amendments": amendments, "stats": stats,
+        "evolution": evolution, "amendments": amendments,
+        "amendmentsVersion": AMENDMENTS_VERSION, "stats": stats,
     }
 
 
@@ -720,8 +744,10 @@ def fetch_law_changes(http: HttpClient, paths: Paths, cycle: int, registry: dict
                 records[rec["billId"]] = prev
             errors += 1
             continue
-        if out is prev or (prev and prev.get("fingerprint") == out.get("fingerprint")):
-            records[rec["billId"]] = prev
+        if prev and prev.get("fingerprint") == out.get("fingerprint"):
+            # The law diff stands; at most the amendments were read again.
+            records[rec["billId"]] = (
+                prev if prev.get("amendmentsVersion") == AMENDMENTS_VERSION else out)
             reused += 1
         else:
             records[rec["billId"]] = out

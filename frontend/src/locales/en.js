@@ -24,7 +24,7 @@ export default {
   // `representatives` is the merged Felszólalók page: representatives, nationality
   // advocates and the other speakers in one list, picked apart by category chips
   // (REP-1). `advocates` / `speakers` name two of those chips.
-  nav: { home: 'Home', menu: 'Main menu', submenu: 'submenu', search: 'Search', sessions: 'Sittings', sessionsPlenary: 'Plenary sitting days', sessionsCommittees: 'Committee sittings', representatives: 'Speakers', advocates: 'Nationality advocates', speakers: 'Other speakers', officials: 'Office holders', portfolios: 'Portfolios', committees: 'Committees', factions: 'Factions', bills: 'Bills', documents: 'All documents', questions: 'Questions', votes: 'Votes', analyses: 'Analyses', analysesIndex: 'Overview', cohesion: 'Faction analysis', topics: 'Topics', interjections: 'Interjections', settlements: 'Settlements', settlementReps: 'Own constituency', about: 'About' },
+  nav: { home: 'Home', menu: 'Main menu', submenu: 'submenu', search: 'Search', sessions: 'Sittings', sessionsPlenary: 'Plenary sitting days', sessionsCommittees: 'Committee sittings', representatives: 'Speakers', advocates: 'Nationality advocates', speakers: 'Other speakers', officials: 'Office holders', portfolios: 'Portfolios', committees: 'Committees', factions: 'Factions', bills: 'Bills', documents: 'All documents', questions: 'Questions', votes: 'Votes', analyses: 'Analyses', analysesIndex: 'Overview', cohesion: 'Faction analysis', splits: 'Governing side divided', topics: 'Topics', interjections: 'Interjections', settlements: 'Settlements', settlementReps: 'Own constituency', about: 'About' },
   share: {
     label: 'Share', menu: 'Share options', native: 'Share…',
     facebook: 'Facebook', x: 'X', bluesky: 'Bluesky',
@@ -448,8 +448,8 @@ export default {
   },
   sessions: {
     noCommitteeMeetings: 'No committee sitting recorded for this cycle.',
-    onlyAvailable: 'Only with video or minutes',
-    noAvailableCommitteeMeetings: 'No committee sitting with a video or minutes in this cycle.',
+    onlyAvailable: 'Only with video, minutes or reports',
+    noAvailableCommitteeMeetings: 'No committee sitting with a video, minutes or reports in this cycle.',
     speechesCount: '{count} contributions',
     minutesNotRead: 'Minutes (PDF)',
     committeeSitting: 'committee sitting',
@@ -721,6 +721,11 @@ export default {
     // the minutes follow weeks later.
     recordingOnly: 'No minutes have been published for this sitting yet — for '
       + 'now there is only the recording.',
+    // Only the reports (BIZ-36): they are filed the day the committee sat.
+    reportsOnly: 'No minutes have been published for this sitting yet — for '
+      + 'now there are only the committee\'s reports.',
+    recordingAndReports: 'No minutes have been published for this sitting yet — for '
+      + 'now there are the recording and the committee\'s reports.',
     backToCommittee: 'Back to the committee',
     agenda: 'Proposed agenda',
     // The sitting's agenda on hovering a list row (BIZ-4b) — the committee
@@ -1274,6 +1279,160 @@ export default {
     // a section of the bill itself: added by the consolidation, or left out of it
     kind: { new: 'new', repealed: 'dropped' },
   },
+  // The committees' reports on bills (BIZ-36).
+  // Governing side divided (SPL): the mark and the analysis.
+  splits: {
+    flag: 'Governing side divided',
+    title: 'Where the governing side divided',
+    lead: 'When was the governing side not united? Committee decisions against the proposer, '
+      + 'and votes on which governing-party members voted differently.',
+    caveat: 'A different vote is not necessarily an internal dispute. It can be a free vote, an '
+      + 'abstention on an opposition proposal, or a button pressed by mistake. These records '
+      + 'do not contain the reasons.',
+    help1: 'We use three sources: the committees\' reports, the minutes of committee sittings '
+      + 'and the plenary\'s roll-call votes. The governing side is made up of the groups that the '
+      + 'Assembly\'s committee registry marks as governing.',
+    help2: 'The list is not complete. Committee minutes are published weeks after the sitting '
+      + 'and give only the totals, so there we show only the differences that follow with '
+      + 'certainty from the numbers. Quorum checks, housekeeping votes and repeated votes are left out.',
+    noSide: 'We have no data on which groups were on the governing side in this term. '
+      + 'Pick a later term.',
+    none: 'There is no such case in the selected period.',
+    showAll: 'All {n} cases',
+    untitled: 'Vote without an agenda title',
+    inMinutes: 'in the minutes',
+    toVote: 'Go to the vote | Go to the votes ({n})',
+    offLine: '{n} votes ({pct}%) differed from the group\'s most common vote',
+    proof: 'Members present or represented by proxy: {governing} from the governing side, {others} from elsewhere. '
+      + 'The result is only possible if at least {n} governing-party votes differed from the rest.',
+    proofAll: 'All {governing} members present or represented by proxy were from the governing side, '
+      + 'so at least {n} governing-party votes differed from the rest.',
+    reports: {
+      title: 'The committee decided against the proposer',
+      desc: 'Amendment points the committee did not support although the Government, or the '
+        + 'bill\'s governing-side proposer, agreed with them. The reports do not say who voted how.',
+      unread: 'We have not processed the committee reports of the selected period yet.',
+      covered: 'So far we have processed the reports only for this period: {cycles}.',
+      partial: 'Still processing: {read} of {filed} reports are done, so this list may grow.',
+      noneSoFar: 'There is no such case in the reports processed so far.',
+    },
+    committee: {
+      title: 'Divided committee votes',
+      desc: 'Votes on which, given the announced result and who was present, at least {heads} '
+        + 'governing-party votes must have differed from the rest. The minutes do not say whose. '
+        + 'Votes on the same agenda item at one sitting count as one case.',
+    },
+    plenary: {
+      title: 'Divided plenary votes',
+      desc: 'Roll-call votes on which at least {share}% of a governing group\'s votes, and at '
+        + 'least {plenaryHeads} of them, differed from the group\'s most common vote.',
+    },
+    hint: {
+      presenter: 'The committee did not support this amendment, although the governing-side proposer agreed with it.',
+      government: 'The committee did not support this amendment, although the Government agreed with it.',
+      report: 'Amendment points the committee did not support although the governing-side proposer or the Government agreed with them: {n}.',
+      committee: '{yes} for, {no} against, {abstain} abstaining: at least {n} governing-party votes differed from the rest.',
+      plenary: '{name}: {yes} for, {no} against, {abstain} abstaining',
+      billReports: 'A committee did not support an amendment that the governing-side proposer or the Government agreed with.',
+      billCommittee: 'Governing-party votes were not united in a committee vote.',
+      billPlenary: 'A governing group did not vote as one in a plenary vote.',
+    },
+  },
+  committeeReports: {
+    title: 'What did the committees decide?',
+    hint: 'What the committees decided on the amendments tabled, point by point. It is read '
+      + 'from the PDF reports the committees file, which give the decision but not how the '
+      + 'members voted. A committee\'s support does not adopt an amendment: the plenary '
+      + 'votes on it in the end.',
+    tab: 'Reports',
+    sittingTitle: 'Reports the committee adopted at this sitting',
+    committeeIntro: 'The committee\'s reports on bills: what it decided on each amendment. '
+      + 'The decision is not final, as the plenary votes on the amendments.',
+    none: 'No report of this committee has been read.',
+    count: '{n} report | {n} reports',
+    kinds: {
+      debate: 'Report on the detailed debate',
+      summary: 'Summary report',
+    },
+    rule: 'House rule {ref}',
+    openSitting: 'Open the committee sitting',
+    openReport: 'Open report {number}',
+    pdf: 'Report (PDF)',
+    minority: 'Minority opinion (PDF)',
+    minorityAttached: 'With a minority opinion',
+    show: 'Details',
+    showPoints: 'Decisions by point ({n})',
+    hide: 'Close',
+    loadFailed: 'The report could not be loaded.',
+    unreadable: 'This report could not be read; the PDF can be opened.',
+    unread: 'The document holds {n} decisions that cannot be read point by point. The PDF can be opened.',
+    noPoints: 'The report holds no decision on an amendment.',
+    scan: 'A scanned document: its text may contain recognition errors, and the proposed '
+      + 'changes cannot be read from it.',
+    scanText: 'The text of the amendment cannot be read from a scanned document. It is in the PDF.',
+    facts: {
+      noAmendments: 'No MP tabled an amendment.',
+      noPosition: 'The committee took no position on the MPs\' amendments.',
+      ownProposal: 'The committee proposed changes of its own as well.',
+      noOwnProposal: 'The committee proposed no further changes.',
+      filedDebate: 'The committee filed an amendment closing the detailed debate.',
+      notFiledDebate: 'The committee filed no amendment closing the detailed debate.',
+      filedSummary: 'The committee filed a summary amendment.',
+      notFiledSummary: 'The committee filed no summary amendment.',
+      overreaching: 'The committee also filed an overreaching amendment, one that goes '
+        + 'beyond the bill\'s original subject.',
+    },
+    opinion: 'The committee\'s opinion',
+    opinionMore: 'The whole opinion',
+    opinionLess: 'Less',
+    points: 'Amendment points',
+    pointsHint: 'The committee decides on every point of an amendment separately. The '
+      + '“submitter” is whoever tabled the bill or speaks for them; the “Government” is the '
+      + 'Government\'s representative at the sitting. An amendment the committee finds to be '
+      + 'against the House rules is not judged on its substance. Where a committee took an '
+      + 'MP\'s amendment over into its own, “originally tabled by” says whose it was.',
+    filter: 'Filter by the committee\'s decision',
+    showAll: 'All {n} points',
+    showAllReports: 'All {n} reports',
+    pointCount: 'Amendment points: {n}',
+    pointNo: 'Point {n}',
+    motionPdf: 'Amendment (PDF)',
+    origin: 'Originally tabled by',
+    originChanged: 'Originally tabled, in other words, by',
+    noTarget: 'Provision not named',
+    showText: 'Text of the amendment',
+    hideText: 'Hide the text',
+    related: 'Points connected in substance: {list}',
+    moreNames: 'and {n} more',
+    fewerNames: 'fewer',
+    verdict: {
+      supported: 'Supported',
+      modified: 'Kept with changes',
+      rejected: 'Not supported',
+      inadmissible: 'Against the House rules',
+      unknown: 'Unreadable',
+    },
+    counts: {
+      supported: 'supported',
+      modified: 'kept with changes',
+      rejected: 'not supported',
+      inadmissible: 'against the House rules',
+      unknown: 'unreadable',
+    },
+    outcome: {
+      supported: 'supported it',
+      modified: 'kept it with changes',
+      rejected: 'did not support it',
+      inadmissible: 'found it against the House rules',
+    },
+    who: { presenter: 'Submitter', government: 'Government' },
+    position: { agrees: 'agrees', disagrees: 'disagrees', absent: 'was not present' },
+    factionsTitle: 'Whose amendments did the committee support?',
+    factionsHint: 'The amendment points tabled by MPs, from all the committee\'s reports read '
+      + 'here. A point tabled jointly by several groups counts for each of them.',
+    faction: 'Group',
+    pointsShort: 'Points',
+  },
   amendment: {
     show: 'Changes ({n} points)',
     hide: 'Hide changes',
@@ -1444,6 +1603,12 @@ export default {
         title: 'Faction analysis',
         desc: 'How closely factions vote together, and how well each holds its own '
           + 'line — agreement matrix, cohesion bars and bloc map.',
+      },
+      splits: {
+        source: 'From committees and votes',
+        title: 'Where the governing side divided',
+        desc: 'When a committee decided against the proposer, and which votes '
+          + 'governing-party members did not cast as one.',
       },
       questions: {
         source: 'From the documents',
@@ -1718,6 +1883,7 @@ export default {
       votes: 'Parliamentary votes',
       analyses: 'Analyses',
       cohesion: 'Faction analysis',
+      splits: 'Where the governing side divided',
       questions: 'Question analysis',
       topics: 'What is Parliament talking about?',
       interjections: 'Interjections',

@@ -9,8 +9,11 @@ PDF drawn with the Parlex template's markup — bold [deletions] and underlines.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
+from parlamonitor.config import Paths
 from parlamonitor.lawdiff import motions, njt, novella, pdftext
 from parlamonitor.lawdiff import scrape as stage
 
@@ -338,6 +341,7 @@ def test_amendment_markup_becomes_diff_segments():
     assert parsed["marked"]
     (p,) = parsed["points"]
     assert p["n"] == "1" and p["target"] == "7. §" and p["kind"] == "módosítás"
+    assert p["page"] == 1
     segs = [s for s in p["segments"] if s[0] != "eq"]
     assert segs == [["del", "szeptember"], ["ins", "október"]]
     text = "".join(t for _, t in p["segments"])
@@ -404,6 +408,39 @@ def test_pending_bill_is_computed_and_then_reused():
     # nothing it was computed from moved: the previous record is returned as is
     again = stage.build_record(_registry_record(), docs, store, rec)
     assert again is rec
+
+
+def test_a_new_reading_of_the_amendments_leaves_the_law_diff_alone(tmp_path, monkeypatch):
+    """A record from before the amendments' points had a page gets them read
+    again from their stored extraction, its law diff and njt untouched — in a
+    pass of the whole stage too."""
+    url = "https://x/00438-0002.pdf"
+    lines = [{"runs": [["", t]], "x0": 57, "x1": 300, "right": 595, "y": 60 + 16 * i, "page": 3}
+             for i, t in enumerate(("Módosítópont sorszáma: 1.",
+                                    "Törvényjavaslat érintett rendelkezése: 7. §",
+                                    "Módosítás jellege: módosítás", "(1) Szöveg."))]
+    units = njt.parse(PAGE)["units"]
+    docs = _Docs({"https://x/00438.pdf": {"scan": False, "lines": BILL},
+                  url: {"scan": False, "lines": lines}})
+    record = _registry_record(motions_=[
+        {"billNumber": "438/2", "type": "Módosító javaslat", "textUrl": url}])
+    now = stage.build_record(record, docs, _Store(units, units), None)
+    assert [p["page"] for p in now["amendments"][0]["points"]] == [4]
+
+    old = json.loads(json.dumps({**now, "computedAt": "then"}))
+    del old["amendmentsVersion"], old["amendments"][0]["points"][0]["page"]
+    monkeypatch.setattr(stage, "DocCache", lambda *a, **k: docs)
+    monkeypatch.setattr(stage.njt, "NjtStore", lambda *a, **k: _Store(units, units))
+    monkeypatch.setattr(stage.pdftext, "available", lambda: True)
+    paths = Paths(tmp_path)
+    paths.ensure()
+    stage.save_law_changes(paths, 43, {"meta": {}, "data": [old]})
+    [rec] = stage.fetch_law_changes(None, paths, 43, {"data": [record]})["data"]
+    assert rec == {**now, "computedAt": "then"}
+
+    # Not to be had this time: what was read before stands, for another try.
+    docs.docs[url] = {"error": "HTTP 503"}
+    assert stage.build_record(record, docs, _Store(units, units), old) is old
 
 
 def test_adopted_bill_is_read_off_njt_and_final():

@@ -90,10 +90,9 @@ def test_declarations_merge_every_regimes_query_newest_first():
     profile wants one series, newest first by the date the declared assets were held
     (REP-13) — not by when the filing happened to be recorded.
 
-    The 2026 regime (in force from 2026-08-26) has filed nothing yet upstream, so
-    its row here is synthetic — it carries the same ten fields as the 2023 one, the
-    point being that a regime added to ASSET_DECLARATION_QUERIES needs no mapping
-    of its own to land in the series."""
+    The 2026 regime's row here is synthetic (its real ones are EVNYR addresses, see
+    the next test) — the point being that a regime added to
+    ASSET_DECLARATION_QUERIES needs no mapping of its own to land in the series."""
     rec = {}
     reps.apply_details(rec, {
         "kepviselo-vagyon-nyilatkozata-query": [
@@ -113,6 +112,19 @@ def test_declarations_merge_every_regimes_query_newest_first():
     # https even though upstream still names the server over plain http.
     assert rec["assetDeclarations"][0]["url"] == (
         "https://www.parlament.hu/vagynyil/2026/0837k001_j0261231k.pdf")
+
+
+def test_a_declaration_filed_in_the_electronic_system_links_its_page_there():
+    """The 2026 regime's rows give the declaration's address in the EVNYR system
+    where the older ones give a PDF path (REP-18). It is the link as it stands:
+    behind the PDF server's prefix it led nowhere, on all three profiles that had
+    one by 2026-12-23."""
+    page = ("https://vagyonnyilatkozat-pub.parlament.hu/nyilatkozat/"
+            "01a1f2fd-1bfc-761b-82e1-18569b2dd87d")
+    rec = {}
+    reps.apply_details(rec, {"kepviselo-vagyon-nyilatkozata2026query": [
+        _decl(page, "Vagyonnyilatkozat 2026", "2026-10-19", deadline="2026-11-20")]})
+    assert [d["url"] for d in rec["assetDeclarations"]] == [page]
 
 
 def test_declaration_reported_by_two_queries_is_kept_once():

@@ -200,6 +200,18 @@ def test_for_person_reads_the_newest_evnyr_declaration_only():
     assert for_person([adatlap]) is None and for_person([]) is None
 
 
+def test_the_newest_declaration_is_the_one_with_the_newest_assets():
+    """An MP who came from the European Parliament closes that seat and opens this
+    one together. Finalising the closing one last does not make it the current
+    statement."""
+    opening = {"source": "evnyr", "id": "a", "type": "Nyitó", "assetsAsOf": "2026-09-21",
+               "finalizedAt": "2026-10-14T10:22:37", "content": {}}
+    closing = {"source": "evnyr", "id": "b", "type": "Záró", "assetsAsOf": "2026-09-14",
+               "finalizedAt": "2026-10-14T10:22:56", "content": {}}
+    for order in ([opening, closing], [closing, opening]):
+        assert for_person(order)["declaration"]["id"] == "a"
+
+
 # --- served on the profile ------------------------------------------------------
 
 def test_profile_serves_the_declared_income_beside_the_published_fee(client):

@@ -36,6 +36,18 @@ export const ANALYSES = [
     icon: ['M3.5 3.5h7v7h-7z', 'M13.5 3.5h7v7h-7z', 'M3.5 13.5h7v7h-7z', 'M13.5 13.5h7v7h-7z'],
   },
   {
+    // Its third list is the votes module's; without that module the page shows the
+    // committees' two.
+    key: 'splits',
+    route: 'splits',
+    module: 'committees',
+    // Not a matter of data: the operator can take it off the site, marks included
+    // (PARLAMONITOR_SPLITS_UI, lib/splits.js).
+    feature: 'government_splits',
+    // One line parting into two.
+    icon: ['M12 21v-7', 'M12 14 5 6.5', 'm12 14 7-7.5', 'M4.5 11V6h5', 'M19.5 11V6h-5'],
+  },
+  {
     key: 'questions',
     route: 'questions',
     module: 'bills',

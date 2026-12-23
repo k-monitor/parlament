@@ -21,9 +21,10 @@ kept only as reference material; nothing here imports it at runtime.
 | `processed/committee-minutes-<cycle>.json` | `parlamonitor.committees.minutes_scrape` | the **jegyzőkönyvek** of that cycle's committee meetings, read out of the PDFs (BIZ-15): per sitting its cover (when, where, who presided, whether it was closed), the proposed agenda with each point's iromány, the attendance in the document's own categories, and the debate as speeches under the agenda heading they were made under. A sitting we could not read keeps its row carrying `error`. The extracted text is cached under `committees/minutes/<cycle>/` so a re-parse fetches nothing. See [Committee minutes](#committee-minutes-biz-15). |
 | `processed/committee-videos.json` | `parlamonitor.committees.videos` | every video on the Országgyűlés YouTube channel (BIZ-16), with the date and committee **parsed out of its title** — the only thing that links a recording to a sitting. Cycle-less and additive: each pass merges into the last, so a cheap RSS poll never discards a backfilled history. Matching to a body and a meeting happens in the loader, not here. |
 | `processed/committee-timing.json` | `parlamonitor.committees.timing` | **sentence timings** for every committee sitting that has both a parsed jegyzőkönyv and a recording (BIZ-30): each speech cut into sentences (paragraph, character offsets, text) and each sentence's `videoId`/`timeStart`/`timeEnd` in that video's own seconds, from Whisper run on the recording and aligned to the minutes. Cycle-less and rewritten whole. The Whisper words are cached per video under `committees/whisper/<videoId>.json`, so a recording is transcribed once. See [Committee sentence timing](#committee-sentence-timing-biz-30). |
+| `processed/committee-reports-<cycle>.json` | `parlamonitor.committees.reports_scrape` | the committees' **reports on bills** (BIZ-36), read out of the PDFs filed with each iromány: the sitting day, the capacity the committee acted in, its opinion and whether a minority opinion is attached, and every amendment point with its submitters, the provision it touches, the committee's, the proposer's and the Government's position, its page in the PDF, and its text as insert/delete segments. The extracted lines are cached under `committees/reports/<cycle>/`, so a re-parse fetches nothing. See [Reports on bills](#reports-on-bills-biz-36). |
 | `documents/<cycle>/` | `parlamonitor.documents` | **optional** mirror of the iromány document *files* themselves — the extracted text (`text/<docid>.txt.xz`), the source PDF (`pdf/<docid>.pdf`), or both, plus an `index.json` manifest. **Off by default**; see [Document files](#document-files-doc-1). |
 | `processed/aktualis.json` | `parlamonitor.aktualis` | the **Aktuális** page: the documents it links (napirend, ülésterv, submission deadlines, legislative programme) and the **order paper for the sitting that is coming**, parsed out of the napirend PDF into days, timetables and agenda items — plus the House Committee's next meeting. The one source on the site for what the House is *about to* do; see [The Aktuális page](#the-aktuális-page-nr-1). |
-| `processed/asset-declarations.json` | `parlamonitor.declarations` | every public **asset declaration** in the House's electronic declaration system (EVNYR, [`vagyonnyilatkozat-pub.parlament.hu`](https://vagyonnyilatkozat-pub.parlament.hu)), where declarations have been filed since 2026: per declaration the filer's name and post, its type and finalisation time, its **contents** (properties, vehicles, savings, debts, income, interests) and links to its page and PDF. Cycle-less and rewritten whole. It names no person id; the loader links declarations to people. See [Asset declarations](#asset-declarations-evnyr-rep-18). |
+| `processed/asset-declarations.json` | `parlamonitor.declarations` | every public **asset declaration** in the House's electronic declaration system (EVNYR, [`vagyonnyilatkozat-pub.parlament.hu`](https://vagyonnyilatkozat-pub.parlament.hu)), where declarations have been filed since 2026: per declaration the filer's name and post, its type and finalisation time, its **contents** (properties, vehicles, savings, debts, income, interests) and links to its page and PDF. Cycle-less and rewritten whole. It names no person id; the loader links declarations to people (an MP's by the declaration id in the adatlap's link, `representatives-{cycle}.json` → `assetDeclarations[].url`). See [Asset declarations](#asset-declarations-evnyr-rep-18). |
 | `logs/ingest-<ts>.json` | both | per-run ingestion log (run time, sittings added, errors, backend). |
 
 Each speech's speaker carries a `personID` (`kepviseloId`) that joins directly
@@ -170,6 +171,13 @@ python -m parlamonitor committees --cycle 43 ./data
 # stored text is the cache), and --limit paces a first pass over a full cycle.
 python -m parlamonitor committee-minutes --cycle 43 ./data
 python -m parlamonitor committee-minutes --cycle 40 --limit 200 ./data
+
+# What the committees decided on each amendment point of the cycle's bills
+# (BIZ-36), from the PDF reports they file. Run AFTER `bills` (which lists the
+# documents) and `committees`. Each report is downloaded once; --limit paces a
+# first pass, --offline only re-parses what is stored.
+python -m parlamonitor committee-reports --cycle 43 ./data
+python -m parlamonitor committee-reports --cycle 43 --offline ./data
 
 # Committee recordings from the House's YouTube channel. Cycle-less and one
 # request; --backfill additionally walks the channel's whole upload history,
@@ -611,6 +619,38 @@ themselves are kept only with `--keep-pdf` — they are ~20x the size of the tex
 in them and the original stays linked either way (LEGAL-1). `--limit` caps how
 many *new* documents a pass fetches; what is left over is reported as `pending`
 rather than looking like a finished run.
+
+### Reports on bills (BIZ-36)
+
+A committee files a PDF on every bill it debates: *Bizottsági jelentés részletes
+vitáról* (`debate`) or, from the Törvényalkotási Bizottság, *Összegző jelentés*
+(`summary`). The irományok registry already lists them among a bill's motions, so
+the stage needs no query of its own: it downloads each one and reads the template.
+`reports.py` is the parser (lines in, record out, no I/O); `reports_scrape.py`
+fetches, caches and links.
+
+Worth knowing before touching the parser:
+
+- **A decision is read only where the template puts one** — after the label
+  *a bizottság / az előterjesztő / a Kormány* and its dash. Reports also discuss
+  decisions in prose ("A Bizottság – a határozati házszabály…"), and those are not
+  points. The one exception is an amendment breaching the House rules, whose point
+  ends in a sentence saying so instead of the position rows (`inadmissible`).
+- **An amendment's insertions and deletions are typography** (deletions bold in
+  `[brackets]`, insertions underlined), recovered with the same code as the
+  módosító javaslatok themselves (`lawdiff/pdftext.py`, `lawdiff/motions.py`). A **scan**
+  has only its OCR text layer, so `scan` is set and its points carry no
+  `segments`: the text is there, but which half of it is new is not.
+- **The template dates from late 2016.** Earlier reports are free-form, often
+  scanned. They keep their cover, no points, and `unread` counts the decisions in
+  them, so the site can say what it is not showing.
+- **Submitters are linked by name against the registry**, whose labels carry the
+  faction ("Dr. X (Fidesz)") where the report prints it on its own.
+
+`--force` downloads everything again; bumping `PARSER_VERSION` re-parses from the
+cache, bumping `EXTRACT_VERSION` re-downloads (the PDFs are not kept). The sync
+reads at most 40 new reports of the latest cycle per pass; earlier cycles are
+one run each (about 940 PDFs for 42, 1 140 for 41, 1 350 for 40).
 
 ### Committee recordings (BIZ-16)
 

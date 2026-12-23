@@ -78,7 +78,7 @@ ROBOTS_CACHE_CONTROL = "public, max-age=3600, s-maxage=86400"
 # half of `frontend/src/modules/analyses/registry.js`. The section's landing page
 # is there as long as any one of them is mounted.
 ANALYSIS_MODULES = ("votes", "bills", "settlements", "interjections",
-                    "proceedings")
+                    "proceedings", "committees")
 
 # Static routes, with the module each belongs to (None = always present; a tuple
 # = present while any one of them is). These are the entry points a crawler can
@@ -115,6 +115,8 @@ STATIC_PATHS: tuple[tuple[str, str | tuple[str, ...] | None], ...] = (
     # `_ROUTE_CARDS` in og.py).
     ("/analyses", ANALYSIS_MODULES),
     ("/analyses/faction-cohesion", "votes"),
+    # The governing side's divisions (SPL) — where the operator shows them.
+    ("/analyses/government-splits", "government_splits"),
     ("/analyses/questions", "bills"),
     ("/analyses/interjections", "interjections"),
     # Témák (TOPIC-9) — the CAP topic mix of the floor and of the irományok. Its
@@ -137,6 +139,8 @@ def static_enabled(module: str | tuple[str, ...] | None) -> bool:
         return True
     if module == "constituency_lookup":  # a capability, not a module (REP-10)
         return settings.evk_lookup and settings.module_enabled("representatives")
+    if module == "government_splits":    # the committees module's, with its own switch
+        return settings.splits_ui and settings.module_enabled("committees")
     if isinstance(module, tuple):
         return any(settings.module_enabled(m) for m in module)
     return settings.module_enabled(module)

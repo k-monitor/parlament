@@ -186,6 +186,8 @@ def test_core_sitemap_holds_the_browse_pages(seo_client):
     # Témák (TOPIC-9) — an analysis that stands as an entry point of its own, so
     # it is advertised like the others in its section.
     assert "https://parlamonitor.k-monitor.hu/analyses/topics" in locs
+    # And the governing side's divided votes (SPL-1), which hang on the committees.
+    assert "https://parlamonitor.k-monitor.hu/analyses/government-splits" in locs
 
 
 def test_speech_sitemap_carries_content_pages_with_their_date(
@@ -229,6 +231,17 @@ def test_the_constituency_lookup_is_advertised_only_where_it_is_on(
     assert url in _locs(seo_client.get("/sitemap-core-1.xml").text)
     monkeypatch.setattr(seo.settings, "evk_lookup", False)
     assert url not in _locs(seo_client.get("/sitemap-core-1.xml").text)
+
+
+def test_the_governing_sides_splits_are_advertised_only_where_shown(
+        seo_client, monkeypatch):
+    path = "/analyses/government-splits"
+    assert path in seo_client.get("/sitemap-core-1.xml").text
+    assert path in seo_client.get("/llms.txt").text
+    monkeypatch.setattr(seo.settings, "splits_ui", False)
+    monkeypatch.setattr(seo, "_cache", {})      # a restart, which the setting takes
+    assert path not in seo_client.get("/sitemap-core-1.xml").text
+    assert path not in seo_client.get("/llms.txt").text
 
 
 def test_thin_speeches_are_left_out_of_the_sitemap(seo_client):

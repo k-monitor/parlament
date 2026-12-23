@@ -21,7 +21,9 @@ import { formatDate, formatDateTime, formatSpeakingTime } from '../../format.js'
 import StateBlock from '../../components/StateBlock.vue'
 import SpeakerLink from '../../components/SpeakerLink.vue'
 import CommitteeAgendaPreview from '../../components/CommitteeAgendaPreview.vue'
+import CommitteeReport from '../../components/CommitteeReport.vue'
 import Pagination from '../../components/Pagination.vue'
+import ReportFactions from './ReportFactions.vue'
 import { clipTitle, usePageTitle } from '../../lib/pageTitle.js'
 
 const props = defineProps({ id: { type: String, required: true } })
@@ -30,7 +32,7 @@ const router = useRouter()
 const { t } = useI18n()
 
 const PAGE = 25
-const TABS = ['overview', 'members', 'discussed', 'tabled']
+const TABS = ['overview', 'members', 'discussed', 'tabled', 'reports']
 // Where the previous layout's tabs point now. The meeting record moved into the
 // overview, and the recordings tab is gone — a recording belongs to the sitting
 // it is of, so it rides on that sitting's row instead of being a list of its
@@ -43,7 +45,12 @@ const TAB_LABELS = {
   members: 'committees.membersTab',
   discussed: 'committees.discussed',
   tabled: 'committees.tabled',
+  reports: 'committeeReports.tab',
 }
+// Most committees report on no bill (a nemzetiségi or vizsgáló body), and a
+// deployment may not have the reports at all: the tab is there where they are.
+const tabs = computed(() => TABS.filter((name) => name !== 'reports'
+  || tab.value === 'reports' || data.value?.counts.reports))
 
 // The registry's own words for the ordinary case. A sitting is normally open
 // and quorate (3 044 and 3 626 of the corpus's 3 725), so printing that on
@@ -141,11 +148,12 @@ function memberTerm(m) {
 // Where a meeting row goes when it is clicked, so the row itself is the link
 // and nothing on it has to be aimed at separately. A sitting whose minutes we
 // have read opens in the viewer; so does one we have only a recording of
-// (BIZ-27), which the viewer serves from the meeting row alone. Failing both,
-// the House's own PDF where it published one. A sitting with none of the three
-// is not a link at all: it keeps its row and says so (BIZ-9).
+// (BIZ-27) or only its reports on bills (BIZ-36), which the viewer serves from
+// the meeting row alone. Failing those, the House's own PDF where it published
+// one. A sitting with none of them is not a link at all: it keeps its row and
+// says so (BIZ-9).
 function readable(m) {
-  return !!(m.speeches || (m.videos && m.videos.length))
+  return !!(m.speeches || (m.videos && m.videos.length) || m.reports)
 }
 function rowTag(m) {
   if (readable(m)) return 'router-link'
@@ -203,7 +211,9 @@ async function loadList() {
   try {
     const res = tab.value === 'overview'
       ? await api.committeeMeetings(props.id, params)
-      : await api.committeeDocuments(props.id, { ...params, role: tab.value })
+      : tab.value === 'reports'
+        ? await api.committeeReports({ ...params, committee_id: props.id })
+        : await api.committeeDocuments(props.id, { ...params, role: tab.value })
     if (seq === listSeq) list.value = res
   } catch {
     if (seq === listSeq) listError.value = true
@@ -266,7 +276,7 @@ watch(() => [route.query.tab, route.query.offset].join('|'), loadList)
            reader on a screen reader is actually being told. -->
       <nav class="tabbar" :aria-label="$t('committees.title')">
         <RouterLink
-          v-for="name in TABS" :key="name" :to="tabTo(name)"
+          v-for="name in tabs" :key="name" :to="tabTo(name)"
           class="filterpill" :class="{ active: tab === name }"
           :aria-current="tab === name ? 'page' : undefined"
         >{{ $t(TAB_LABELS[name]) }}</RouterLink>
@@ -338,6 +348,11 @@ watch(() => [route.query.tab, route.query.offset].join('|'), loadList)
             <strong>{{ data.counts.tabled }}</strong>
             <span class="small muted">{{ $t('committees.tabled') }}</span>
           </button>
+          <button v-if="data.counts.reports" type="button" class="card pad statcard"
+                  @click="setTab('reports')">
+            <strong>{{ data.counts.reports }}</strong>
+            <span class="small muted">{{ $t('committeeReports.tab') }}</span>
+          </button>
         </div>
 
         <section v-if="tab === 'overview' && data.subcommittees.length"
@@ -360,7 +375,8 @@ watch(() => [route.query.tab, route.query.offset].join('|'), loadList)
           :loading="listLoading" :error="listError"
           :empty="!!list && list.items.length === 0"
           :empty-text="tab === 'overview' ? $t('committees.noMeetings')
-            : $t('committees.noDocuments')"
+            : tab === 'reports' ? $t('committeeReports.none')
+              : $t('committees.noDocuments')"
           @retry="loadList"
         >
           <div v-if="list">
@@ -410,6 +426,9 @@ watch(() => [route.query.tab, route.query.offset].join('|'), loadList)
                     <span v-else-if="rowTag(m) === 'a'" class="small muted">
                       {{ $t('committees.minutesSource') }} ↗
                     </span>
+                    <span v-if="m.reports" class="chip">
+                      {{ $t('committeeReports.count', { n: m.reports }, m.reports) }}
+                    </span>
                   </span>
                   <span v-if="m.durationS" class="mdur small muted">
                     {{ formatSpeakingTime(m.durationS) }}
@@ -428,6 +447,16 @@ watch(() => [route.query.tab, route.query.offset].join('|'), loadList)
                 </a>
               </li>
             </ul>
+
+            <template v-else-if="tab === 'reports'">
+              <p class="small muted rintro">{{ $t('committeeReports.committeeIntro') }}</p>
+              <ReportFactions v-if="list.factions.length" :factions="list.factions" />
+              <ul class="dlist">
+                <li v-for="r in list.items" :key="r.id" class="card pad">
+                  <CommitteeReport :report="r" on="committee" />
+                </li>
+              </ul>
+            </template>
 
             <ul v-else class="dlist">
               <li v-for="(d, i) in list.items" :key="d.billId + '-' + i" class="card pad drow">
@@ -558,7 +587,11 @@ a.mbody:hover, .mbody:focus-visible { background: var(--accent-soft); }
 }
 .ytbtn:hover, .ytbtn:focus-visible { opacity: 1; }
 
-.dlist { list-style: none; padding: 0; margin: 0; display: grid; gap: .5rem; }
+.dlist {
+  list-style: none; padding: 0; margin: 0; display: grid; gap: .5rem;
+  grid-template-columns: minmax(0, 1fr);
+}
+.rintro { margin: 0 0 .8rem; }
 .drow {
   display: grid; gap: .3rem .9rem; align-items: start;
   grid-template-columns: minmax(0, 1fr) auto;

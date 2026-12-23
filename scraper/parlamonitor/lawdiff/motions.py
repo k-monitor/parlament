@@ -42,41 +42,42 @@ _TARGET = re.compile(r"^(?:Törvényjavaslat|Javaslat|Határozati javaslat|Öná
                      r" érintett rendelkezése:\s*(.*)$")
 _KIND = re.compile(r"^Módosítás jellege:\s*(.*)$")
 _STOP = re.compile(r"^(Indokolás|INDOKOLÁS)\b")
-_STARTS_PARAGRAPH = re.compile(
+STARTS_PARAGRAPH = re.compile(
     r"^(?:„|\(\d+[a-z]?\)\s|[a-z]{1,2}\)\s|\d+(?:/[A-Z])?\. §|\d+[a-z]?\.\s|\[)")
 
 
-def _paragraphs(lines: list[dict]) -> list[list[list[str]]]:
-    """Group PDF lines into paragraphs of marked runs.
+def _paragraphs(lines: list[dict]) -> list[tuple[list[list[str]], int | None]]:
+    """Group PDF lines into paragraphs of marked runs, each with the (0-based)
+    page it starts on.
 
     A line starts a new paragraph when it opens with a label or a quote, when
     it is one of the template's field lines, or when the line before it ended
     well short of the right margin. Wrapped lines are joined with a space —
     without one after a real hyphen."""
-    paras: list[list[list[str]]] = []
+    paras: list[tuple[list[list[str]], int | None]] = []
     prev = None
     for ln in lines:
         text = "".join(t for _, t in ln["runs"]).strip()
         new = (prev is None
-               or _STARTS_PARAGRAPH.match(text)
+               or STARTS_PARAGRAPH.match(text)
                or _POINT.match(text) or _TARGET.match(text) or _KIND.match(text)
                or _STOP.match(text)
                or (prev is not None and prev["x1"] < 0.78 * prev["right"]))
         runs = [[m, t] for m, t in ln["runs"]]
         if new or not paras:
-            paras.append(runs)
+            paras.append((runs, ln.get("page")))
         else:
-            last = paras[-1]
+            last = paras[-1][0]
             joiner = "" if re.search(r"[\w§)]-$", "".join(t for _, t in last)) else " "
             if joiner:
                 mark = last[-1][0] if last and runs and last[-1][0] == runs[0][0] else ""
                 last.append([mark, joiner])
             last.extend(runs)
         prev = ln
-    return [_merge(p) for p in paras]
+    return [(merge_runs(p), page) for p, page in paras]
 
 
-def _merge(runs: list[list[str]]) -> list[list[str]]:
+def merge_runs(runs: list[list[str]]) -> list[list[str]]:
     out: list[list[str]] = []
     for m, t in runs:
         if out and out[-1][0] == m:
@@ -90,7 +91,7 @@ def _plain(runs: list[list[str]]) -> str:
     return re.sub(r"\s+", " ", "".join(t for _, t in runs)).strip()
 
 
-def _segments(paras: list[list[list[str]]]) -> list[list[str]]:
+def segments(paras: list[list[list[str]]]) -> list[list[str]]:
     """Marked paragraphs → diff segments ``[op, text]`` (op ``eq``/``ins``/``del``).
 
     Underlined text is an insertion. A deletion is what sits inside a bracket
@@ -144,17 +145,19 @@ def _segments(paras: list[list[list[str]]]) -> list[list[str]]:
 def parse(lines: list[dict]) -> dict:
     """An amendment's marked lines → ``{points, marked}``.
 
-    ``points`` are ``{n, target, kind, segments}``; ``marked`` says whether the
+    ``points`` are ``{n, target, kind, page, segments}``, ``page`` being the
+    PDF's page (from 1) the point starts on; ``marked`` says whether the
     document carried any insert/delete marking at all (an old or unusual
     template parses to points with plain text only)."""
     paras = _paragraphs(lines)
     points: list[dict] = []
     cur = None
-    for runs in paras:
+    for runs, page in paras:
         text = _plain(runs)
         m = _POINT.match(text)
         if m:
-            cur = {"n": m.group(1), "target": None, "kind": None, "paras": []}
+            cur = {"n": m.group(1), "target": None, "kind": None,
+                   "page": None if page is None else page + 1, "paras": []}
             points.append(cur)
             continue
         if cur is None:
@@ -174,8 +177,8 @@ def parse(lines: list[dict]) -> dict:
     out = []
     marked = False
     for p in points:
-        segs = _segments(p["paras"])
+        segs = segments(p["paras"])
         marked = marked or any(op != "eq" for op, _ in segs)
         out.append({"n": p["n"], "target": p["target"], "kind": p["kind"],
-                    "segments": segs})
+                    "page": p["page"], "segments": segs})
     return {"points": out, "marked": marked}

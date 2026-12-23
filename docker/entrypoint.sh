@@ -85,6 +85,11 @@
 #                    `sync`/`update` never revisits for already-loaded speeches
 #   law-changes      what each bill changes (BILL-14..16), uncapped; the sync
 #                    runs the same stage paced on its own
+#   committee-reports  what the committees decided on each amendment point of the
+#                    bills (BIZ-36), read from their PDF reports; the sync keeps
+#                    the latest cycle fresh on its own, so this is the one-off
+#                    backfill of an earlier one, e.g.
+#                      podman-compose run --rm --no-deps sync committee-reports --cycle 42
 #   <anything else>  exec'd verbatim (e.g. `pytest`, `sh`)
 set -e
 
@@ -284,6 +289,19 @@ case "${1:-serve}" in
         shift
         cd /app/scraper
         exec python -m parlamonitor law-changes "$DATA_DIR" "$@"
+        ;;
+    committee-reports)
+        # The committees' reports on bills (BIZ-36) → $DATA_DIR/processed/
+        # committee-reports-<cycle>.json, uncapped. The sync reads the latest
+        # cycle's new reports on its own; an earlier cycle needs this once
+        # (about a thousand PDFs each), after its `bills` and `committees`:
+        #   podman-compose run --rm --no-deps sync committee-reports --cycle 42
+        # Resumable: what was read stays cached, so a stopped run goes on where
+        # it was. Needs a read-write /data mount and the scrape egress config,
+        # hence the `sync` service. The DB picks it up on the next `update`/sync.
+        shift
+        cd /app/scraper
+        exec python -m parlamonitor committee-reports "$DATA_DIR" "$@"
         ;;
     speaker-photos)
         # Download portraits for non-roster speakers (ministers / nationality

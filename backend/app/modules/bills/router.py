@@ -28,7 +28,7 @@ from ...parlament_links import bill_page_url
 from ...query_cache import cached_aggregate
 from ...textdiff import word_diff
 from ...vote_stats import (NO_ATTENDANCE, NO_CROSSVOTING, attendance_for,
-                           crossvoting_for)
+                           crossvoting_for, governing_splits)
 
 router = APIRouter(prefix="/bills", tags=["bills"])
 
@@ -1882,10 +1882,12 @@ def get_bill(bill_id: str, db: sqlite3.Connection = Depends(get_db)):
     _ingested = [v["vote_ref"] for v in votes if v["vote_ref"]]
     _attendance = attendance_for(db, _ingested)
     _crossvoting = crossvoting_for(db, _ingested)
+    _divided = governing_splits(db, _ingested)
     _motions = _vote_motions(db, bill_id, _ingested)
     for v in votes:
         v.update(_attendance.get(v["vote_ref"], NO_ATTENDANCE))
         v.update(_crossvoting.get(v["vote_ref"], NO_CROSSVOTING))
+        v["governing_split"] = _divided.get(v["vote_ref"], [])
         v["motions"] = _motions.get(v["vote_ref"], [])
     deadlines = _rows(db,
         "SELECT name, deadline, reference, remark FROM bill_deadline "

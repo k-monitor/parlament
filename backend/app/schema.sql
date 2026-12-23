@@ -583,6 +583,7 @@ CREATE TABLE amendment_point (          -- one módosítópont, as diff segments
     target        TEXT,                 -- "2. § (2) bekezdés - Szkt. 26. § (4a) bekezdés"
     kind          TEXT,                 -- "módosítás" / "kiegészítés" / "elhagyás"
     segments_json TEXT,                 -- [[op, text], …], op eq|ins|del
+    page          INTEGER,              -- the PDF's page it starts on, from 1
     PRIMARY KEY (amendment_id, ord)
 );
 
@@ -982,6 +983,109 @@ CREATE TABLE committee_video (
 CREATE INDEX idx_committee_video_committee ON committee_video(committee_id);
 CREATE INDEX idx_committee_video_meeting ON committee_video(meeting_id);
 CREATE INDEX idx_committee_video_date ON committee_video(held_on);
+
+-- --- Reports on bills (BIZ-36) ----------------------------------------------
+-- What a committee decided on each amendment point of a bill, read out of the
+-- PDF it files (the scraper's `committee-reports` stage): the detailed debate's
+-- report ('debate') and the summary report on the committees' own amendments
+-- ('summary'). The House publishes these decisions nowhere else.
+--
+-- Keyed by the ids of `bill` and `committee` WITHOUT foreign keys, for the
+-- reason the law-change tables are: both parents are deleted and re-inserted on
+-- their own schedules, and these rows come from a file of their own. Every
+-- table carries what a reload deletes it by.
+CREATE TABLE committee_report (
+    id             TEXT PRIMARY KEY,     -- the report's own iromanyId
+    bill_id        TEXT NOT NULL,        -- the bill it is about (bill.id)
+    period_number  INTEGER,
+    bill_number    TEXT,                 -- "T/950"
+    number         TEXT,                 -- "950/272", as bill_motion.bill_number
+    number_sort    INTEGER,
+    kind           TEXT,                 -- debate | summary
+    committee_id   TEXT,                 -- committee.id
+    committee_name TEXT,
+    submitted_date TEXT,
+    url            TEXT,
+    role           TEXT,                 -- "Kijelölt bizottság", "Vitához kapcsolódó bizottság"…
+    role_ref       TEXT,                 -- the house rule it acted under
+    filed_by       TEXT,
+    filed_by_role  TEXT,                 -- elnök | alelnök
+    closed_on      TEXT,                 -- the day it closed the debate
+    -- What it says it did; NULL where it says nothing about it.
+    own_proposal   INTEGER,              -- put forward changes of its own
+    proposal_note  TEXT,                 -- whose idea they were, in the report's words
+    own_motion     INTEGER,              -- filed the amendment carrying what it supported
+    overreaching   INTEGER,              -- a túlterjeszkedő módosító javaslat among them
+    no_amendments  INTEGER,              -- there was no MP's amendment to judge
+    no_position    INTEGER,              -- there was, and it took no position
+    opinion        TEXT,                 -- its opinion of the bill, paragraphs
+    minority       INTEGER,              -- a minority opinion is attached…
+    minority_page  INTEGER,              -- …from this page of the PDF
+    scan           INTEGER DEFAULT 0,    -- a paper filing: OCR text, no markup
+    unread         INTEGER DEFAULT 0,    -- decisions it has that no point was read for
+    error          TEXT                  -- why it could not be read, if it could not
+);
+CREATE INDEX idx_committee_report_bill ON committee_report(bill_id);
+CREATE INDEX idx_committee_report_committee ON committee_report(committee_id);
+CREATE INDEX idx_committee_report_period ON committee_report(period_number);
+
+-- The sitting day(s) a report was made on, local dates. The registry links a
+-- report to no sitting; body and day are the join.
+CREATE TABLE committee_report_day (
+    report_id      TEXT NOT NULL,
+    period_number  INTEGER,
+    committee_id   TEXT,
+    day            TEXT NOT NULL,
+    PRIMARY KEY (report_id, day)
+);
+CREATE INDEX idx_committee_report_day_sitting ON committee_report_day(committee_id, day);
+
+CREATE TABLE committee_report_point (    -- one amendment point judged
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    report_id      TEXT NOT NULL,
+    period_number  INTEGER,
+    ord            INTEGER NOT NULL,
+    point          TEXT,                 -- its number in the background material ("91")
+    target         TEXT,                 -- "2. § (1) bekezdés - Atv. 46. § (4) bekezdés"
+    kind           TEXT,                 -- módosítás | kiegészítés | elhagyás
+    -- supported | modified (upheld with changes) | rejected | inadmissible (against
+    -- the House rules, so not judged on its substance) | other
+    committee_position  TEXT,
+    -- agrees | disagrees | absent | other; NULL where the report has no such row
+    presenter_position  TEXT,            -- the bill's submitter
+    government_position TEXT,            -- the Government's representative
+    other_json     TEXT,                 -- {who: words} of the 'other' ones
+    segments_json  TEXT,                 -- [[op, text], …], op eq|ins|del; NULL for a scan
+    notes_json     TEXT,                 -- the notes printed under it
+    related_json   TEXT,                 -- the points it hangs together with
+    page           INTEGER               -- the PDF's page it starts on, from 1
+);
+CREATE INDEX idx_committee_report_point_report ON committee_report_point(report_id, ord);
+
+CREATE TABLE committee_report_point_ref (  -- the motion point(s) it is
+    point_id       INTEGER NOT NULL,
+    period_number  INTEGER,
+    ord            INTEGER,
+    motion_number  TEXT NOT NULL,        -- "950/162", as bill_motion.bill_number
+    motion_point   TEXT                  -- "1"
+);
+CREATE INDEX idx_committee_report_point_ref_point ON committee_report_point_ref(point_id);
+
+CREATE TABLE committee_report_point_sponsor (
+    point_id       INTEGER NOT NULL,
+    period_number  INTEGER,
+    ord            INTEGER,
+    name           TEXT,
+    person_id      TEXT,                 -- person.person_id, where we hold them
+    committee_id   TEXT,                 -- a committee's own amendment
+    is_committee   INTEGER DEFAULT 0,
+    faction        TEXT                  -- as printed: the faction of the day
+);
+CREATE INDEX idx_committee_report_point_sponsor_point
+    ON committee_report_point_sponsor(point_id);
+CREATE INDEX idx_committee_report_point_sponsor_person
+    ON committee_report_point_sponsor(person_id);
+-- --- End of reports on bills ------------------------------------------------
 
 -- ---------------------------------------------------------------------------
 -- NER/NEL stage (§10): named entities recognized in transcript sentences, and the
@@ -1636,10 +1740,11 @@ CREATE TABLE agenda_meta (
 -- declarations, so the loader replaces the whole set on every load and a
 -- declaration withdrawn upstream leaves the site with it.
 --
--- The snapshot names the declarant but carries no person id, so `person_id`
--- is a name match against the people sitting in the latest cycle, made only
--- when exactly one of them fits (see loader._link_asset_declarations). NULL
--- means unmatched, and the row is still kept and listed.
+-- The snapshot names the declarant but carries no person id. `person_id` is
+-- whoever's parlament.hu adatlap lists the declaration, or failing that a name
+-- match, made only when exactly one person fits (see
+-- loader._link_asset_declarations). NULL means unmatched, and the row is still
+-- kept and listed.
 CREATE TABLE asset_declaration (
     declaration_id   TEXT PRIMARY KEY,     -- the system's UUID
     person_id        TEXT REFERENCES person(person_id),
@@ -1653,6 +1758,7 @@ CREATE TABLE asset_declaration (
     url              TEXT NOT NULL,        -- the declaration's public page
     pdf_url          TEXT,                 -- NULL until its page has been read
     content_json     TEXT,                 -- {path: [entries] | text}, upstream's paths
-    snapshot_at      TEXT                  -- the snapshot it was read from
+    snapshot_at      TEXT,                 -- the snapshot it was read from
+    assets_as_of     TEXT                  -- the day the declared assets are stated as of
 );
 CREATE INDEX idx_asset_declaration_person ON asset_declaration(person_id);

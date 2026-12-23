@@ -301,6 +301,26 @@ def test_topics_page_has_its_own_card(spa_client):
     assert m["og:url"] == "https://parlamonitor.k-monitor.hu/analyses/topics"
 
 
+def test_government_splits_page_has_its_own_card(spa_client):
+    r = spa_client.get("/analyses/government-splits")
+    assert r.status_code == 200
+    m = _meta(r.text)
+    assert m["og:title"] == "Megosztott kormányoldal · Parlamonitor"
+    assert m["og:url"] == "https://parlamonitor.k-monitor.hu/analyses/government-splits"
+
+
+def test_a_switched_off_page_does_not_introduce_itself(spa_client, monkeypatch):
+    """The SPA shows its 404 view at the address (SPL-7), so what a previewer or a
+    crawler gets is the site's own card, off the index — and no other page links it."""
+    from app.config import settings
+    monkeypatch.setattr(settings, "splits_ui", False)
+    off = spa_client.get("/analyses/government-splits").text
+    assert "Megosztott" not in off and "noindex" in off
+    nav = spa_client.get("/analyses").text
+    assert "/analyses/faction-cohesion" in nav and "government-splits" not in nav
+    assert "noindex" not in nav
+
+
 def test_analyses_index_has_its_own_card(spa_client):
     r = spa_client.get("/analyses")
     assert r.status_code == 200

@@ -135,6 +135,9 @@ function shown(list, key) {
 // (REP-18, `source: 'evnyr'`), which carry their contents too.
 const declarations = computed(() => profile.value?.asset_declarations || [])
 const isEvnyr = (d) => d.source === 'evnyr'
+// The adatlap links an EVNYR declaration's page, not a file; such an entry is
+// shown only until the system's daily snapshot brings the declaration itself.
+const isPdf = (d) => /\.pdf$/i.test(d.url)
 // "Nyitó" / "Éves" / "Záró" -> a message key; an unknown type is shown as filed.
 function declarationTitle(d) {
   if (!d.type) return t('profile.declarationTitleUntyped')
@@ -965,7 +968,7 @@ watch(() => store.cycles.join(','), load)
                   </details>
                 </template>
                 <a v-else-if="d.url" :href="d.url" target="_blank" rel="noopener">
-                  {{ d.title || $t('profile.assetDeclarations') }} (PDF)
+                  {{ d.title || $t('profile.assetDeclarations') }}<template v-if="isPdf(d)"> (PDF)</template>
                 </a>
                 <span v-else>
                   {{ d.title || $t('profile.assetDeclarations') }}

@@ -10,6 +10,9 @@ card and the same vote's card in the list must not disagree).
 from __future__ import annotations
 
 import sqlite3
+from typing import Optional
+
+from .splits import PLENARY_HEADS, PLENARY_SHARE, governing_by_period
 
 # The upstream per-faction breakdown carries a summary "Összesen (…)" pseudo-row
 # (the whole-house totals) alongside the real factions — exclude it wherever the
@@ -105,3 +108,45 @@ def crossvoting_for(db: sqlite3.Connection, vote_ids: list[str]) -> dict[str, di
         # Largest breach first, so a card truncating the list keeps the headline.
         "defector_factions": sorted(e["factions"], key=lambda x: -x["defectors"]),
     } for vid, e in out.items()}
+
+
+# A governing group that did not vote as one (§4E / SPL-3), per group row `fs`.
+# Unlike the cross-voting above this is the plain arithmetic of the tally — votes
+# off the group's most common answer — because it asks whether a group divided,
+# not whether its members obeyed: a free vote is a divided one.
+_CAST = "(COALESCE(fs.yes, 0) + COALESCE(fs.no, 0) + COALESCE(fs.abstain, 0))"
+_OFF = (f"({_CAST} - MAX(COALESCE(fs.yes, 0), COALESCE(fs.no, 0), "
+        "COALESCE(fs.abstain, 0)))")
+
+
+def governing_splits(db: sqlite3.Connection, vote_ids: Optional[list[str]] = None,
+                     period_where: str = "") -> dict[str, list]:
+    """The governing groups that divided, by vote id: for the given votes, or for
+    every vote of a scope (`period_where`, an SQL condition on `cv_v`)."""
+    side = governing_by_period(db)
+    governing = [(p, i) for p, g in side.items() for i in sorted(g["ids"])]
+    if not governing or vote_ids == []:
+        return {}
+    where = ["(cv_v.period_number, fs.faction_id) IN (VALUES "
+             + ",".join("(?, ?)" for _ in governing) + ")",
+             CROSSVOTING_SCOPE,
+             f"{_OFF} >= {PLENARY_HEADS}", f"{_OFF} >= {PLENARY_SHARE} * {_CAST}"]
+    params: list = [x for pair in governing for x in pair]
+    if vote_ids is not None:
+        where.append(f"fs.vote_id IN ({','.join('?' * len(vote_ids))})")
+        params += vote_ids
+    if period_where:
+        where.append(period_where)
+    out: dict[str, list] = {}
+    for r in db.execute(f"""
+            SELECT fs.vote_id, fs.faction_id, fs.faction_name, f.color, fs.yes, fs.no,
+                   fs.abstain, {_OFF} AS against, {_CAST} AS cast_votes
+              FROM vote_faction_stat fs
+              JOIN vote cv_v ON cv_v.id = fs.vote_id
+              LEFT JOIN faction f ON f.id = fs.faction_id
+             WHERE {' AND '.join(where)} ORDER BY fs.ord""", params):
+        out.setdefault(r["vote_id"], []).append({
+            "faction_id": r["faction_id"], "name": r["faction_name"], "color": r["color"],
+            "yes": r["yes"] or 0, "no": r["no"] or 0, "abstain": r["abstain"] or 0,
+            "against": r["against"], "share": round(r["against"] / r["cast_votes"], 4)})
+    return out

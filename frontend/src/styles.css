@@ -164,6 +164,17 @@ mark { background: var(--mark); color: var(--mark-ink); padding: 0 .1em; border-
 }
 .badge.warn { background: #fdf3e3; color: #8a5a00; cursor: help; }
 
+/* What a committee decided on an amendment point (BIZ-36). The word always
+   carries the decision; the colour only repeats it. */
+.verdict {
+  display: inline-block; font-size: .78rem; font-weight: 600; line-height: 1.6;
+  padding: 0 .55rem; border-radius: 999px; background: #f0eee8; color: var(--ink-soft);
+}
+.verdict b { font-variant-numeric: tabular-nums; }
+.verdict.supported { background: #e4f1e4; color: #1f5f23; }
+.verdict.modified { background: #fdf3e3; color: #7a4f00; }
+.verdict.rejected { background: #fbe6e3; color: #8e1d10; }
+
 /* A withdrawn (visszavont) iromány's title, struck through wherever it is listed
    — see `isWithdrawn` in format.js. The status badge beside it still says so in
    words, so nothing hangs on the line for screen readers. */

@@ -9,6 +9,8 @@ import { api } from '../../api.js'
 import { formatDateTime } from '../../format.js'
 import StateBlock from '../../components/StateBlock.vue'
 import ShareButton from '../../components/ShareButton.vue'
+import SplitFlag from '../../components/SplitFlag.vue'
+import { splitHint } from '../../lib/splits.js'
 import { clipTitle, titleDate, usePageTitle } from '../../lib/pageTitle.js'
 import { motionLocation } from '../../lib/motionLink.js'
 
@@ -95,6 +97,8 @@ watch(() => props.id, load)
         <div class="row" style="gap:.5rem; align-items:center; flex-wrap:wrap;">
           <span class="vdate">{{ formatDateTime(vote.vote_datetime) }}</span>
           <span class="badge status" :class="{ ok: vote.result === $t('votes.accepted') }">{{ vote.result }}</span>
+          <SplitFlag v-if="vote.governing_split?.length" section="plenary" :period="vote.period_number"
+                     :hint="splitHint($t, vote.governing_split)" />
           <ShareButton :title="vote.subject" align="right" style="margin-left:auto" />
         </div>
         <h1>{{ vote.subject }}</h1>

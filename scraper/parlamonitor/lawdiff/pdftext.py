@@ -48,25 +48,28 @@ def _open(pdf: bytes):
     return pymupdf.open(stream=pdf, filetype="pdf")
 
 
+def _full_page_image(page) -> bool:
+    area = page.rect.width * page.rect.height
+    return any((x1 - x0) * (y1 - y0) > 0.8 * area
+               for x0, y0, x1, y1 in (img["bbox"] for img in page.get_image_info()))
+
+
+def scanned_pages(pdf: bytes) -> tuple[set[int], int]:
+    """The pages (0-based) that are one full-page image, and the page count. A
+    born-digital document can end in scanned ones: a signed appendix."""
+    doc = _open(pdf)
+    try:
+        return {page.number for page in doc if _full_page_image(page)}, doc.page_count
+    finally:
+        doc.close()
+
+
 def is_scan(pdf: bytes) -> bool:
     """A paper filing: pages that are one full-page image (with, at most, an OCR
     text layer over it). Its markup is gone and its text is OCR quality, so the
     stage records it as such instead of parsing it."""
-    doc = _open(pdf)
-    try:
-        if doc.page_count == 0:
-            return True
-        full = 0
-        for page in doc:
-            area = page.rect.width * page.rect.height
-            for img in page.get_image_info():
-                x0, y0, x1, y1 = img["bbox"]
-                if (x1 - x0) * (y1 - y0) > 0.8 * area:
-                    full += 1
-                    break
-        return full * 2 >= doc.page_count
-    finally:
-        doc.close()
+    scanned, pages = scanned_pages(pdf)
+    return pages == 0 or len(scanned) * 2 >= pages
 
 
 # --- plain body lines (bills, egységes javaslat) --------------------------------
@@ -85,8 +88,8 @@ def _join_spans(spans: list[dict]) -> str:
 
 
 def lines(pdf: bytes) -> list[dict]:
-    """Every text line of the document, in reading order: ``{text, x, y, page,
-    italic}``. Lines at the same height (a list label and its text are laid out
+    """Every text line of the document, in reading order: ``{text, x, x1, y,
+    page, italic}``. Lines at the same height (a list label and its text are laid out
     as two) are merged; page numbers are dropped."""
     doc = _open(pdf)
     rows: list[dict] = []
@@ -101,14 +104,15 @@ def lines(pdf: bytes) -> list[dict]:
                         continue
                     y = round(line["bbox"][1])
                     key = next((k for k in bucket if abs(k - y) <= 2), y)
-                    bucket.setdefault(key, []).append((line["bbox"][0], spans))
+                    bucket.setdefault(key, []).append((line["bbox"][0], spans, line["bbox"][2]))
             for y in sorted(bucket):
                 parts = sorted(bucket[y], key=lambda p: p[0])
-                text = re.sub(r"\s+", " ", " ".join(_join_spans(sp) for _, sp in parts)).strip()
+                text = re.sub(r"\s+", " ", " ".join(_join_spans(sp) for _, sp, _x1 in parts)).strip()
                 if y > height - 90 and re.fullmatch(r"\d+", text):
                     continue
                 first = parts[0][1]
-                rows.append({"text": text, "x": round(parts[0][0], 1), "y": y,
+                rows.append({"text": text, "x": round(parts[0][0], 1),
+                             "x1": round(max(p[2] for p in parts), 1), "y": y,
                              "page": page.number,
                              "italic": all(s["flags"] & 2 for s in first)})
     finally:
@@ -146,9 +150,9 @@ def _underlines(page) -> list[tuple[float, float, float]]:
     return [s for s in segs if not ruled(*s)]
 
 
-def marked_lines(pdf: bytes) -> list[dict]:
+def marked_lines(pdf: bytes, *, skip: frozenset[int] | set[int] = frozenset()) -> list[dict]:
     """Every line as runs of ``(mark, text)`` where mark is ``""``, ``"b"``
-    (bold) or ``"u"`` (underlined — an insertion).
+    (bold) or ``"u"`` (underlined — an insertion), but for the pages in ``skip``.
 
     Footnotes (set smaller than the body) and page numbers are dropped. Each
     line also carries its geometry (``x0``, ``x1``, ``page``) so a consumer can
@@ -158,6 +162,8 @@ def marked_lines(pdf: bytes) -> list[dict]:
     try:
         sizes: dict[float, int] = {}
         for page in doc:
+            if page.number in skip:
+                continue
             for block in page.get_text("dict")["blocks"]:
                 for line in block.get("lines", []):
                     for s in line["spans"]:
@@ -166,6 +172,8 @@ def marked_lines(pdf: bytes) -> list[dict]:
                             sizes[k] = sizes.get(k, 0) + len(s["text"])
         body = max(sizes, key=sizes.get) if sizes else 12.0
         for page in doc:
+            if page.number in skip:
+                continue
             segs = _underlines(page)
             height = page.rect.height
             raw = page.get_text("rawdict")

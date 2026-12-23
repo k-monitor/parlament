@@ -8,7 +8,7 @@ import { ref, reactive, computed, watch, onMounted, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { api } from '../../api.js'
-import { store, loadMeta } from '../../store.js'
+import { store } from '../../store.js'
 import { formatDate, formatDateLocal, formatDateTime, isWithdrawn } from '../../format.js'
 import StateBlock from '../../components/StateBlock.vue'
 import FactionBadge from '../../components/FactionBadge.vue'
@@ -16,10 +16,13 @@ import SpeakerLink from '../../components/SpeakerLink.vue'
 import HlsPlayer from '../../components/HlsPlayer.vue'
 import ShareButton from '../../components/ShareButton.vue'
 import TopicBadge from '../../components/TopicBadge.vue'
+import SplitFlag from '../../components/SplitFlag.vue'
+import { splitHint, splitsShown } from '../../lib/splits.js'
 import HelpTip from '../../components/HelpTip.vue'
 import LawChanges from './LawChanges.vue'
 import BillEvolution from './BillEvolution.vue'
 import AmendmentPoints from './AmendmentPoints.vue'
+import CommitteeReport from '../../components/CommitteeReport.vue'
 import { usePageTitle } from '../../lib/pageTitle.js'
 import { motionAnchor, motionLocation } from '../../lib/motionLink.js'
 
@@ -68,17 +71,47 @@ function toggleAmend(i) { amendOpen[i] = !amendOpen[i] }
 // What the bill changes (BILL-14/15). The bill carries only the counts
 // (`law_changes`); the diffs come from their own request once the bill is in,
 // so the rest of the page never waits for them.
-//
-// Still under development, so the server decides whether it is shown at all
-// (PARLAMONITOR_LAW_CHANGES_UI) and this asks /meta *strictly* — not the
-// optimistic `featureEnabled`, which reads "on" until /meta lands and would let
-// a hidden feature flash onto the page of a reader who arrived on a bill.
 const changes = ref(null)
-const showChanges = computed(() => store.meta?.features?.law_changes === true)
+const showChanges = computed(() => store.featureEnabled('law_changes'))
 const hasLawChanges = computed(() => {
   const c = changes.value
   return !!(c && c.available && (c.laws?.length || c.unresolved?.length))
 })
+
+// The committees' reports on the bill, and what they decided on each of its
+// motions (BIZ-36). The committees module's data, so a request of its own that
+// the rest of the page neither waits for nor depends on.
+const reports = ref(null)
+const reportsExpanded = ref(false)
+const reportToOpen = ref(null)
+// Whether the governing side divided over the bill (SPL): in committee, by a request
+// of its own like the reports, or on one of its roll calls.
+const splits = ref(null)
+const splitMark = computed(() => {
+  const s = splits.value
+  if (s?.reports.length) return { section: 'reports', hint: t('splits.hint.billReports') }
+  if (s?.votes.length) return { section: 'committee', hint: t('splits.hint.billCommittee') }
+  if (bill.value?.votes?.some((v) => v.governing_split?.length)) {
+    return { section: 'plenary', hint: t('splits.hint.billPlenary') }
+  }
+  return null
+})
+const outcomes = (m) => reports.value?.motions[m.bill_number] || []
+// One decision on every point reads as that decision; a split one as its counts.
+function outcomeParts(o) {
+  const codes = ['supported', 'modified', 'rejected', 'inadmissible'].filter((v) => o[v])
+  return codes.map((v) => ({ v, label: o[v] === o.points ? t(`committeeReports.outcome.${v}`)
+    : `${o[v]} ${t(`committeeReports.counts.${v}`)}` }))
+}
+const reportAnchor = (r) => `jelentes-${(r.number || r.id).replace(/[^\w]+/g, '-')}`
+function openReport(o) {
+  const i = reports.value.items.findIndex((r) => r.id === o.reportId)
+  if (i < 0) return
+  if (i >= COLLAPSE_LIMIT) reportsExpanded.value = true
+  reportToOpen.value = o.reportId
+  nextTick(() => document.getElementById(reportAnchor(reports.value.items[i]))
+    ?.scrollIntoView({ block: 'start' }))
+}
 
 // Long lists (a debate's speeches, the non-self-standing motions) are collapsed
 // to a preview so the page stays scannable; a toggle reveals the rest.
@@ -170,6 +203,8 @@ async function load() {
   const seq = ++loadSeq
   loading.value = true; error.value = false; bill.value = null; docsOpen.value.clear()
   changes.value = null
+  splits.value = null
+  reports.value = null; reportsExpanded.value = false; reportToOpen.value = null
   Object.keys(motionOpen).forEach((k) => delete motionOpen[k])
   Object.keys(amendOpen).forEach((k) => delete amendOpen[k])
   Object.keys(debateOpen).forEach((k) => delete debateOpen[k])
@@ -183,7 +218,17 @@ async function load() {
     if (seq === loadSeq) loading.value = false
   }
   if (seq === loadSeq) nextTick(() => revealMotion(false))
-  if (seq === loadSeq && bill.value?.law_changes) await loadMeta().catch(() => {})
+  if (seq === loadSeq && bill.value?.motions?.length && showCommittees.value) {
+    api.committeeReports({ bill_id: props.id, limit: 200 })
+      .then((res) => { if (seq === loadSeq) reports.value = res })
+      .catch(() => { /* the section stays away; the page is complete without it */ })
+  }
+  if (seq === loadSeq && showCommittees.value && splitsShown()
+      && (bill.value?.motions?.length || bill.value?.committee_events?.length)) {
+    api.committeeSplits({ bill_id: props.id })
+      .then((res) => { if (seq === loadSeq) splits.value = res })
+      .catch(() => { /* no mark, nothing else */ })
+  }
   if (seq === loadSeq && bill.value?.law_changes && showChanges.value) {
     try {
       const res = await api.billChanges(props.id)
@@ -234,6 +279,7 @@ watch(() => route.hash, () => revealMotion(true))
           <!-- No `compact`: one chip with a header to itself, so the topic name
                stays legible at every width (cf. the list, which is dense). -->
           <TopicBadge :topic="bill.topic" kind="bill" />
+          <SplitFlag v-if="splitMark" v-bind="splitMark" :period="bill.period_number" />
           <ShareButton :title="bill.title" align="right" style="margin-left:auto" />
         </div>
         <h1 :class="{ withdrawn: isWithdrawn(bill.status) }">{{ bill.title }}</h1>
@@ -331,6 +377,8 @@ watch(() => route.hash, () => revealMotion(true))
               <router-link v-if="v.vote_ref" :to="{ name: 'vote', params: { id: v.vote_ref } }" class="vsubject link">{{ v.subject }}</router-link>
               <span v-else class="vsubject">{{ v.subject }}</span>
               <span class="badge" :class="{ ok: v.result === 'Elfogadva' }">{{ v.result }}</span>
+              <SplitFlag v-if="v.governing_split?.length" section="plenary" :period="bill.period_number"
+                         :hint="splitHint(t, v.governing_split)" />
               <router-link v-if="v.vote_ref" :to="{ name: 'vote', params: { id: v.vote_ref } }" class="echip link rollcall">{{ $t('bills.viewRollCall') }}</router-link>
             </div>
             <p class="muted small vdate" v-if="v.vote_date || v.motions?.length">
@@ -430,6 +478,24 @@ watch(() => route.hash, () => revealMotion(true))
                               : $t('bills.showAllSpeeches', { n: d.speeches.length }) }}
           </button>
         </div>
+      </section>
+
+      <!-- What the committees decided on the bill's amendments (BIZ-36) -->
+      <section v-if="reports && reports.items.length" class="card pad">
+        <h2>
+          {{ $t('committeeReports.title') }}
+          <HelpTip :label="$t('committeeReports.title')"><p>{{ $t('committeeReports.hint') }}</p></HelpTip>
+        </h2>
+        <ul class="plain reports">
+          <li v-for="r in shown(reports.items, reportsExpanded)" :key="r.id" :id="reportAnchor(r)">
+            <CommitteeReport :report="r" :open="reportToOpen === r.id" />
+          </li>
+        </ul>
+        <button v-if="reports.items.length > COLLAPSE_LIMIT" type="button" class="btn small showmore"
+          :aria-expanded="reportsExpanded" @click="reportsExpanded = !reportsExpanded">
+          {{ reportsExpanded ? $t('bills.showLess')
+                             : $t('committeeReports.showAllReports', { n: reports.items.length }) }}
+        </button>
       </section>
 
       <!-- Committee events -->
@@ -534,6 +600,15 @@ watch(() => route.hash, () => revealMotion(true))
                 <FactionBadge v-if="s.faction" :faction="s.faction" />
               </span>
             </div>
+            <!-- What the committees said to it, one click from the report. -->
+            <p v-if="outcomes(m).length" class="outcomes small">
+              <button v-for="o in outcomes(m)" :key="o.reportId" type="button"
+                      class="outcome" :title="$t('committeeReports.openReport', { number: o.number })"
+                      @click="openReport(o)">
+                <span>{{ o.committeeName }}:</span>
+                <span v-for="x in outcomeParts(o)" :key="x.v" class="verdict" :class="x.v">{{ x.label }}</span>
+              </button>
+            </p>
             <div v-if="m.text_url" class="docbar">
               <button v-if="m.amendment?.points && showChanges" type="button" class="btn small"
                       :aria-expanded="!!amendOpen[i]" @click="toggleAmend(i)">
@@ -782,6 +857,18 @@ watch(() => route.hash, () => revealMotion(true))
 .echip.vote { background: #eef6ee; color: #2e7d32; }
 .echip.justification { background: var(--accent-soft); color: var(--accent); }
 .echip.background { background: #f0eee8; color: var(--ink-soft); }
+
+/* Committee reports */
+.reports { gap: 0; }
+.reports > li { padding: .9rem 0; border-top: 1px solid var(--line); min-width: 0; scroll-margin-top: 5rem; }
+.reports > li:first-child { padding-top: 0; border-top: 0; }
+.outcomes { display: flex; flex-wrap: wrap; gap: .25rem .9rem; margin: .35rem 0; }
+.outcome {
+  display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: .1rem .4rem;
+  border: 0; background: none; padding: 0; font: inherit; color: var(--ink-soft);
+  text-align: left; cursor: pointer;
+}
+.outcome:hover > span:first-child { text-decoration: underline; }
 
 /* Tables */
 .tablewrap { overflow-x: auto; }

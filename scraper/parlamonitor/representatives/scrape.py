@@ -44,10 +44,9 @@ ASSET_DECLARATION_QUERIES = (
     "kepviselo-vagyon-nyilatkozata-query",
     "kepviselo-vagyon-nyilatkozata2022query",
     "kepviselo-vagyon-nyilatkozata2023query",
-    # The regime opened for the cycle that began 2026-05-09. Empty for every MP
-    # as of 2026-09-10 — nothing has been filed under it yet — but it is on the
-    # adatlap page alongside the others, so it is asked for now rather than
-    # silently dropping the declarations the moment they appear.
+    # The regime in force from 2026-08-26, whose declarations are filed in the
+    # electronic system (EVNYR, REP-18). Its rows carry the address of the
+    # declaration's page there in place of a PDF path, see `_declaration_url`.
     "kepviselo-vagyon-nyilatkozata2026query",
 )
 
@@ -96,11 +95,18 @@ def _declaration_url(row: dict) -> str | None:
     still names the server over plain ``http``; we link the ``https`` original
     rather than send a reader to an insecure URL.
 
+    A declaration filed in the electronic system (EVNYR, REP-18) has no file on
+    that server: its "path" is the full address of its page there, and is the
+    link as it stands. The id in it is what ties the declaration to this person
+    (``loader._link_asset_declarations``).
+
     ``None`` when the row carries no file — a declaration that was **due but
     never published** is still a row (and still shown, see REP-13), just not a
     link."""
     server = (row.get("vagyonnyilatkozatNyilvanosSzerver") or "").strip()
     path = (row.get("vagyonnyilatkozatFileNev") or "").strip()
+    if path.startswith(("https://", "http://")):
+        return "https://" + path.split("://", 1)[1]
     if not server or not path:
         return None
     if server.startswith("http://"):

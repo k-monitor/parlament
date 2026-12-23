@@ -36,6 +36,9 @@ import FactionBadge from '../../components/FactionBadge.vue'
 import SpeakerLink from '../../components/SpeakerLink.vue'
 import ShareButton from '../../components/ShareButton.vue'
 import HelpTip from '../../components/HelpTip.vue'
+import SplitFlag from '../../components/SplitFlag.vue'
+import { splitsShown } from '../../lib/splits.js'
+import CommitteeReport from '../../components/CommitteeReport.vue'
 import { clipTitle, titleDate, usePageTitle } from '../../lib/pageTitle.js'
 
 const props = defineProps({ meetingId: { type: String, required: true } })
@@ -54,12 +57,13 @@ const shareTitle = computed(() => {
   return d ? `${d.committeeName} · ${formatDate(d.heldOn || d.heldAt)}` : ''
 })
 
-// Tab title: the record — or, where it has a recording, the sitting — and its
-// date, as the server's card has it (og.py `share_committee_minutes`).
+// Tab title: the record — or, where it has a recording or no record, the
+// sitting — and its date, as the server's card has it (og.py `share_committee_minutes`).
 usePageTitle(() => {
   const d = data.value
   if (!d?.committeeName) return ''
-  const title = t(d.videos?.length ? 'pageTitle.meeting' : 'pageTitle.minutes', { committee: d.committeeName })
+  const title = t(d.videos?.length || d.hasMinutes === false ? 'pageTitle.meeting' : 'pageTitle.minutes',
+    { committee: d.committeeName })
   const date = titleDate(d.heldOn || d.heldAt)
   return clipTitle(date ? `${title}, ${date}` : title)
 })
@@ -161,6 +165,21 @@ const sections = computed(() => {
   }
   return out
 })
+
+// The votes read out in this sitting that the governing side was not one on (SPL-3),
+// by the speech their result is in.
+const splitsBySpeech = computed(() => {
+  const out = new Map()
+  for (const v of (splitsShown() && data.value?.splits) || []) {
+    if (!out.has(v.ord)) out.set(v.ord, [])
+    out.get(v.ord).push(v)
+  }
+  return out
+})
+function splitText(v) {
+  return t('splits.hint.committee',
+    { yes: v.yes, no: v.no, abstain: v.abstain, n: v.dissent })
+}
 
 // Paragraphs are stored as blank-line-separated text, which is what the PDF's
 // own indentation meant; splitting here keeps the markup out of the database.
@@ -530,6 +549,12 @@ watch(() => props.meetingId, () => {
           ↗ {{ $t('committees.minutesSource') }}
         </a>
       </p>
+      <p v-if="splitsBySpeech.size" class="small splitnote">
+        <SplitFlag section="committee" :period="data.period" />
+        <RouterLink v-for="[ord, votes] in splitsBySpeech" :key="ord" :to="{ hash: '#sp-' + ord, query: route.query }">
+          {{ $t('splits.toVote', { n: votes.length }, votes.length) }}
+        </RouterLink>
+      </p>
 
       <!-- A partly closed sitting publishes only its open points, so a reader
            counting speeches has to know they are not counting the meeting. -->
@@ -540,7 +565,8 @@ watch(() => props.meetingId, () => {
            absence of everything else: the reader came for the sitting, and
            "there is no record of this yet" is the page's main fact. -->
       <p v-if="recordingOnly" class="notice small">
-        {{ $t('committees.recordingOnly') }}
+        {{ $t(!data.reports.length ? 'committees.recordingOnly'
+          : hasVideos ? 'committees.recordingAndReports' : 'committees.reportsOnly') }}
       </p>
       <!-- The document was fetched but could not be read (a scan, a damaged
            file). Said plainly rather than shown as an empty sitting: "we could
@@ -603,6 +629,18 @@ watch(() => props.meetingId, () => {
                 </span>
               </li>
             </ol>
+          </section>
+
+          <!-- What the committee decided that day on the bills' amendments:
+               on a recent sitting the reports are filed weeks before the
+               jegyzőkönyv (BIZ-36). -->
+          <section v-if="data.reports && data.reports.length" class="card pad block">
+            <h2 class="wcloud-title">{{ $t('committeeReports.sittingTitle') }}</h2>
+            <ul class="report-list">
+              <li v-for="r in data.reports" :key="r.id">
+                <CommitteeReport :report="r" on="sitting" />
+              </li>
+            </ul>
           </section>
 
           <details v-if="hasParticipants" class="card pad block">
@@ -731,6 +769,10 @@ watch(() => props.meetingId, () => {
                     <ShareButton :title="speechShareTitle(s)" :url="speechUrl(s)"
                                  align="right" compact />
                   </div>
+                </div>
+                <div v-if="splitsBySpeech.has(s.ord)" class="splitnote small">
+                  <SplitFlag section="committee" :period="data.period" />
+                  <span v-for="(v, i) in splitsBySpeech.get(s.ord)" :key="i">{{ splitText(v) }}</span>
                 </div>
                 <!-- The speech's lines (see plainLines): spoken text, and the
                      stage directions and heckles lifted out of it in italics — a
@@ -910,6 +952,7 @@ watch(() => props.meetingId, () => {
    player is the page, so it leads the main column at a watchable size rather
    than sitting in the side column next to an empty one. */
 .session-body.player-leads { display: flex; flex-direction: column; margin-right: 0; }
+.session-body.player-leads .session-main { width: 100%; }
 .session-body.player-leads .session-toc { display: block; order: -1; margin-bottom: 1rem; }
 .session-body.player-leads .side-inner { position: static; max-height: none; }
 .session-body.player-leads .side-player { width: 100%; max-width: 760px; }
@@ -967,6 +1010,10 @@ watch(() => props.meetingId, () => {
   .top-rows { grid-template-columns: 1fr auto; column-gap: .5rem; }
   .top-row .bar-track { grid-column: 1 / -1; }
 }
+.report-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
+.report-list > li { padding: .8rem 0; border-top: 1px solid var(--line); }
+.report-list > li:first-child { padding-top: 0; border-top: 0; }
+.report-list > li:last-child { padding-bottom: 0; }
 .agenda-list { margin: 0; padding-left: 1.2rem; display: grid; gap: .5rem; }
 .agenda-list .atitle { overflow-wrap: anywhere; }
 .agenda-list .notes { display: block; }
@@ -1065,4 +1112,8 @@ watch(() => props.meetingId, () => {
 .day-nav-date { font-size: .92rem; color: var(--ink); }
 .methodology { margin-top: 1.5rem; }
 .methodology summary { cursor: pointer; font-weight: 600; color: var(--ink-soft); font-size: .85rem; }
+.splitnote { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .7rem; margin: .4rem 0; }
+/* At the speech itself: in line with its text. */
+.speech .splitnote { margin: 0; padding: .5rem 1rem .4rem calc(.7rem + 48px + .6rem); }
+@media (max-width: 560px) { .speech .splitnote { padding-left: .75rem; } }
 </style>

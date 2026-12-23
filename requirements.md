@@ -736,6 +736,58 @@ section — **Elemzések** — with its own entry in the top bar.
 > entry — checked by `analysisEnabled` for the card and the tab, and by the
 > router for the address — rather than a second list of routes somewhere.
 
+### Megosztott kormányoldal (SPL)
+
+An analysis of the section, and a mark on the pages its cases come from: where the
+governing side did not act as one. Three records show it, each in its own way.
+
+- **SPL-1 (MUST).** A page (`/analyses/government-splits`) lists the cases, **one
+  list per record**, because they do not show the same thing: committees turning
+  down an amendment the bill's own side backed (SPL-2), roll calls that divided a
+  governing group (SPL-3), and committee votes whose totals prove a division
+  (SPL-4). The governing side is the groups the committee registry marks as
+  governing; in a cycle it does not cover the page **says it does not know**
+  instead of showing empty lists. Likewise for the cycles whose reports are not
+  loaded, and for one whose first reading is still under way, where it says how
+  many of the reports filed it has read: "no such case" is claimed only of what was
+  read.
+- **SPL-2.** From the reports (BIZ-36): an amendment point the committee
+  **rejected although the Government agreed to it**, or although the bill's
+  submitter did and the bill is the governing side's own. On an opposition bill the
+  submitter's word says nothing about the governing side and does not count.
+- **SPL-3.** From the roll calls: a governing group of which **at least a tenth of
+  the votes, and at least five**, went off its most common answer. Unlike the
+  cross-voting figure of VOTE-9 this asks whether the group divided, not whether
+  its members obeyed, so a free vote counts. Quorum checks do not.
+- **SPL-4 (MUST).** From the committee minutes, which give a vote's three totals and
+  the attendance but never who voted how: a vote is listed only when the numbers
+  **force** it — more votes outside the winning answer than there were people in the
+  room who are not of the governing side — and for at least two votes, one being
+  within a clerk's error. Every doubt counts for the governing side being united:
+  a member of unknown group is one of the others, an opposition member who may have
+  stayed out is taken to have voted. A result that a ballot in the same speech does
+  not back, a corrected or repeated ballot, a total above the attendance, and the
+  committee's housekeeping (its rapporteur, stand-ins, order of the day) are left out.
+- **SPL-5 (MUST).** The same cases are **marked where they happened**: the bill and
+  its vote rows, the vote and its card in the list, the report and the point, the
+  sitting and the speech that announced the result. The mark links to the list, and
+  its words are the same everywhere.
+- **SPL-6 (MUST).** The page **names no member and gives no reason**, and says so. A
+  different vote can be a free vote, an abstention on an opposition proposal or a
+  wrong button; the committees' records do not even hold who cast it.
+- **SPL-7 (MUST).** The operator can **take the whole feature off the site** with
+  one setting (`PARLAMONITOR_SPLITS_UI=0`, on by default): the page and its
+  address, its card and tab in the section, its sitemap entry and share card, and
+  every mark of SPL-5. Nothing on the site then says it exists. The API keeps
+  answering, and switching it back is a restart.
+
+> **Built 2026-12-23**, computed when asked for (no tables, no reload): the
+> arithmetic is `app/splits.py`, the lists `GET /committees/splits` and
+> `GET /votes/splits`. On the data of that day cycle 43 has one report (the budget's,
+> T/950, two points), 8 committee votes in 4 sittings and 9 roll calls; cycles
+> 40, 41 and 42 have 52, 39 and 72 committee votes. The reports' list covers only
+> cycles whose reports are loaded, 43 for now (BIZ-36).
+
 ---
 
 ## 4F. Cross-cutting: The Home Page
@@ -2290,12 +2342,21 @@ to decide and the coming sitting).
     stays as filed.)
   - **Dated by finalisation**, not by the declared assets' date, and the entry
     says which date it shows. (The CSV had no assets' date. The XML does,
-    `vagyoniAllapotNapja`: it is kept in the registry as `assetsAsOf` but not
-    loaded or shown yet.)
+    `vagyoniAllapotNapja`: it decides which of somebody's declarations is the
+    current one, REP-19, but is not shown yet.)
   - **Matching a declaration to a person.** The snapshot names the filer and
-    their post but carries **no person id**, so this is the one place a person is
+    their post but carries **no person id**. For MPs and advocates the adatlap
+    does the join: it links each declaration by its page in the system, whose
+    address holds the declaration's id, so a declaration on somebody's adatlap is
+    theirs **whatever name it was filed under** (the system uses the full legal
+    name, "KARDOSNÉ GYURKÓ KATALIN" for Kardosné Gyurkó Kata). It is then listed
+    once, not once per source. An MP who came from the **European Parliament**, or
+    left for it, files there too, and no adatlap lists that one: it goes to the
+    person whose own declaration, joined by id, was filed under the same full
+    name. Everyone else, non-MP officials above all, has no
+    adatlap, so this is the one place a person is
     joined by name (cf. EXT-2), and a wrong match would attribute one person's
-    assets to another. A declaration is linked only when **exactly one** person
+    assets to another. Such a declaration is linked only when **exactly one** person
     fits by name (case and academic titles aside; *ifj.* is part of the name), by
     the kind of role the post names (an MP's seat; an advocate's seat; for an
     official "without an MP mandate", a government office and no seat on the
@@ -2335,7 +2396,9 @@ to decide and the coming sitting).
   - **The mandate is not counted twice.** An MP who lists the parliamentary
     mandate among their activities sees it marked as such, with a pointer to the
     official published fee above it.
-  - Only the **newest** declaration is read. An unpaid post with no amount is a
+  - Only the **newest** declaration is read, by the date of its assets: someone
+    changing posts files a closing and an opening one together, and which was
+    finalised last says nothing. An unpaid post with no amount is a
     membership, not an income: it is counted ("2 unpaid posts not listed"), not
     listed. A declaration whose public part lists no income says so.
   - It is declaration content, so it follows `ASSET_DECLARATION_DETAILS_ENABLED`.
@@ -2716,11 +2779,10 @@ reader actually brings to a bill page.
   > parse; 90% of the changed provisions come out exactly as njt has them when
   > computed from the egységes javaslat.
   >
-  > **Hidden on the site while under development (2026-10-19).** The UI is shown
-  > only where `PARLAMONITOR_LAW_CHANGES_UI=1` (default off): `/meta`'s
-  > `features.law_changes` is that switch *and* the data being there, and the bill
-  > page reads it strictly (not optimistically before /meta lands), so nothing
-  > flashes. Collection and the API are unaffected.
+  > **Shown wherever there is data (2026-12-23).** From 2026-10-19 the UI was
+  > hidden behind `PARLAMONITOR_LAW_CHANGES_UI` while under development; the
+  > switch is gone, and `/meta`'s `features.law_changes` says only whether the
+  > scraper's stage has produced anything.
   >
   > **The full law ✅ realized 2026-10-15.** Each change now carries its units as
   > they would read (`afterUnits`, omitted for an applier-built flat unit) and, if
@@ -3952,6 +4014,57 @@ this bill" is a question the corpus cannot answer at all.
   where the scope reaches past them (an "all cycles" profile, typically) the
   section **says which cycles it covers** rather than presenting a list that
   merely looks complete.
+
+### Reports on bills (BIZ-36)
+
+- **BIZ-36.** What a committee **decided on each amendment to a bill** is shown,
+  read out of the PDF reports it files with the bill (*Bizottsági jelentés
+  részletes vitáról* and the Törvényalkotási Bizottság's *Összegző jelentés*).
+  For every amendment point: whose it is, which provision it touches, whether the
+  committee supported it, kept it with changes, rejected it or threw it out as
+  breaching the House rules (which is no vote on its substance), what the proposer
+  and the Government said, and the text it would change as a diff. The report's
+  own statements come with it — the capacity the committee acted in, its opinion,
+  whether it proposed amendments itself, a minority opinion. The reports are the
+  only machine-readable trace of these decisions, and they are filed on the day
+  of the sitting or the next, weeks before its jegyzőkönyv.
+- **BIZ-37.** The same decisions are reachable **from the three things they
+  belong to**: the bill (one block per report, and the outcome on each
+  *módosító javaslat* in its own row), the committee (its reports, with how each
+  faction's amendments fared before it) and the sitting, which now also opens
+  where the reports are all it has left so far (extending BIZ-27). A report names its
+  sitting only by its day, so the two are joined on body and date.
+- **BIZ-38.** The pages **say what a decision is not**. A committee's support is
+  not adoption — the plenary votes on the amendments — and the reports give the
+  decision only, never how members voted, so no figure here is presented as
+  either. A point with several MPs' names counts once for each faction among
+  them, and committees' own amendments are left out of the faction tally.
+- **BIZ-39.** What could not be read is **said, not guessed**. Some reports are
+  scans: their decisions are read from the scan's text layer, a point whose
+  decision is illegible is shown as such, and their amendment text is not offered
+  as a diff, since the markup that tells an insertion from a deletion is lost.
+  Reports from before late 2016 follow no template; they are listed with a link
+  to the PDF and the number of decisions in them, without a point-by-point list.
+  Every report links to its original (LEGAL-1).
+- **BIZ-40.** Every point **leads back to its documents, and to its author**. It
+  links the amendment's own PDF and the report's, each opened on the page the point
+  is on (without the page where it is not known). An MP's amendment that a committee
+  backs goes on under the committee's name, in the amendment the committee files; the
+  MP is named beside it, with a link to their own. The House publishes no such link:
+  the point is taken to be the MP's when the same committee, in its report on the
+  debate, backed theirs on the same provision with the very same insertions and
+  deletions, or upheld it "with changes" (then said to have been in other words). A
+  point that meets neither test, or a scan with no text to compare, names nobody.
+
+> **Built 2026-12-22** and loaded for cycle 43 (289 reports, 1 628 points: 579
+> supported, 43 kept with changes, 1 004 rejected, 2 against the House rules; every
+> report joined to its bill and sitting, every MP submitter to a person). Scraper `committees/reports.py`
+> (parser) and `reports_scrape.py`, command `committee-reports`, and a sync pass
+> of at most 400 new reports. API `GET /committees/reports` and `/reports/{id}`.
+> BIZ-40 on 2026-12-23: 36 of the 684 points of committees' amendments go back to an
+> MP (the rest are nearly all the committees' own), worked out when asked for; 97% of
+> the amendment links have their page, from the BILL-16 reading.
+> Cycles 40–42 (~3 400 reports) are one manual run each and not fetched yet.
 
 ### Recordings (BIZ-16)
 

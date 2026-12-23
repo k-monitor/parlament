@@ -115,7 +115,8 @@ STATIC_PATHS: tuple[tuple[str, str | tuple[str, ...] | None], ...] = (
     # `_ROUTE_CARDS` in og.py).
     ("/analyses", ANALYSIS_MODULES),
     ("/analyses/faction-cohesion", "votes"),
-    ("/analyses/government-splits", "committees"),
+    # The governing side's divisions (SPL) — where the operator shows them.
+    ("/analyses/government-splits", "government_splits"),
     ("/analyses/questions", "bills"),
     ("/analyses/interjections", "interjections"),
     # Témák (TOPIC-9) — the CAP topic mix of the floor and of the irományok. Its
@@ -138,6 +139,8 @@ def static_enabled(module: str | tuple[str, ...] | None) -> bool:
         return True
     if module == "constituency_lookup":  # a capability, not a module (REP-10)
         return settings.evk_lookup and settings.module_enabled("representatives")
+    if module == "government_splits":    # the committees module's, with its own switch
+        return settings.splits_ui and settings.module_enabled("committees")
     if isinstance(module, tuple):
         return any(settings.module_enabled(m) for m in module)
     return settings.module_enabled(module)

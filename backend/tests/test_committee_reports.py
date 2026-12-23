@@ -10,6 +10,7 @@ import sqlite3
 import pytest
 
 from app import loader
+from app.modules.committees import reports
 from tests.test_og import og_client  # noqa: F401 — the share-card app
 
 
@@ -143,7 +144,9 @@ def test_one_report_point_by_point(client):
     out = _get(client, "reports/rep-1")
     assert out["opinion"] == ["Első bekezdés.", "Második bekezdés."]
     first, second = out["items"]
-    assert first["refs"] == [{"motion": "T/100/3", "point": "1"}]
+    assert first["refs"] == [{"motion": "T/100/3", "point": "1",
+                              "url": "https://www.parlament.hu/irom43/00100/00100-0003.pdf"}]
+    assert first["origins"] == []                                 # an MP's own point
     assert [(s["name"], s["personId"]) for s in first["sponsors"]] == [
         ("Dr. Kovács Béla", "k001"), ("Idegen Ödön", None)]       # nobody we hold (SCR-5)
     assert (first["committee"], first["presenter"], first["government"]) == (
@@ -156,6 +159,95 @@ def test_one_report_point_by_point(client):
     assert scanned["sponsors"][0] == {"name": "Költségvetési Bizottság", "personId": None,
                                       "committee": True, "committeeId": "biz-1", "faction": None}
     assert client.get("/api/v1/committees/reports/nope").status_code == 404
+
+
+def _with_the_committees_own(change=("hatvan", "supported"), **own):
+    """The registry with rep-1's committee having backed (or reworded) the MPs'
+    first point, and a summary report on the committee's own amendment."""
+    reg = _registry()
+    ins, code = change
+    first, second = reg["data"][0]["points"]
+    first["positions"]["committee"]["code"] = code
+    first.update(page=3)
+    reg["data"][1].update(scan=False, points=[{
+        **json.loads(json.dumps(first)), "n": "7", "page": 9, "refs": [["100/8", "1"]],
+        "submitters": [{"name": "Költségvetési Bizottság", "committee": True,
+                        "committeeId": "biz-1"}],
+        # The same words, broken into other lines.
+        "segments": [["eq", "a határidő\n"], ["del", "harminc "], ["ins", ins]],
+        "positions": {"committee": {"code": "rejected"}}, **own}])
+    return reg
+
+
+@pytest.mark.parametrize("own, names, changed", [
+    ({}, ["Dr. Kovács Béla", "Idegen Ödön"], False),
+    # Another provision, or another committee's amendment: not known to be theirs.
+    ({"target": "4. §"}, None, None),
+    ({"submitters": [{"name": "Másik Bizottság", "committee": True, "committeeId": "biz-9"}]},
+     None, None),
+    # Another change on the same provision counts only if the committee says it
+    # upheld the MPs' "with changes".
+    ({"change": ("ötven", "supported")}, None, None),
+    ({"change": ("ötven", "modified")}, ["Dr. Kovács Béla", "Idegen Ödön"], True),
+    # What they never backed did not become theirs, and a scan cannot be compared.
+    ({"change": ("hatvan", "rejected")}, None, None),
+    ({"segments": None}, None, None),
+])
+def test_a_committees_point_leads_back_to_the_mp(conn, own, names, changed):
+    loader.load_committee_reports(conn, _with_the_committees_own(**own))
+    [p] = reports.report_points(conn, "p.report_id = ?", ("rep-2",))
+    if names is None:
+        assert p["origins"] == []
+        return
+    [origin] = p["origins"]
+    assert [s["name"] for s in origin["sponsors"]] == names and origin["changed"] is changed
+    assert origin["sponsors"][0]["personId"] == "k001"
+    assert [r["motion"] for r in origin["refs"]] == ["T/100/3"]
+    # Whose the point is on paper stays what the report says.
+    assert [s["committeeId"] for s in p["sponsors"]] == ["biz-1"]
+
+
+def test_an_mp_is_named_once_for_a_point(conn):
+    """Though two committees judged theirs, and two of theirs went into it."""
+    reg = _with_the_committees_own()
+    again = json.loads(json.dumps(reg["data"][0]))
+    again.update(reportId="rep-1b", number="100/6", numberSort=100006, committeeId="biz-2")
+    reg["data"].append(again)
+    reg["data"][1]["points"][0]["submitters"].append(
+        {"name": "Másik Bizottság", "committee": True, "committeeId": "biz-2"})
+    loader.load_committee_reports(conn, reg)
+    [p] = reports.report_points(conn, "p.report_id = ?", ("rep-2",))
+    assert [len(o["refs"]) for o in p["origins"]] == [1]
+    reg = _with_the_committees_own(change=("ötven", "modified"))
+    reg["data"][0]["points"][1].update(target="2. §", submitters=reg["data"][0]["points"][0][
+        "submitters"], positions={"committee": {"code": "modified"}})
+    loader.load_committee_reports(conn, reg)
+    [p] = reports.report_points(conn, "p.report_id = ?", ("rep-2",))
+    assert [[r["point"] for r in o["refs"]] for o in p["origins"]] == [["1", "2"]]
+
+
+def test_a_point_opens_its_documents_on_its_page(conn):
+    loader.load_committee_reports(conn, _with_the_committees_own())
+    pdf = "https://www.parlament.hu/irom43/00100/00100-0008.pdf"
+    conn.execute("INSERT INTO bill_motion(bill_id, bill_number, text_url) "
+                 "VALUES ('bill-uuid-1', '100/8', ?)", (pdf,))
+
+    def point():
+        [p] = reports.report_points(conn, "p.report_id = ?", ("rep-2",))
+        return p
+    assert point()["url"] == "https://x/9.pdf#page=9"
+    assert point()["refs"][0]["url"] == pdf                       # its page not known yet
+    loader.load_law_changes(conn, {"meta": {"cycle": 43}, "data": [{
+        "billId": "bill-uuid-1", "amendments": [{
+            "number": "100/8", "type": "Módosító javaslat", "url": pdf,
+            "points": [{"n": "1", "target": "2. §", "page": 4, "segments": []}]}]}]})
+    assert point()["refs"][0]["url"] == pdf + "#page=4"
+    # A DB loaded before the pages were kept, and one before the amendments.
+    conn.execute("ALTER TABLE committee_report_point DROP COLUMN page")
+    conn.execute("DROP TABLE amendment_point")
+    assert point()["url"] == "https://x/9.pdf" and point()["refs"][0]["url"] == pdf
+    loader.load_committee_reports(conn, _with_the_committees_own())
+    assert point()["url"] == "https://x/9.pdf#page=9"
 
 
 def test_a_sitting_opens_on_its_reports_alone(client):

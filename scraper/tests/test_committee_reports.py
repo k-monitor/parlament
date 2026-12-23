@@ -237,7 +237,8 @@ def test_a_point_split_by_page_breaks():
     """The submitters run over one page's foot, the text over another's, and the
     decision's rows stand on the page after their lead-in."""
     r = parse(
-        page("Háttéranyagpont sorszáma: 91.", "Benyújtó: Dr. Bóka János (Fidesz), Balla György"),
+        page("Háttéranyagpont sorszáma: 91.", "Benyújtó: Dr. Bóka János (Fidesz), Balla György",
+             number=0),
         page("(Fidesz), Molnárné Dr. Lezsák Anna (Fidesz)", "Módosítópont: T/950/162/1.",
              "Törvényjavaslat érintett rendelkezése: 1. melléklet XVI. Fejezet 10. Cím 1. Alcím",
              "2. Jogcímcsoport új 3. Jogcím", "Módosítás jellege: kiegészítés", None, None,
@@ -249,6 +250,7 @@ def test_a_point_split_by_page_breaks():
     assert [s["name"] for s in p["submitters"]] == [
         "Dr. Bóka János", "Balla György", "Molnárné Dr. Lezsák Anna"]
     assert p["target"].endswith("1. Alcím 2. Jogcímcsoport új 3. Jogcím")
+    assert p["page"] == 1                                  # where it starts, from 1
     assert p["segments"][0][0] == "ins" and "Másik sor" in p["segments"][-1][1]
     assert p["positions"] == {"committee": {"code": "supported"},
                               "presenter": {"code": "agrees"}}

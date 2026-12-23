@@ -1389,12 +1389,16 @@ export default {
     pointsHint: 'The committee decides on every point of an amendment separately. The '
       + '“submitter” is whoever tabled the bill or speaks for them; the “Government” is the '
       + 'Government\'s representative at the sitting. An amendment the committee finds to be '
-      + 'against the House rules is not judged on its substance.',
+      + 'against the House rules is not judged on its substance. Where a committee took an '
+      + 'MP\'s amendment over into its own, “originally tabled by” says whose it was.',
     filter: 'Filter by the committee\'s decision',
     showAll: 'All {n} points',
     showAllReports: 'All {n} reports',
     pointCount: 'Amendment points: {n}',
     pointNo: 'Point {n}',
+    motionPdf: 'Amendment (PDF)',
+    origin: 'Originally tabled by',
+    originChanged: 'Originally tabled, in other words, by',
     noTarget: 'Provision not named',
     showText: 'Text of the amendment',
     hideText: 'Hide the text',

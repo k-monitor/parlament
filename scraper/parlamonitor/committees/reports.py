@@ -56,7 +56,7 @@ REPORT_TYPES = {
 
 # Bumped when the parser's output changes, so every report is re-read from its
 # cached extraction on the next pass.
-PARSER_VERSION = 2
+PARSER_VERSION = 3
 
 
 def report_kind(motion_type: str | None) -> str | None:
@@ -500,7 +500,8 @@ def parse(lines: list[dict]) -> dict:
     for i, at in enumerate(points_at):
         end = points_at[i + 1] if i + 1 < len(points_at) else len(main)
         n = _after_label(main[at]["text"], _POINT_LABEL)
-        points.append(_parse_point(re.sub(r"[\s.]+", "", n), main[at + 1:end], scan=scan))
+        point = _parse_point(re.sub(r"[\s.]+", "", n), main[at + 1:end], scan=scan)
+        points.append({**point, "page": main[at]["page"] + 1})
     decided = sum(1 for r in main if (_position(r["text"]) or ("",))[0] == "committee")
     out = {
         **cover, **prose,

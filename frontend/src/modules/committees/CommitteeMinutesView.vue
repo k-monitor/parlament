@@ -37,6 +37,7 @@ import SpeakerLink from '../../components/SpeakerLink.vue'
 import ShareButton from '../../components/ShareButton.vue'
 import HelpTip from '../../components/HelpTip.vue'
 import SplitFlag from '../../components/SplitFlag.vue'
+import { splitsShown } from '../../lib/splits.js'
 import CommitteeReport from '../../components/CommitteeReport.vue'
 import { clipTitle, titleDate, usePageTitle } from '../../lib/pageTitle.js'
 
@@ -169,7 +170,7 @@ const sections = computed(() => {
 // by the speech their result is in.
 const splitsBySpeech = computed(() => {
   const out = new Map()
-  for (const v of data.value?.splits || []) {
+  for (const v of (splitsShown() && data.value?.splits) || []) {
     if (!out.has(v.ord)) out.set(v.ord, [])
     out.get(v.ord).push(v)
   }
@@ -548,7 +549,7 @@ watch(() => props.meetingId, () => {
           ↗ {{ $t('committees.minutesSource') }}
         </a>
       </p>
-      <p v-if="data.splits?.length" class="small splitnote">
+      <p v-if="splitsBySpeech.size" class="small splitnote">
         <SplitFlag section="committee" :period="data.period" />
         <RouterLink v-for="[ord, votes] in splitsBySpeech" :key="ord" :to="{ hash: '#sp-' + ord, query: route.query }">
           {{ $t('splits.toVote', { n: votes.length }, votes.length) }}

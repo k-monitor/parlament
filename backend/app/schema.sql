@@ -583,6 +583,7 @@ CREATE TABLE amendment_point (          -- one módosítópont, as diff segments
     target        TEXT,                 -- "2. § (2) bekezdés - Szkt. 26. § (4a) bekezdés"
     kind          TEXT,                 -- "módosítás" / "kiegészítés" / "elhagyás"
     segments_json TEXT,                 -- [[op, text], …], op eq|ins|del
+    page          INTEGER,              -- the PDF's page it starts on, from 1
     PRIMARY KEY (amendment_id, ord)
 );
 
@@ -1056,7 +1057,8 @@ CREATE TABLE committee_report_point (    -- one amendment point judged
     other_json     TEXT,                 -- {who: words} of the 'other' ones
     segments_json  TEXT,                 -- [[op, text], …], op eq|ins|del; NULL for a scan
     notes_json     TEXT,                 -- the notes printed under it
-    related_json   TEXT                  -- the points it hangs together with
+    related_json   TEXT,                 -- the points it hangs together with
+    page           INTEGER               -- the PDF's page it starts on, from 1
 );
 CREATE INDEX idx_committee_report_point_report ON committee_report_point(report_id, ord);
 

@@ -1539,12 +1539,17 @@ export default {
     points: 'Módosítópontok',
     pointsHint: 'A módosító javaslat minden pontjáról külön dönt a bizottság. Az „előterjesztő” '
       + 'a törvényjavaslat benyújtója vagy képviselője, a „Kormány” a Kormány jelen lévő képviselője. '
-      + 'Amelyik módosítást a bizottság a Házszabálynak nem megfelelőnek találja, arról tartalmilag nem dönt.',
+      + 'Amelyik módosítást a bizottság a Házszabálynak nem megfelelőnek találja, arról tartalmilag nem dönt. '
+      + 'Ha egy bizottság egy képviselő módosítását átvette a sajátjába, az „eredetileg benyújtotta” sor '
+      + 'mutatja, kié volt.',
     filter: 'Szűrés a bizottság döntése szerint',
     showAll: 'Mind a(z) {n} pont',
     showAllReports: 'Mind a(z) {n} jelentés',
     pointCount: '{n} módosítópont',
     pointNo: '{n}. pont',
+    motionPdf: 'Módosító javaslat (PDF)',
+    origin: 'Eredetileg benyújtotta',
+    originChanged: 'Eredetileg, más szöveggel benyújtotta',
     noTarget: 'Meg nem nevezett rendelkezés',
     showText: 'A módosítás szövege',
     hideText: 'Szöveg elrejtése',

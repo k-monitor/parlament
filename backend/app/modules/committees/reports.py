@@ -12,6 +12,7 @@ a committee refresh nor a bills reload touches these rows.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from typing import List, Optional
 
@@ -60,6 +61,11 @@ def _bool(value):
 
 def _marks(items) -> str:
     return ",".join("?" * len(items))
+
+
+def _at_page(url: str | None, page: int | None) -> str | None:
+    """A PDF's address, opening on that page where it is known."""
+    return f"{url}#page={page}" if url and page else url
 
 
 def _heads(db: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[dict]:
@@ -114,8 +120,8 @@ def _heads(db: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[dict]:
             "noPosition": bool(r["no_position"]),
             "hasOpinion": bool(r["opinion"]),
             "minority": bool(r["minority"]),
-            "minorityUrl": (f"{r['url']}#page={r['minority_page']}"
-                            if r["url"] and r["minority_page"] else None),
+            "minorityUrl": (_at_page(r["url"], r["minority_page"])
+                            if r["minority_page"] else None),
             "scan": bool(r["scan"]), "unread": r["unread"] or 0, "error": r["error"],
             "points": sum(counts.values()),
             **{v: counts.get(v, 0) for v in VERDICTS},
@@ -186,24 +192,75 @@ def _faction_tally(db: sqlite3.Connection, where: str, params: list) -> list[dic
     return sorted(out.values(), key=lambda x: (-x["points"], x["faction"]["label"]))
 
 
-def report_points(db: sqlite3.Connection, where: str, params: tuple) -> list[dict]:
-    """The amendment points matching a condition on `p` (the point) and `r` (its
-    report), whole: who tabled each, what it changes and who said what to it."""
-    rows = db.execute(f"""
-        SELECT p.*, {SPLIT_POINT_SQL} AS split FROM committee_report_point p
-          JOIN committee_report r ON r.id = p.report_id
-         WHERE {where} ORDER BY r.number_sort, p.report_id, p.ord""", params).fetchall()
-    # Ids from the DB itself, so they are inlined: a report can hold a thousand.
-    mine = "(" + ",".join(str(int(p["id"])) for p in rows) + ")"
-    refs: dict[int, list] = {}
-    for r in db.execute(f"SELECT * FROM committee_report_point_ref WHERE point_id IN {mine} "
-                        "ORDER BY point_id, ord"):
-        refs.setdefault(r["point_id"], []).append(
-            {"motion": r["motion_number"], "point": r["motion_point"]})
+def _motion_urls(db: sqlite3.Connection, bill_ids: list[str]):
+    """The PDFs of the bills' motions: a lookup from bill, motion number and point
+    to the document's address, on the point's own page where the amendments' own
+    reading (BILL-16) knows it."""
+    docs = {(m["bill_id"], m["bill_number"]): m["text_url"] for m in db.execute(
+        f"SELECT bill_id, bill_number, text_url FROM bill_motion "
+        f"WHERE bill_id IN ({_marks(bill_ids)})", bill_ids)}
+    try:
+        pages = {(a["bill_id"], a["motion_number"], a["point"]): a["page"] for a in db.execute(
+            f"""SELECT d.bill_id, d.motion_number, p.point, p.page FROM amendment_doc d
+                  JOIN amendment_point p ON p.amendment_id = d.id
+                 WHERE d.bill_id IN ({_marks(bill_ids)})""", bill_ids)}
+    except sqlite3.OperationalError:            # a DB from before them (EXT-6)
+        pages = {}
+    return lambda bill, motion, point: _at_page(docs.get((bill, motion)),
+                                                pages.get((bill, motion, point)))
+
+
+def _changes(segments_json: str | None) -> list | None:
+    """What a point inserts and deletes, spacing apart; None where its text could
+    not be read (a scan)."""
+    out = [[op, re.sub(r"\s+", "", text)] for op, text in json.loads(segments_json or "[]")
+           if op != "eq" and text.strip()]
+    return out or None
+
+
+def _origins(db: sqlite3.Connection, rows: list[sqlite3.Row],
+             filers: dict[int, set]) -> dict[int, list[tuple[int, bool]]]:
+    """The MPs' points that a committee's own point came from, by its id:
+    `(their point's id, whether the committee reworded it)`.
+
+    A committee that backs an MP's amendment takes it over into the one it files
+    to close the debate, and from there on it goes under the committee's name. Its
+    report on the debate still has both: the MP's point and that the committee
+    backed it. So a point of a committee's amendment is an MP's when the same
+    committee backed theirs on the same provision with the very same change — or,
+    failing that, upheld theirs "with changes". `filers` is the committees behind
+    each point."""
+    bills = sorted({p["bill_id"] for p in rows if filers.get(p["id"])})
+    if not bills:
+        return {}
+    backed: dict[tuple, list] = {}
+    for q in db.execute(f"""
+            SELECT p.id, p.target, p.segments_json, p.committee_position AS code,
+                   r.bill_id, r.committee_id
+              FROM committee_report r JOIN committee_report_point p ON p.report_id = r.id
+             WHERE r.bill_id IN ({_marks(bills)}) AND r.kind = 'debate'
+               AND p.committee_position IN ('supported', 'modified') AND p.target IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM committee_report_point_sponsor s
+                                WHERE s.point_id = p.id AND s.is_committee = 1)
+             ORDER BY r.number_sort, p.ord""", bills):
+        backed.setdefault((q["bill_id"], q["target"]), []).append(q)
+    out: dict[int, list] = {}
+    for p in rows:
+        theirs = [q for q in backed.get((p["bill_id"], p["target"]), [])
+                  if q["committee_id"] in filers.get(p["id"], ())]
+        change = _changes(p["segments_json"]) if theirs else None
+        if not change:
+            continue
+        same = [(q["id"], False) for q in theirs if _changes(q["segments_json"]) == change]
+        out[p["id"]] = same or [(q["id"], True) for q in theirs if q["code"] == "modified"]
+    return out
+
+
+def _point_sponsors(db: sqlite3.Connection, ids: str) -> dict[int, list]:
     colors = _faction_colors(db)
     sponsors: dict[int, list] = {}
     for s in db.execute(f"SELECT * FROM committee_report_point_sponsor "
-                        f"WHERE point_id IN {mine} ORDER BY point_id, ord"):
+                        f"WHERE point_id IN {ids} ORDER BY point_id, ord"):
         faction = s["faction"]
         sponsors.setdefault(s["point_id"], []).append({
             "name": s["name"], "personId": s["person_id"],
@@ -211,14 +268,67 @@ def report_points(db: sqlite3.Connection, where: str, params: tuple) -> list[dic
             "faction": (colors.get(faction.casefold())
                         or {"id": None, "label": faction, "color": None}) if faction else None,
         })
+    return sponsors
+
+
+def _inlined(ids) -> str:
+    """Point ids as an SQL list. They are the DB's own integers, and a report can
+    hold a thousand — more than a statement may bind."""
+    return "(" + ",".join(str(int(i)) for i in ids) + ")"
+
+
+def report_points(db: sqlite3.Connection, where: str, params: tuple) -> list[dict]:
+    """The amendment points matching a condition on `p` (the point) and `r` (its
+    report), whole: who tabled each, what it changes and who said what to it, with
+    the way back to the documents and, for a committee's point, to the MPs whose
+    idea it was."""
+    rows = db.execute(f"""
+        SELECT p.*, r.bill_id, r.url, {SPLIT_POINT_SQL} AS split FROM committee_report_point p
+          JOIN committee_report r ON r.id = p.report_id
+         WHERE {where} ORDER BY r.number_sort, p.report_id, p.ord""", params).fetchall()
+    if not rows:
+        return []
+    sponsors = _point_sponsors(db, _inlined(p["id"] for p in rows))
+    origins = _origins(db, rows, {
+        point: {s["committeeId"] for s in who if s["committeeId"]}
+        for point, who in sponsors.items()})
+    theirs = {q for found in origins.values() for q, _ in found}
+    sponsors.update(_point_sponsors(db, _inlined(theirs)))
+    url_of = _motion_urls(db, sorted({p["bill_id"] for p in rows}))
+    refs: dict[int, list] = {}
+    for r in db.execute(f"""
+            SELECT f.*, r.bill_id FROM committee_report_point_ref f
+              JOIN committee_report_point p ON p.id = f.point_id
+              JOIN committee_report r ON r.id = p.report_id
+             WHERE f.point_id IN {_inlined(theirs.union(p["id"] for p in rows))}
+             ORDER BY f.point_id, f.ord"""):
+        refs.setdefault(r["point_id"], []).append({
+            "motion": r["motion_number"], "point": r["motion_point"],
+            "url": url_of(r["bill_id"], r["motion_number"], r["motion_point"])})
 
     def loads(value, default):
         return json.loads(value) if value else default
 
+    def came_from(point_id):
+        """One entry per submitter: their point is in the report of each committee
+        that judged it, and two of their points may have been drawn into one."""
+        out: list[dict] = []
+        for q, changed in origins.get(point_id, []):
+            who = sponsors.get(q, [])
+            entry = next((o for o in out if o["sponsors"] == who), None)
+            if entry is None:
+                entry = {"refs": [], "sponsors": who, "changed": changed}
+                out.append(entry)
+            entry["refs"] += [r for r in refs.get(q, []) if r not in entry["refs"]]
+        return out
+
     return [{
         "reportId": p["report_id"],
         "ord": p["ord"], "point": p["point"], "target": p["target"], "kind": p["kind"],
+        # The column is newer than the table (EXT-6).
+        "url": _at_page(p["url"], p["page"] if "page" in p.keys() else None),
         "refs": refs.get(p["id"], []), "sponsors": sponsors.get(p["id"], []),
+        "origins": came_from(p["id"]),
         "committee": p["committee_position"], "presenter": p["presenter_position"],
         "government": p["government_position"], "words": loads(p["other_json"], {}),
         "segments": loads(p["segments_json"], None),
@@ -347,7 +457,11 @@ def get_report(report_id: str, db: sqlite3.Connection = Depends(get_db)):
     """One committee report whole: its cover, the committee's opinion, and every
     amendment point with who tabled it, what it changes (`segments`, null for a
     scanned report) and what the committee, the bill's submitter and the
-    Government said to it. A position the report does not have is null."""
+    Government said to it. A position the report does not have is null.
+
+    `url` opens the report's PDF on the point's page, a `refs` entry's `url` the
+    amendment's own PDF. `origins`, for a point of a committee's amendment, are the
+    MPs' points it was taken over from (`changed`: reworded by the committee)."""
     row = db.execute(f"{_SELECT} WHERE r.id = ?", (report_id,)).fetchone() \
         if tables_present(db) else None
     if not row or not period_in_scope(row["period_number"]):

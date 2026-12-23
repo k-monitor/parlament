@@ -8,7 +8,7 @@ import { ref, reactive, computed, watch, onMounted, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { api } from '../../api.js'
-import { store, loadMeta } from '../../store.js'
+import { store } from '../../store.js'
 import { formatDate, formatDateLocal, formatDateTime, isWithdrawn } from '../../format.js'
 import StateBlock from '../../components/StateBlock.vue'
 import FactionBadge from '../../components/FactionBadge.vue'
@@ -17,7 +17,7 @@ import HlsPlayer from '../../components/HlsPlayer.vue'
 import ShareButton from '../../components/ShareButton.vue'
 import TopicBadge from '../../components/TopicBadge.vue'
 import SplitFlag from '../../components/SplitFlag.vue'
-import { splitHint } from '../../lib/splits.js'
+import { splitHint, splitsShown } from '../../lib/splits.js'
 import HelpTip from '../../components/HelpTip.vue'
 import LawChanges from './LawChanges.vue'
 import BillEvolution from './BillEvolution.vue'
@@ -71,13 +71,8 @@ function toggleAmend(i) { amendOpen[i] = !amendOpen[i] }
 // What the bill changes (BILL-14/15). The bill carries only the counts
 // (`law_changes`); the diffs come from their own request once the bill is in,
 // so the rest of the page never waits for them.
-//
-// Still under development, so the server decides whether it is shown at all
-// (PARLAMONITOR_LAW_CHANGES_UI) and this asks /meta *strictly* — not the
-// optimistic `featureEnabled`, which reads "on" until /meta lands and would let
-// a hidden feature flash onto the page of a reader who arrived on a bill.
 const changes = ref(null)
-const showChanges = computed(() => store.meta?.features?.law_changes === true)
+const showChanges = computed(() => store.featureEnabled('law_changes'))
 const hasLawChanges = computed(() => {
   const c = changes.value
   return !!(c && c.available && (c.laws?.length || c.unresolved?.length))
@@ -228,13 +223,12 @@ async function load() {
       .then((res) => { if (seq === loadSeq) reports.value = res })
       .catch(() => { /* the section stays away; the page is complete without it */ })
   }
-  if (seq === loadSeq && showCommittees.value
+  if (seq === loadSeq && showCommittees.value && splitsShown()
       && (bill.value?.motions?.length || bill.value?.committee_events?.length)) {
     api.committeeSplits({ bill_id: props.id })
       .then((res) => { if (seq === loadSeq) splits.value = res })
       .catch(() => { /* no mark, nothing else */ })
   }
-  if (seq === loadSeq && bill.value?.law_changes) await loadMeta().catch(() => {})
   if (seq === loadSeq && bill.value?.law_changes && showChanges.value) {
     try {
       const res = await api.billChanges(props.id)

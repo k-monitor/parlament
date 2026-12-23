@@ -446,6 +446,15 @@ def _published_time(value: str | None) -> list[tuple[str, str]]:
     return [("article:published_time", value)] if value else []
 
 
+def _switched_off(route: str) -> bool:
+    """A browse page this deployment does not serve: its module is not mounted
+    (EXT-6), or the feature is switched off. The SPA shows its 404 view there, so
+    the address must neither introduce the page nor be indexed."""
+    from .seo import STATIC_PATHS, static_enabled
+    paths = dict(STATIC_PATHS)
+    return route in paths and not static_enabled(paths[route])
+
+
 def _is_known_path(path: str) -> bool:
     return (path in ("", "/") or path in _ROUTE_CARDS
             or path.startswith(_KNOWN_PREFIXES))
@@ -520,11 +529,14 @@ def plain(request: Request, *, status_code: int = 200,
     site serves renders the SPA's 404 view and is marked accordingly."""
     path = request.url.path or "/"
     route = path.rstrip("/") or "/"
-    title, description = _ROUTE_CARDS.get(
-        route, (_HOME_TITLE if route == "/" else _DEFAULT_TITLE, _DEFAULT_DESC))
+    if _switched_off(route):
+        title, description, noindex = _DEFAULT_TITLE, _DEFAULT_DESC, True
+    else:
+        title, description = _ROUTE_CARDS.get(
+            route, (_HOME_TITLE if route == "/" else _DEFAULT_TITLE, _DEFAULT_DESC))
     if noindex is None:
         noindex = not _should_index(route)
-    return render(request, title=_ROUTE_TITLES.get(route, title),
+    return render(request, title=title if noindex else _ROUTE_TITLES.get(route, title),
                   description=description, url_path=path, og_type="website",
                   jsonld=_site_jsonld(request) if path == "/" else None,
                   # What the page is, the first screenful of what it lists, and

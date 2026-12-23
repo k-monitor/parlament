@@ -233,6 +233,17 @@ def test_the_constituency_lookup_is_advertised_only_where_it_is_on(
     assert url not in _locs(seo_client.get("/sitemap-core-1.xml").text)
 
 
+def test_the_governing_sides_splits_are_advertised_only_where_shown(
+        seo_client, monkeypatch):
+    path = "/analyses/government-splits"
+    assert path in seo_client.get("/sitemap-core-1.xml").text
+    assert path in seo_client.get("/llms.txt").text
+    monkeypatch.setattr(seo.settings, "splits_ui", False)
+    monkeypatch.setattr(seo, "_cache", {})      # a restart, which the setting takes
+    assert path not in seo_client.get("/sitemap-core-1.xml").text
+    assert path not in seo_client.get("/llms.txt").text
+
+
 def test_thin_speeches_are_left_out_of_the_sitemap(seo_client):
     """At the production threshold the fixture's two-sentence speech doesn't
     make the cut — and the section that holds nothing still resolves rather

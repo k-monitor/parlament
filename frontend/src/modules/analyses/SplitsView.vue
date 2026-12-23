@@ -166,7 +166,7 @@ watch(() => route.hash, reveal)
                 </template>
               </p>
               <ol class="points">
-                <ReportPoint v-for="p in r.items" :key="p.ord" :point="p" :scan="r.scan" open unflagged />
+                <ReportPoint v-for="p in r.items" :key="p.ord" :point="p" :scan="r.scan" unflagged />
               </ol>
             </li>
           </template>

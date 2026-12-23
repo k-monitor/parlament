@@ -41,6 +41,9 @@ export const ANALYSES = [
     key: 'splits',
     route: 'splits',
     module: 'committees',
+    // Not a matter of data: the operator can take it off the site, marks included
+    // (PARLAMONITOR_SPLITS_UI, lib/splits.js).
+    feature: 'government_splits',
     // One line parting into two.
     icon: ['M12 21v-7', 'M12 14 5 6.5', 'm12 14 7-7.5', 'M4.5 11V6h5', 'M19.5 11V6h-5'],
   },

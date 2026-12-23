@@ -1021,7 +1021,8 @@ _LAW_CHANGE_ADDED_COLUMNS = (("law_change", "after_units", "TEXT"),
                              ("law_change", "anchor", "TEXT"),
                              ("bill_evolution", "provision_from", "TEXT"),
                              ("law_change_law", "includes_json", "TEXT"),
-                             ("law_change", "before_units", "TEXT"))
+                             ("law_change", "before_units", "TEXT"),
+                             ("amendment_point", "page", "INTEGER"))
 
 
 def _ensure_law_change_tables(conn: sqlite3.Connection) -> None:
@@ -1123,9 +1124,9 @@ def load_law_changes(conn: sqlite3.Connection, registry: dict) -> int:
                  1 if a.get("scan") else 0, 1 if a.get("marked") else 0, a.get("error")))
             conn.executemany(
                 """INSERT INTO amendment_point(amendment_id, ord, point, target, kind,
-                       segments_json) VALUES (?,?,?,?,?,?)""",
+                       segments_json, page) VALUES (?,?,?,?,?,?,?)""",
                 [(cur.lastrowid, j, p.get("n"), p.get("target"), p.get("kind"),
-                  json.dumps(p.get("segments") or [], ensure_ascii=False))
+                  json.dumps(p.get("segments") or [], ensure_ascii=False), p.get("page"))
                  for j, p in enumerate(a.get("points") or [])])
     conn.commit()
     logger.info("Loaded law changes for %d bills (cycle %s)", n, period)
@@ -1962,6 +1963,9 @@ def _ensure_committee_report_tables(conn: sqlite3.Connection) -> None:
     """Create the report tables (BIZ-36) on a DB built before them, from
     schema.sql's own block, so the two cannot drift."""
     if _table_exists(conn, "committee_report_point_sponsor"):
+        if "page" not in {r[1] for r in conn.execute(
+                "PRAGMA table_info(committee_report_point)")}:
+            conn.execute("ALTER TABLE committee_report_point ADD COLUMN page INTEGER")
         return
     schema = SCHEMA_PATH.read_text(encoding="utf-8")
     block = schema[schema.index("CREATE TABLE committee_report ("):
@@ -2021,13 +2025,14 @@ def load_committee_reports(conn: sqlite3.Connection, registry: dict) -> int:
                 """INSERT INTO committee_report_point(report_id, period_number, ord,
                        point, target, kind, committee_position, presenter_position,
                        government_position, other_json, segments_json, notes_json,
-                       related_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       related_json, page) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (rid, period, i, p.get("n"), p.get("target"), p.get("kind"),
                  (pos.get("committee") or {}).get("code"),
                  (pos.get("presenter") or {}).get("code"),
                  (pos.get("government") or {}).get("code"),
                  _json_or_none(said), _json_or_none(p.get("segments")),
-                 _json_or_none(p.get("notes")), _json_or_none(p.get("related"))))
+                 _json_or_none(p.get("notes")), _json_or_none(p.get("related")),
+                 p.get("page")))
             pid = cur.lastrowid
             conn.executemany(
                 "INSERT INTO committee_report_point_ref(point_id, period_number, ord, "

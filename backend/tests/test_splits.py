@@ -9,6 +9,7 @@ import sqlite3
 import pytest
 
 from app import splits
+from app.config import Settings, settings
 from app.vote_stats import PRESENCE_CHECK_MODE
 from tests.conftest import _committee_minutes_registry, _votes_registry
 from tests.test_committee_reports import _registry as _reports_registry
@@ -282,3 +283,24 @@ def test_the_pages_carry_the_mark(client):
 
 def test_a_sitting_without_minutes_has_the_same_shape(client):
     assert _get(client, "committees/meetings/ules-3/minutes")["splits"] == []
+
+
+# --- the operator's switch (SPL-7) -------------------------------------------------
+
+def test_the_feature_can_be_taken_off_the_site(client, monkeypatch):
+    """The SPA is told to hide it; the lists behind it keep answering."""
+    assert _get(client, "meta")["features"]["government_splits"] is True
+    monkeypatch.setattr(settings, "splits_ui", False)
+    assert _get(client, "meta")["features"]["government_splits"] is False
+    assert _get(client, "committees/splits")["reports"]
+    assert _get(client, "votes/splits")["votes"]
+
+
+@pytest.mark.parametrize("value, shown", [
+    (None, True), ("", True), ("1", True), ("0", False), ("off", False), ("False", False)])
+def test_the_switch_is_on_unless_turned_off(monkeypatch, value, shown):
+    if value is None:
+        monkeypatch.delenv("PARLAMONITOR_SPLITS_UI", raising=False)
+    else:
+        monkeypatch.setenv("PARLAMONITOR_SPLITS_UI", value)
+    assert Settings().splits_ui is shown

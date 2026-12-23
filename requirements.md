@@ -775,6 +775,11 @@ governing side did not act as one. Three records show it, each in its own way.
 - **SPL-6 (MUST).** The page **names no member and gives no reason**, and says so. A
   different vote can be a free vote, an abstention on an opposition proposal or a
   wrong button; the committees' records do not even hold who cast it.
+- **SPL-7 (MUST).** The operator can **take the whole feature off the site** with
+  one setting (`PARLAMONITOR_SPLITS_UI=0`, on by default): the page and its
+  address, its card and tab in the section, its sitemap entry and share card, and
+  every mark of SPL-5. Nothing on the site then says it exists. The API keeps
+  answering, and switching it back is a restart.
 
 > **Built 2026-12-23**, computed when asked for (no tables, no reload): the
 > arithmetic is `app/splits.py`, the lists `GET /committees/splits` and
@@ -2774,11 +2779,10 @@ reader actually brings to a bill page.
   > parse; 90% of the changed provisions come out exactly as njt has them when
   > computed from the egységes javaslat.
   >
-  > **Hidden on the site while under development (2026-10-19).** The UI is shown
-  > only where `PARLAMONITOR_LAW_CHANGES_UI=1` (default off): `/meta`'s
-  > `features.law_changes` is that switch *and* the data being there, and the bill
-  > page reads it strictly (not optimistically before /meta lands), so nothing
-  > flashes. Collection and the API are unaffected.
+  > **Shown wherever there is data (2026-12-23).** From 2026-10-19 the UI was
+  > hidden behind `PARLAMONITOR_LAW_CHANGES_UI` while under development; the
+  > switch is gone, and `/meta`'s `features.law_changes` says only whether the
+  > scraper's stage has produced anything.
   >
   > **The full law ✅ realized 2026-10-15.** Each change now carries its units as
   > they would read (`afterUnits`, omitted for an applier-built flat unit) and, if
@@ -4042,12 +4046,24 @@ this bill" is a question the corpus cannot answer at all.
   Reports from before late 2016 follow no template; they are listed with a link
   to the PDF and the number of decisions in them, without a point-by-point list.
   Every report links to its original (LEGAL-1).
+- **BIZ-40.** Every point **leads back to its documents, and to its author**. It
+  links the amendment's own PDF and the report's, each opened on the page the point
+  is on (without the page where it is not known). An MP's amendment that a committee
+  backs goes on under the committee's name, in the amendment the committee files; the
+  MP is named beside it, with a link to their own. The House publishes no such link:
+  the point is taken to be the MP's when the same committee, in its report on the
+  debate, backed theirs on the same provision with the very same insertions and
+  deletions, or upheld it "with changes" (then said to have been in other words). A
+  point that meets neither test, or a scan with no text to compare, names nobody.
 
 > **Built 2026-12-22** and loaded for cycle 43 (289 reports, 1 628 points: 579
 > supported, 43 kept with changes, 1 004 rejected, 2 against the House rules; every
 > report joined to its bill and sitting, every MP submitter to a person). Scraper `committees/reports.py`
 > (parser) and `reports_scrape.py`, command `committee-reports`, and a sync pass
 > of at most 400 new reports. API `GET /committees/reports` and `/reports/{id}`.
+> BIZ-40 on 2026-12-23: 36 of the 684 points of committees' amendments go back to an
+> MP (the rest are nearly all the committees' own), worked out when asked for; 97% of
+> the amendment links have their page, from the BILL-16 reading.
 > Cycles 40–42 (~3 400 reports) are one manual run each and not fetched yet.
 
 ### Recordings (BIZ-16)

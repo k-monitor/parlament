@@ -3,9 +3,11 @@
 // decision against the bill's own side, a committee vote or a roll call that
 // divided it. The same chip wherever such a record stands, leading to the analysis
 // that lists them all and says how each is found; `hint` says what makes this
-// record one. Without the analysis on the site it is a plain mark.
+// record one. Without the committees module, whose page the analysis is, it is a
+// plain mark; with the feature switched off there is none.
 import { computed } from 'vue'
 import { store } from '../store.js'
+import { splitsShown } from '../lib/splits.js'
 
 const props = defineProps({
   hint: { type: String, default: '' },
@@ -27,7 +29,7 @@ const to = computed(() => {
 </script>
 
 <template>
-  <component :is="to ? 'router-link' : 'span'" :to="to || undefined"
+  <component :is="to ? 'router-link' : 'span'" v-if="splitsShown()" :to="to || undefined"
              class="splitflag" :title="hint || undefined">
     <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" fill="none"
          stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">

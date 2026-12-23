@@ -1,39 +1,30 @@
 <script setup>
 // One amendment point as a committee judged it (BIZ-36): the decision first,
-// then what it is about and whose it is; the text it would change, with its
-// insertions and deletions, opens on click.
+// then what it is about and whose it is — for a committee's own point also the MP
+// it was taken over from — with the way to the PDFs it was read from; the text it
+// would change, with its insertions and deletions, opens on click.
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import DiffText from './DiffText.vue'
-import FactionBadge from './FactionBadge.vue'
+import MotionRefs from './MotionRefs.vue'
 import SplitFlag from './SplitFlag.vue'
+import SponsorNames from './SponsorNames.vue'
 
 const props = defineProps({
   point: { type: Object, required: true },
   scan: { type: Boolean, default: false },
-  open: { type: Boolean, default: false },
   // On the analysis that lists these points the flag would mark every one.
   unflagged: { type: Boolean, default: false },
   period: { type: Number, default: null },
 })
 const { t } = useI18n()
 
-const NAMES_SHOWN = 3
 const VERDICTS = ['supported', 'modified', 'rejected', 'inadmissible']
 
-const opened = ref(props.open)
-const everyone = ref(false)
+const opened = ref(false)
 
 const verdict = computed(() => (VERDICTS.includes(props.point.committee)
   ? props.point.committee : 'unknown'))
-const names = computed(() => (everyone.value ? props.point.sponsors
-  : props.point.sponsors.slice(0, NAMES_SHOWN)))
-// A list of fifty MPs still says which factions are behind it.
-const factions = computed(() => {
-  const seen = new Map()
-  for (const s of props.point.sponsors) if (s.faction) seen.set(s.faction.label, s.faction)
-  return [...seen.values()]
-})
 // The other two who take a position. A document without the row says nothing of
 // them, so neither does this.
 const others = computed(() => ['presenter', 'government']
@@ -59,20 +50,11 @@ const body = computed(() => !!(props.point.segments?.length || props.point.notes
       <SplitFlag v-if="point.split && !unflagged" section="reports" :period="period"
                  :hint="$t(point.government === 'agrees' ? 'splits.hint.government' : 'splits.hint.presenter')" />
     </div>
-    <p class="psub small">
-      <!-- The comma sits inside each name's own box: this row is a flex line,
-           whose gap would otherwise land in front of it. -->
-      <span v-for="(s, i) in names" :key="i">
-        <RouterLink v-if="s.personId" :to="{ name: 'profile', params: { id: s.personId } }">{{ s.name }}</RouterLink>
-        <RouterLink v-else-if="s.committeeId" :to="{ name: 'committee', params: { id: s.committeeId } }">{{ s.name }}</RouterLink>
-        <template v-else>{{ s.name }}</template><template v-if="i < names.length - 1">,</template>
-      </span>
-      <button v-if="point.sponsors.length > NAMES_SHOWN" type="button" class="linkbtn"
-              :aria-expanded="everyone" @click="everyone = !everyone">
-        {{ everyone ? $t('committeeReports.fewerNames')
-          : $t('committeeReports.moreNames', { n: point.sponsors.length - NAMES_SHOWN }) }}
-      </button>
-      <FactionBadge v-for="f in factions" :key="f.label" :faction="f" />
+    <p class="psub small"><SponsorNames :sponsors="point.sponsors" /></p>
+    <p v-for="(o, i) in point.origins" :key="i" class="psub small">
+      <span class="muted">{{ $t(o.changed ? 'committeeReports.originChanged' : 'committeeReports.origin') }}:</span>
+      <SponsorNames :sponsors="o.sponsors" />
+      <MotionRefs :refs="o.refs" />
     </p>
     <p v-if="others.length" class="pothers small muted">
       <span v-for="o in others" :key="o.who">
@@ -83,9 +65,13 @@ const body = computed(() => !!(props.point.segments?.length || props.point.notes
       <button v-if="body" type="button" class="linkbtn" :aria-expanded="opened" @click="opened = !opened">
         {{ $t(opened ? 'committeeReports.hideText' : 'committeeReports.showText') }}
       </button>
-      <span class="muted prefs">
-        {{ $t('committeeReports.pointNo', { n: point.point }) }}
-        <template v-for="r in point.refs" :key="r.motion + r.point"> · {{ r.motion }}/{{ r.point }}</template>
+      <span class="muted psources">
+        <span v-if="point.refs.length">{{ $t('committeeReports.motionPdf') }}: <MotionRefs :refs="point.refs" /></span>
+        <span>
+          {{ $t('committeeReports.pdf') }}:
+          <a v-if="point.url" :href="point.url" target="_blank" rel="noopener">↗ {{ $t('committeeReports.pointNo', { n: point.point }) }}</a>
+          <template v-else>{{ $t('committeeReports.pointNo', { n: point.point }) }}</template>
+        </span>
       </span>
     </div>
     <div v-if="opened" class="ptext">
@@ -113,7 +99,7 @@ const body = computed(() => !!(props.point.segments?.length || props.point.notes
 .pothers { display: flex; flex-wrap: wrap; gap: .1rem 1rem; margin: .25rem 0 0; }
 .pothers b { font-weight: 600; color: var(--ink-soft); }
 .pfoot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .2rem 1rem; margin-top: .3rem; }
-.prefs { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.psources { display: flex; flex-wrap: wrap; gap: .1rem 1rem; min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .ptext { margin-top: .5rem; padding-top: .5rem; border-top: 1px solid var(--line); min-width: 0; }
 .legend { margin: 0 0 .5rem; }
 .legend ins { background: #dcefdc; color: #1d4d20; text-decoration: none; padding: 0 .25em; border-radius: 3px; }

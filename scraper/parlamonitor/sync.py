@@ -682,9 +682,11 @@ def _minutes_fingerprint(parsed: dict) -> str:
         json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
 
-# New report PDFs one pass may fetch: a busy week files a dozen, so this only
-# spreads a cycle's first reading over several passes (SCR-4).
-DEFAULT_REPORTS_LIMIT = 40
+# New report PDFs one pass may fetch (SCR-4). They are small, well under a second
+# each, and a busy week files a dozen: this only bounds a cycle's first reading, and
+# leaves room for all of one's first half-year (289) in a single pass. Spreading it
+# thinner costs far more than it saves, as every slice waits for a whole pass.
+DEFAULT_REPORTS_LIMIT = 400
 
 
 def _sync_committee_reports(http, paths: Paths, cycle: int, state: dict, *,

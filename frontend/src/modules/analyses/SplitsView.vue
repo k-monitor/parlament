@@ -57,10 +57,18 @@ const sections = computed(() => {
   return list.map((s) => ({
     ...s, shown: all[s.key] ? s.items : s.items.slice(0, SHOWN) }))
 })
-// The reports are read cycle by cycle, so an empty list may only mean "not read".
+// The reports are read cycle by cycle, and a cycle's not all at once: an empty list
+// may only mean "not read (yet)".
 const reportsRead = computed(() => committee.value?.reportPeriods || [])
 const partlyRead = computed(() =>
   !!reportsRead.value.length && reportsRead.value.length < committee.value.periods.length)
+const unfinished = computed(() =>
+  !!reportsRead.value.length && committee.value.reportsRead < committee.value.reportsFiled)
+function emptyText(key) {
+  if (key !== 'reports') return t('splits.none')
+  if (!reportsRead.value.length) return t('splits.reports.unread')
+  return t(unfinished.value ? 'splits.reports.noneSoFar' : 'splits.none')
+}
 
 const sectionParams = computed(() => ({
   heads: committee.value?.heads,
@@ -131,9 +139,10 @@ watch(() => route.hash, reveal)
         <p v-if="s.key === 'reports' && partlyRead" class="small muted desc">
           {{ $t('splits.reports.covered', { cycles: cyclesLabel(reportsRead) }) }}
         </p>
-        <p v-if="!s.items.length" class="card pad muted small">
-          {{ $t(s.key === 'reports' && !reportsRead.length ? 'splits.reports.unread' : 'splits.none') }}
+        <p v-if="s.key === 'reports' && unfinished" class="small muted desc">
+          {{ $t('splits.reports.partial', { read: committee.reportsRead, filed: committee.reportsFiled }) }}
         </p>
+        <p v-if="!s.items.length" class="card pad muted small">{{ emptyText(s.key) }}</p>
 
         <ul v-else class="cases">
           <template v-if="s.key === 'reports'">

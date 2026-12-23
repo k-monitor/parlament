@@ -417,8 +417,8 @@ processed glob; the tables are created in place).
 
 The committees' decisions on each amendment (BIZ-36) come from the PDF reports
 they file with a bill. The sync reads the **latest cycle's** on its own, right
-after the irományok, at most 40 new ones per pass: a first pass over cycle 43
-(289 reports in December 2026) is done after eight. There is no setting, and the
+after the irományok, at most 400 new ones per pass, so the first pass reads all of
+cycle 43 (289 reports in December 2026, some four minutes). There is no setting, and the
 next `--update` creates the tables in place. The extracted text is cached in
 `data/committees/reports/` (about 1 MB for cycle 43); the PDFs are not kept.
 

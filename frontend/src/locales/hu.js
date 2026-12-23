@@ -1462,6 +1462,8 @@ export default {
         + 'közlik, ki hogyan szavazott.',
       unread: 'A kiválasztott időszak bizottsági jelentéseit még nem dolgoztuk fel.',
       covered: 'A jelentéseket eddig csak ehhez az időszakhoz dolgoztuk fel: {cycles}.',
+      partial: 'A feldolgozás még tart: {read} jelentés készült el a(z) {filed} közül, ezért a lista bővülhet.',
+      noneSoFar: 'Az eddig feldolgozott jelentésekben nincs ilyen eset.',
     },
     committee: {
       title: 'Megosztott bizottsági szavazások',

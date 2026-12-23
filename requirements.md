@@ -748,7 +748,9 @@ governing side did not act as one. Three records show it, each in its own way.
   (SPL-4). The governing side is the groups the committee registry marks as
   governing; in a cycle it does not cover the page **says it does not know**
   instead of showing empty lists. Likewise for the cycles whose reports are not
-  loaded: "no such case" is claimed only of what was read.
+  loaded, and for one whose first reading is still under way, where it says how
+  many of the reports filed it has read: "no such case" is claimed only of what was
+  read.
 - **SPL-2.** From the reports (BIZ-36): an amendment point the committee
   **rejected although the Government agreed to it**, or although the bill's
   submitter did and the bill is the governing side's own. On an opposition bill the
@@ -4045,7 +4047,7 @@ this bill" is a question the corpus cannot answer at all.
 > supported, 43 kept with changes, 1 004 rejected, 2 against the House rules; every
 > report joined to its bill and sitting, every MP submitter to a person). Scraper `committees/reports.py`
 > (parser) and `reports_scrape.py`, command `committee-reports`, and a sync pass
-> of at most 40 new reports. API `GET /committees/reports` and `/reports/{id}`.
+> of at most 400 new reports. API `GET /committees/reports` and `/reports/{id}`.
 > Cycles 40–42 (~3 400 reports) are one manual run each and not fetched yet.
 
 ### Recordings (BIZ-16)

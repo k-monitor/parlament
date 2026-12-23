@@ -227,12 +227,35 @@ def report_points(db: sqlite3.Connection, where: str, params: tuple) -> list[dic
     } for p in rows]
 
 
-def periods_read(db: sqlite3.Connection) -> set[int]:
-    """The cycles this DB holds reports of. They are fetched cycle by cycle, so an
-    empty list outside these means "not read", not "none"."""
-    if not tables_present(db):
-        return set()
-    return {r[0] for r in db.execute("SELECT DISTINCT period_number FROM committee_report")}
+# The irományok this module reads, as the registry types them (the scraper's
+# REPORT_TYPES).
+_REPORT_TYPES = ("Bizottsági jelentés részletes vitáról", "Összegző jelentés")
+
+
+def coverage(db: sqlite3.Connection, periods: list[int]) -> dict:
+    """How much of the reports this DB has read, so that an empty list can be told
+    from an unfinished one: they are fetched cycle by cycle, and a cycle's first
+    reading may take several passes. `reportPeriods` are the cycles it holds any of;
+    of those, `reportsFiled` counts what the irományok registry lists and
+    `reportsRead` what was read."""
+    out = {"reportPeriods": [], "reportsRead": 0, "reportsFiled": 0}
+    if not periods or not tables_present(db):
+        return out
+    held = {r["period_number"]: r["n"] for r in db.execute(f"""
+        SELECT period_number, SUM(error IS NULL) AS n FROM committee_report
+         WHERE period_number IN ({_marks(periods)}) GROUP BY period_number""", periods)}
+    if not held:
+        return out
+    unread = db.execute(f"""
+        SELECT COUNT(DISTINCT m.iromany_id) FROM bill_motion m
+          JOIN bill b ON b.id = m.bill_id
+         WHERE b.period_number IN ({_marks(held)}) AND m.type IN ({_marks(_REPORT_TYPES)})
+           AND m.text_url IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM committee_report r
+                            WHERE r.id = m.iromany_id AND r.error IS NULL)""",
+        [*held, *_REPORT_TYPES]).fetchone()[0]
+    read = sum(held.values())
+    return {"reportPeriods": sorted(held), "reportsRead": read, "reportsFiled": read + unread}
 
 
 def split_reports(db: sqlite3.Connection, where: str, params: tuple) -> list[dict]:

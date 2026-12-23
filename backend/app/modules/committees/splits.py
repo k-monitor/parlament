@@ -30,7 +30,7 @@ _BILL_NUMBER = re.compile(r"\b([A-Z]{1,2}/\d{1,5})\b")
 
 # The answer for a scope without a known governing side.
 _NOTHING = {"heads": COMMITTEE_HEADS, "periods": [], "reportPeriods": [],
-            "reports": [], "votes": []}
+            "reportsRead": 0, "reportsFiled": 0, "reports": [], "votes": []}
 
 
 def _minutes_present(db: sqlite3.Connection) -> bool:
@@ -141,7 +141,8 @@ def committee_splits(
     announced totals prove that at least `dissent` of the governing side's votes —
     `heads` at the least — went another way than the rest of them; the minutes never
     say whose. `periods` are the cycles in scope whose governing side is on record.
-    `reportPeriods` are those of them whose reports have been read.
+    `reportPeriods` are those of them whose reports are being read, `reportsRead` of
+    the `reportsFiled` so far.
     With `bill_id`, only what concerns that bill."""
     if bill_id:
         # Only the sittings that had the bill on the agenda, not a whole cycle's.
@@ -156,7 +157,7 @@ def committee_splits(
                    WHERE level = 0 AND instr(title, ?))""",
             (bill["period_number"], bill_id, bill["bill_number"] or "?")) if periods else []
         return {"heads": COMMITTEE_HEADS, "periods": periods,
-                "reportPeriods": sorted(reports.periods_read(db).intersection(periods)),
+                **reports.coverage(db, periods),
                 "reports": reports.split_reports(db, "r.bill_id = ?", (bill_id,)),
                 "votes": [v for v in votes if v["billId"] == bill_id]}
 
@@ -166,7 +167,7 @@ def committee_splits(
         if not periods:
             return dict(_NOTHING)
         return {"heads": COMMITTEE_HEADS, "periods": periods,
-                "reportPeriods": sorted(reports.periods_read(db).intersection(periods)),
+                **reports.coverage(db, periods),
                 "reports": reports.split_reports(db, period_sql(periods, "r.period_number"), ()),
                 "votes": _votes(db, period_sql(periods, "m.period_number"))}
 

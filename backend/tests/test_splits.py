@@ -194,6 +194,20 @@ def test_reports_not_read_are_told_from_none_found(db_path, client):
         db.execute("DELETE FROM committee_report")
     out = _get(client, "committees/splits")
     assert (out["periods"], out["reportPeriods"], out["reports"]) == ([43], [], [])
+    assert (out["reportsRead"], out["reportsFiled"]) == (0, 0)
+
+
+def test_an_unfinished_reading_says_how_far_it_got(db_path, client):
+    """A cycle's first reading can take more than one pass: "none" would then speak
+    for reports nobody has read. One that failed is not read either."""
+    with sqlite3.connect(db_path) as db:
+        db.execute("UPDATE bill_motion SET type = 'Összegző jelentés', text_url = 'https://x/1.pdf' "
+                   "WHERE bill_id = 'bill-uuid-1'")
+        db.execute("UPDATE bill_motion SET iromany_id = 'rep-1' WHERE iromany_id = 'mot-1'")
+    out = _get(client, "committees/splits", period=43)
+    # Read: rep-1 and rep-2. Not read: the other motion, and rep-3, which only
+    # another bill's registry entry would list.
+    assert (out["reportsRead"], out["reportsFiled"]) == (2, 3)
 
 
 def test_a_bill_gets_only_its_own(client):

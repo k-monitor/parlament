@@ -1313,6 +1313,8 @@ export default {
         + 'bill\'s governing-side proposer, agreed with them. The reports do not say who voted how.',
       unread: 'We have not processed the committee reports of the selected period yet.',
       covered: 'So far we have processed the reports only for this period: {cycles}.',
+      partial: 'Still processing: {read} of {filed} reports are done, so this list may grow.',
+      noneSoFar: 'There is no such case in the reports processed so far.',
     },
     committee: {
       title: 'Divided committee votes',
